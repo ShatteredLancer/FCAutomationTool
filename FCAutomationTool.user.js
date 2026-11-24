@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC Automation Tool
 // @namespace    https://github.com/ShatteredLancer/FCAutomationTool
-// @version      27.0.127
+// @version      27.0.128
 // @description  FC27 traditional SBC preparation, confirmed single submission and recovery.
 // @homepageURL  https://github.com/ShatteredLancer/FCAutomationTool
 // @supportURL   https://github.com/ShatteredLancer/FCAutomationTool/issues
@@ -30,7 +30,7 @@
   };
   try {
     root = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-    state = { version: "27.0.127", at: Date.now(), status: 'started',
+    state = { version: "27.0.128", at: Date.now(), status: 'started',
       readyState: document.readyState, top: window.top === window,
       grants: { unsafeWindow: typeof unsafeWindow !== 'undefined',
         get: typeof GM_getValue === 'function', set: typeof GM_setValue === 'function',
@@ -9017,14 +9017,15 @@
     }
     return { status: "ready", executable: false, queries, complete: false };
   }
-  function* iterateOwnedTotwRatingCosts(input, rules, owned2, market, {
+  function* iterateTotwRatingCosts(input, rules, owned2, market, {
     prices,
     walletLimit,
     maxPurchases,
     maxNodes,
     onProgress,
     priceSource,
-    ownedValues = null
+    ownedValues = null,
+    marketTotws = []
   }) {
     const rating = input.chemistry?.rating, count3 = required(input);
     if (!rules.every((rule) => ["totw", "min-team-rating"].includes(rule.kind)) || typeof rating?.floatCalculationEnabled !== "boolean") return stop4("FC27_PUZZLE_RATING_CONFIG_UNAVAILABLE");
@@ -9032,16 +9033,22 @@
     const slotIds = Array.from({ length: input.challenge.slotCount }, (_n, index) => index).filter((index) => !input.challenge.brickIndices.includes(index));
     const fromStorage = (card) => input.policy.storageFirst && card.pile === "storage" ? 1 : 0;
     const preferred = (a, b) => fromStorage(b) - fromStorage(a) || (a.id ?? a.definitionId) - (b.id ?? b.definitionId);
+    const costOf2 = (card) => ownedValues ? ownedValues.get(card.definitionId) : card.catalogRef ? prices.get(card.definitionId) : 0;
     const totws = /* @__PURE__ */ new Map(), unique2 = /* @__PURE__ */ new Map();
-    const specialDefinitions = new Set(owned2.filter(isFc27TotwCard).map((card) => card.definitionId));
+    const specialDefinitions = new Set([...owned2.filter(isFc27TotwCard), ...marketTotws].map((card) => card.definitionId));
     for (const card of owned2) {
       const map = isFc27TotwCard(card) ? totws : unique2, key2 = map === totws ? card.rating : card.definitionId;
       const old = map.get(key2);
       if (!old || preferred(card, old) < 0) map.set(key2, card);
     }
+    for (const card of marketTotws) {
+      const prior = totws.get(card.rating);
+      if (!prior || costOf2(card) < costOf2(prior) || costOf2(card) === costOf2(prior) && preferred(card, prior) < 0) {
+        totws.set(card.rating, card);
+      }
+    }
     for (const card of market) if (!unique2.has(card.definitionId)) unique2.set(card.definitionId, card);
     for (const definitionId of specialDefinitions) unique2.delete(definitionId);
-    const costOf2 = (card) => ownedValues ? ownedValues.get(card.definitionId) : card.catalogRef ? prices.get(card.definitionId) : 0;
     const needed = count3 - 1, grouped2 = /* @__PURE__ */ new Map();
     for (const card of unique2.values()) {
       const group = grouped2.get(card.rating) ?? [];
@@ -9109,9 +9116,9 @@
         chosen.length -= n;
       }
     };
-    for (const card of [...totws.values()].sort((a, b) => b.rating - a.rating || preferred(a, b))) {
+    for (const card of [...totws.values()].sort((a, b) => (marketTotws.length ? costOf2(a) - costOf2(b) : 0) || b.rating - a.rating || preferred(a, b))) {
       chosen[0] = card;
-      yield* visit(0, needed, ownedValues ? costOf2(card) : 0, 0, card.rating);
+      yield* visit(0, needed, costOf2(card), Number(Boolean(card.catalogRef)), card.rating);
       if (truncated) break;
     }
     const metrics = {
@@ -9151,7 +9158,7 @@
     const baseline = chosen.reduce((sum2, card) => sum2 + prices.get(card.definitionId), 0);
     const allowed = safe3.filter((card) => validValue(prices.get(card.definitionId)));
     const cap = Math.max(0, Math.min(4e3, preview.maxNodes - preview.nodes));
-    const search = cap > 0 ? await finishPuzzleSearchCooperatively(iterateOwnedTotwRatingCosts(
+    const search = cap > 0 ? await finishPuzzleSearchCooperatively(iterateTotwRatingCosts(
       input,
       rules,
       allowed,
@@ -9232,6 +9239,7 @@
     reuseOwnedOnly = false,
     oneTotw = false,
     keepOwnedTotw = null,
+    buyMixedTotw = false,
     walletLimit = Infinity
   } = {}) {
     if (!Array.isArray(entries2) || entries2.length > 60) return stop4("FC27_PURCHASE_REPAIR_BUDGET_INVALID");
@@ -9247,9 +9255,9 @@
     if (pool.status !== "candidates") return stop4(pool.reason);
     const parsed = parseFc27SbcRequirements(input.challenge.rawRequirements, required(input));
     if (parsed.status !== "observed") return stop4(parsed.reason);
-    if ((oneTotw || keepOwnedTotw !== null) && (!isFc27TotwRatingOnly(parsed.rules) || !(prices instanceof Map) || incumbent || materialPrices || localOnly) || keepOwnedTotw !== null && (oneTotw || !positive7(keepOwnedTotw) || keepOwnedTotw >= required(input) || !positive7(walletLimit) || !pool.candidates.some(isFc27TotwCard)))
+    if ((oneTotw || keepOwnedTotw !== null || buyMixedTotw) && (!isFc27TotwRatingOnly(parsed.rules) || !(prices instanceof Map) || incumbent || materialPrices || localOnly) || keepOwnedTotw !== null && (oneTotw || !positive7(keepOwnedTotw) || keepOwnedTotw >= required(input) || !positive7(walletLimit) || !pool.candidates.some(isFc27TotwCard)) || buyMixedTotw && (oneTotw || keepOwnedTotw !== null || !positive7(walletLimit) || collectSafePuzzleCandidates(input).candidates?.some(isFc27TotwCard)))
       return stop4("FC27_MARKET_POLICY_INVALID");
-    const market = oneTotw ? puzzleTotwMarketCandidates(input, entries2).filter((item2) => validValue(prices.get(item2.definitionId))) : keepOwnedTotw !== null ? marketCandidates(input, entries2).filter((item2) => validValue(prices.get(item2.definitionId))) : prices instanceof Map ? puzzleMarketValueCandidates(input, entries2) : marketCandidates(input, entries2);
+    const market = oneTotw ? puzzleTotwMarketCandidates(input, entries2).filter((item2) => validValue(prices.get(item2.definitionId))) : keepOwnedTotw !== null || buyMixedTotw ? marketCandidates(input, entries2).filter((item2) => validValue(prices.get(item2.definitionId))) : prices instanceof Map ? puzzleMarketValueCandidates(input, entries2) : marketCandidates(input, entries2);
     if (!market.length && !incumbent) return {
       ...stop4("FC27_PURCHASE_REPAIR_NO_PLAN"),
       marketCandidates: 0,
@@ -9257,7 +9265,17 @@
       truncated: false,
       marketWideInfeasibilityProven: false
     };
-    if (keepOwnedTotw !== null) return yield* iterateOwnedTotwRatingCosts(
+    if (buyMixedTotw) {
+      const marketTotws = puzzleTotwMarketCandidates(input, entries2).filter((item2) => validValue(prices.get(item2.definitionId)));
+      return yield* iterateTotwRatingCosts(
+        input,
+        parsed.rules,
+        pool.candidates,
+        market,
+        { prices, walletLimit, maxPurchases: required(input), maxNodes, onProgress, priceSource, marketTotws }
+      );
+    }
+    if (keepOwnedTotw !== null) return yield* iterateTotwRatingCosts(
       input,
       parsed.rules,
       pool.candidates,
@@ -10261,9 +10279,8 @@
             if (!Number.isSafeInteger(totwBudget) || totwBudget < 150) return finish(stop5("FC27_BUY_INSUFFICIENT_COINS"));
             if (!Array.isArray(excludedTotwDefinitions)) return finish(stop5("FC27_PUZZLE_RESERVATION_UNVERIFIED"));
             const normalOwnedCount = new Set(puzzleOwnedValueCandidates(input).map((card) => card.definitionId)).size;
-            if (!keepOwnedTotw && normalOwnedCount < required2 - 1) {
-              return finish(stop5("SAFE_MATERIAL_SHORTAGE"));
-            }
+            const buyMixedTotw = !keepOwnedTotw && normalOwnedCount < required2 - 1;
+            if (buyMixedTotw && !rules.rules.every((rule) => ["totw", "min-team-rating"].includes(rule.kind))) return finish(stop5("SAFE_MATERIAL_SHORTAGE"));
             if (keepOwnedTotw && (!rules.rules.every((rule) => ["totw", "min-team-rating"].includes(rule.kind)) || !collectSafePuzzleCandidates(input).candidates?.some(isFc27TotwCard))) return finish(stop5("SAFE_MATERIAL_SHORTAGE"));
             if (typeof loadPublicPrices !== "function") return finish(stop5("FC27_BUY_REFERENCE_PRICE_UNAVAILABLE"));
             const cap = Math.min(quoteCeiling ?? MAX_PUZZLE_QUOTE_PRICE2, totwBudget);
@@ -10271,9 +10288,11 @@
             const excluded = new Set(excludedTotwDefinitions), prices = /* @__PURE__ */ new Map(), references2 = /* @__PURE__ */ new Map(), entries3 = /* @__PURE__ */ new Map(), queries = [];
             let pricePolicy, spent = 0;
             const limit = 5e4;
-            const gap = keepOwnedTotw ? Math.max(1, required2 - 1 - normalOwnedCount) : 1;
-            let discovery = [0, 20, 40].map((start) => ({ start, count: 20, level: keepOwnedTotw ? "gold" : "totw" }));
-            if (keepOwnedTotw && typeof loadRatedFodder === "function") {
+            const useFodder = keepOwnedTotw || buyMixedTotw;
+            const gap = useFodder ? Math.max(1, required2 - 1 - normalOwnedCount) : 1;
+            const fodderPages = buyMixedTotw ? 2 : 3;
+            let discovery = [0, 20, 40].slice(0, fodderPages).map((start) => ({ start, count: 20, level: useFodder ? "gold" : "totw" }));
+            if (useFodder && typeof loadRatedFodder === "function") {
               const maxRating = input.policy.maxRating;
               const target = Math.max(...rules.rules.filter((rule) => rule.kind === "min-team-rating").map((rule) => rule.value));
               const anchor = Math.min(maxRating, Math.max(75, target + 1));
@@ -10291,9 +10310,9 @@
               const inClub = new Set(input.inventory.items.map((card) => card.definitionId));
               const shortlist = /* @__PURE__ */ new Set();
               if (Array.isArray(lanes) && lanes.length <= MAX_PUZZLE_RATED_FODDER_LANES && lanes.every((lane) => Array.isArray(lane) && lane.length <= 100)) {
-                for (let row = 0; row < 100 && shortlist.size < 60; row++) for (const lane of lanes) {
+                for (let row = 0; row < 100 && shortlist.size < fodderPages * 20; row++) for (const lane of lanes) {
                   const id16 = lane[row];
-                  if (shortlist.size < 60 && Number.isSafeInteger(id16) && id16 > 0 && id16 <= 2147483647 && !inClub.has(id16) && !excluded.has(id16)) shortlist.add(id16);
+                  if (shortlist.size < fodderPages * 20 && Number.isSafeInteger(id16) && id16 > 0 && id16 <= 2147483647 && !inClub.has(id16) && !excluded.has(id16)) shortlist.add(id16);
                 }
               }
               if (shortlist.size) {
@@ -10301,13 +10320,14 @@
                 for (let start = 0; start < ids2.length; start += 20) {
                   exactQueries.push({ start: 0, count: 20, level: "gold", definitionIds: ids2.slice(start, start + 20) });
                 }
-                discovery = (shortlist.size >= gap ? exactQueries : [...exactQueries, ...discovery]).slice(0, 3);
+                discovery = (shortlist.size >= gap ? exactQueries : [...exactQueries, ...discovery]).slice(0, fodderPages);
               }
             }
+            if (buyMixedTotw) discovery.unshift({ start: 0, count: 20, level: "totw" });
             const search = async (maxPurchases) => {
               diagnostics.stage = "local-market-search";
               const result = await measure("searchMs", () => suggestFc27PuzzleJointPurchasesCooperatively(input, [...entries3.values()], {
-                ...keepOwnedTotw ? { keepOwnedTotw: maxPurchases, walletLimit: totwBudget } : { oneTotw: true },
+                ...keepOwnedTotw ? { keepOwnedTotw: maxPurchases, walletLimit: totwBudget } : buyMixedTotw ? { buyMixedTotw: true, walletLimit: totwBudget } : { oneTotw: true },
                 prices,
                 priceSource: pricePolicy.source,
                 maxNodes: limit - spent,
@@ -10320,7 +10340,7 @@
               diagnostics.usableCandidates = result.marketCandidates;
               diagnostics.localReason = result.reason;
               diagnostics.search = result.search;
-              if (keepOwnedTotw) {
+              if (useFodder) {
                 diagnostics.searchComplete = result.searchComplete;
                 diagnostics.optimalWithinPool = result.optimalWithinPool;
                 diagnostics.optimizationBudgetExhausted = result.truncated === true;
@@ -10353,8 +10373,11 @@
               return null;
             };
             const quoteCandidates = async () => {
-              const normalize2 = keepOwnedTotw ? marketCandidates : puzzleTotwMarketCandidates;
-              const candidates = normalize2(input, [...entries3.values()]).filter((row) => !references2.has(row.definitionId));
+              const catalog = [...entries3.values()];
+              const candidates = [
+                ...!keepOwnedTotw ? puzzleTotwMarketCandidates(input, catalog) : [],
+                ...useFodder ? marketCandidates(input, catalog) : []
+              ].filter((row) => !references2.has(row.definitionId));
               if (!candidates.length) return false;
               diagnostics.stage = "quote-read";
               quoteTotal = candidates.length;
@@ -10410,17 +10433,17 @@
                 if (!excluded.has(row?.definitionId)) entries3.set(row?.definitionId, row);
               }
               diagnostics.catalogCandidates = entries3.size;
-              if (!keepOwnedTotw && await quoteCandidates() && prices.size && spent < limit) {
+              if (!useFodder && await quoteCandidates() && prices.size && spent < limit) {
                 const result = await search(gap);
                 if (result) return finish(result);
               }
-              if (spent >= limit || !query.definitionIds && (page.pageEndObserved || page.entries.length < query.count)) break;
+              if (spent >= limit || !query.definitionIds && (!buyMixedTotw || query.level !== "totw") && (page.pageEndObserved || page.entries.length < query.count)) break;
             }
-            if (keepOwnedTotw && await quoteCandidates() && prices.size >= gap) {
-              const result = await search(required2 - 1);
+            if (useFodder && await quoteCandidates() && prices.size >= gap + Number(buyMixedTotw)) {
+              const result = await search(required2 - Number(keepOwnedTotw));
               if (result) return finish(result);
             }
-            return finish({ ...stop5(spent >= limit ? "FC27_PUZZLE_SEARCH_LIMIT" : keepOwnedTotw ? "FC27_PURCHASE_TOTW_FODDER_UNAVAILABLE" : prices.size ? "FC27_PURCHASE_REPAIR_NO_PLAN" : "FC27_PURCHASE_TOTW_UNAVAILABLE"), queries });
+            return finish({ ...stop5(spent >= limit ? "FC27_PUZZLE_SEARCH_LIMIT" : buyMixedTotw ? "FC27_PURCHASE_MIXED_TOTW_UNAVAILABLE" : keepOwnedTotw ? "FC27_PURCHASE_TOTW_FODDER_UNAVAILABLE" : prices.size ? "FC27_PURCHASE_REPAIR_NO_PLAN" : "FC27_PURCHASE_TOTW_UNAVAILABLE"), queries });
           }
           const hasOwnedIncumbent = ownedIncumbent?.status === "preview" && Array.isArray(ownedIncumbent.selected) && ownedIncumbent.selected.length === required2;
           const seed = hasOwnedIncumbent ? { status: "unavailable", reason: "FC27_PURCHASE_REPAIR_SEED_NOT_NEEDED" } : await measure("seedMs", () => findFc27PuzzleRepairSeedCooperatively(
@@ -11729,6 +11752,8 @@
     "protected"
   ];
   var project2 = (item2) => Object.fromEntries(fields3.map((key2) => [key2, item2?.[key2]]));
+  var isNormalMaterial = (card) => card?.special === false && [0, 1].includes(card.rarity);
+  var supportsMixedTotw = (rules) => rules.every((rule) => ["totw", "min-team-rating"].includes(rule.kind));
   var freeze4 = (value) => {
     if (value && typeof value === "object") {
       Object.values(value).forEach(freeze4);
@@ -11742,7 +11767,7 @@
       plan.challenge.rawRequirements,
       plan.challenge.slotCount - plan.challenge.brickIndices.length
     );
-    return isFc27TotwRatingOnly(rules) && (plan.purchaseCount === 1 && isFc27TotwCard(plan.purchases[0]) && !plan.owned.some(isFc27TotwCard) || plan.owned.filter(isFc27TotwCard).length === 1 && plan.purchases.every((card) => card.special === false && [0, 1].includes(card.rarity)));
+    return isFc27TotwRatingOnly(rules) && plan.owned.filter(isFc27TotwCard).length + plan.purchases.filter(isFc27TotwCard).length === 1 && plan.purchases.every((card) => isFc27TotwCard(card) || isNormalMaterial(card)) && (plan.purchaseCount === 1 || !plan.purchases.some(isFc27TotwCard) || supportsMixedTotw(rules));
   }
   function assess2(input, slots, owned2, purchases) {
     const { challenge, context, policy } = input;
@@ -11766,12 +11791,11 @@
       return item2 && { ...item2, slot: slot.slot };
     });
     if (squad.some((item2, slot) => slots[slot] && (!item2 || item2.definitionId !== slots[slot].definitionId || item2.rating !== slots[slot].rating))) return blocked6("FC27_CONCEPT_ITEMS_CHANGED");
-    const buyTotw = totwOnly && !owned2.some(isFc27TotwCard);
-    if (totwOnly && (squad.filter(isFc27TotwCard).length !== 1 || buyTotw && purchases.length !== 1)) {
+    if (totwOnly && (squad.filter(isFc27TotwCard).length !== 1 || purchases.length > 1 && purchases.some(isFc27TotwCard) && !supportsMixedTotw(parsed.rules))) {
       return blocked6("FC27_CONCEPT_CATALOG_UNVERIFIED");
     }
     for (const item2 of purchases) {
-      if (item2.id !== void 0 || item2.pile !== void 0 || item2.catalogRef !== `fc27:${item2.definitionId}` || item2.type !== "player" || item2.evolution !== false || item2.cosmetic !== false || item2.concept !== false || item2.academyEnrolled !== false || (buyTotw ? !isFc27TotwCard(item2) : item2.special !== false || ![0, 1].includes(item2.rarity)) || item2.rating > policy.maxRating || item2.rating >= 75 && (item2.rating < policy.goldRange[0] || item2.rating > policy.goldRange[1]) || policy.excludedLeagueIds.includes(item2.leagueId) || ![item2.nationId, item2.leagueId, item2.teamId].every((id16) => Number.isSafeInteger(id16) && id16 > 0) || !Array.isArray(item2.positions) || !item2.positions.length || item2.positions.some((p) => !Number.isInteger(p) || p < 0 || p > 27) || !Array.isArray(item2.groups) || item2.groups.some((id16) => !Number.isSafeInteger(id16) || id16 < 0)) return blocked6("FC27_CONCEPT_CATALOG_UNVERIFIED");
+      if (item2.id !== void 0 || item2.pile !== void 0 || item2.catalogRef !== `fc27:${item2.definitionId}` || item2.type !== "player" || item2.evolution !== false || item2.cosmetic !== false || item2.concept !== false || item2.academyEnrolled !== false || !(isNormalMaterial(item2) || totwOnly && isFc27TotwCard(item2)) || item2.rating > policy.maxRating || item2.rating >= 75 && (item2.rating < policy.goldRange[0] || item2.rating > policy.goldRange[1]) || policy.excludedLeagueIds.includes(item2.leagueId) || ![item2.nationId, item2.leagueId, item2.teamId].every((id16) => Number.isSafeInteger(id16) && id16 > 0) || !Array.isArray(item2.positions) || !item2.positions.length || item2.positions.some((p) => !Number.isInteger(p) || p < 0 || p > 27) || !Array.isArray(item2.groups) || item2.groups.some((id16) => !Number.isSafeInteger(id16) || id16 < 0)) return blocked6("FC27_CONCEPT_CATALOG_UNVERIFIED");
     }
     const needsFacts = parsed.rules.some((rule) => /-(chemistry|team-rating)$/.test(rule.kind));
     const facts2 = totwOnly ? { ...evaluateFc27PuzzleRating({ squad: squad.filter(Boolean), rating: input.chemistry?.rating }), chemistry: null } : needsFacts ? evaluateFc27PuzzleSquad({
@@ -15887,6 +15911,7 @@
       const settings = record || isFc27TotwConceptDraft(draft.plan) ? await readPuzzleSettings() : null;
       const totwMaxBuy = totwCapFor(draft.plan, settings?.quoteCeiling);
       const shortBudget = totwMaxBuy === null ? null : spent + remaining.reduce((sum2, item2) => sum2 + Math.min(item2.estimatedUnitPrice, settings.quoteCeiling ?? Infinity), 0);
+      const waitingTotw = shortBudget === null ? null : draft.plan.purchases.find((card) => isFc27TotwCard(card) && remaining.some((item2) => item2.definitionId === card.definitionId));
       const binding = record ?? { base: draft.plan, entries: [], applied: [] };
       const page = readFc27PurchasePageSlots(root, target, binding);
       const pending3 = record?.phase === "save-pending" || entries2.some((e) => ["buy-pending", "bought", "move-pending", "move-rejected"].includes(e.state)) || entries2.filter((e) => e.state === "club").length !== (record?.applied?.length ?? 0);
@@ -15900,7 +15925,7 @@
         budget: spent + remaining.reduce((sum2, item2) => sum2 + (item2.observedBuyNow ?? item2.estimatedUnitPrice ?? 0), 0),
         ...shortBudget === null ? {} : {
           approvedMaterialsBudget: shortBudget,
-          ...draft.plan.purchases.some(isFc27TotwCard) ? { totwMaxBuy } : { keptOwnedTotw: true }
+          ...waitingTotw ? { totwMaxBuy: Math.min(waitingTotw.estimatedUnitPrice, settings.quoteCeiling ?? Infinity) } : { keptOwnedTotw: !draft.plan.purchases.some(isFc27TotwCard) }
         },
         ...record ? { results: purchaseAttemptResults(record), retryContext: purchaseRetryContext(record, {
           remainingBudget: record.budget == null ? null : Math.max(0, record.budget - spent),
@@ -32732,7 +32757,10 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   var resultText = (result) => {
     if (result?.reason === "FC27_BUY_RECOVERY_REQUIRED") return "\u8D2D\u4E70\u7ED3\u679C\u5C1A\u5F85\u6838\u5BF9\uFF0C\u8BF7\u4F7F\u7528\u672C\u9875\u6279\u91CF\u8D2D\u4E70\u6309\u94AE\u6062\u590D\uFF0C\u4E0D\u4F1A\u91CD\u65B0\u8D2D\u4E70\u5DF2\u6210\u4EA4\u7684\u5361\u3002";
     if (result?.reason === "FC27_BUY_DRAFT_ACTIVE") return "\u6B64\u9635\u5BB9\u5DF2\u6709\u786E\u8BA4\u8D2D\u4E70\u7684\u5361\uFF1B\u53EF\u7EE7\u7EED\u6279\u91CF\u8D2D\u4E70\u5269\u4F59\u6982\u5FF5\u5361\uFF0C\u6216\u5728\u539F\u751F\u9875\u9762\u63D0\u4EA4\u5DF2\u5B8C\u6210\u7684\u9635\u5BB9\u3002";
-    if (result?.status === "concept-filled") return `\u5DF2${result.restored ? "\u6062\u590D" : "\u4FDD\u5B58"}\u9635\u5BB9\uFF0C\u542B ${result.needsTotwPurchase ? "1 \u5F20\u5F85\u8D2D\u5468\u9ED1\uFF08TOTW\uFF09\u6982\u5FF5\u5361" : `${result.purchaseCount} \u5F20\u5F85\u8D2D\u6982\u5FF5\u5361`}\uFF1B\u9884\u8BA1\u65B0\u589E\u8D2D\u5361\u652F\u51FA ${result.estimatedCost} \u91D1\u5E01\uFF08\u4E0D\u542B\u73B0\u6709\u5361\u5E02\u503C\uFF09\u3002${Number.isSafeInteger(result.teamRating) ? `\u9635\u5BB9\u8BC4\u5206 ${result.teamRating}\u3002` : ""}${Number.isSafeInteger(result.materialValue) ? `\u6574\u5957\u6750\u6599\u4F30\u503C ${result.materialValue} \u91D1\u5E01\uFF0C\u5176\u4E2D\u73B0\u6709\u5361 ${result.inventoryValue} \u91D1\u5E01\uFF1B\u6309\u6750\u6599\u603B\u4EF7\u503C\u4F18\u5316\u3002${result.valueCoverageComplete === false ? valueScopeText(result) : ""}` : result.valueReason ? "\u5E93\u5B58\u4F30\u503C\u4E0D\u5B8C\u6574\uFF0C\u672C\u65B9\u6848\u4EC5\u5217\u65B0\u589E\u8D2D\u5361\u652F\u51FA\uFF0C\u4E0D\u628A\u672A\u77E5\u5E02\u503C\u89C6\u4E3A0\u3002" : ""}\u5C1A\u672A\u8D2D\u4E70\u6216\u63D0\u4EA4 SBC\uFF1B${result.valueCoverageComplete === false ? "" : "\u8BE5\u5EFA\u8BAE\u4E0D\u4FDD\u8BC1\u5168\u5E02\u573A\u6700\u4F4E\u4EF7\u3002"}`;
+    if (result?.status === "concept-filled") {
+      const purchases = result.needsTotwPurchase ? `1 \u5F20\u5F85\u8D2D\u5468\u9ED1\uFF08TOTW\uFF09\u6982\u5FF5\u5361${result.purchaseCount > 1 ? `\uFF0B${result.purchaseCount - 1} \u5F20\u5F85\u8D2D\u666E\u901A\u5361` : ""}` : `${result.purchaseCount} \u5F20\u5F85\u8D2D\u6982\u5FF5\u5361`;
+      return `\u5DF2${result.restored ? "\u6062\u590D" : "\u4FDD\u5B58"}\u9635\u5BB9\uFF0C\u542B ${purchases}\uFF1B\u9884\u8BA1\u65B0\u589E\u8D2D\u5361\u652F\u51FA ${result.estimatedCost} \u91D1\u5E01\uFF08\u4E0D\u542B\u73B0\u6709\u5361\u5E02\u503C\uFF09\u3002${Number.isSafeInteger(result.teamRating) ? `\u9635\u5BB9\u8BC4\u5206 ${result.teamRating}\u3002` : ""}${Number.isSafeInteger(result.materialValue) ? `\u6574\u5957\u6750\u6599\u4F30\u503C ${result.materialValue} \u91D1\u5E01\uFF0C\u5176\u4E2D\u73B0\u6709\u5361 ${result.inventoryValue} \u91D1\u5E01\uFF1B\u6309\u6750\u6599\u603B\u4EF7\u503C\u4F18\u5316\u3002${result.valueCoverageComplete === false ? valueScopeText(result) : ""}` : result.valueReason ? "\u5E93\u5B58\u4F30\u503C\u4E0D\u5B8C\u6574\uFF0C\u672C\u65B9\u6848\u4EC5\u5217\u65B0\u589E\u8D2D\u5361\u652F\u51FA\uFF0C\u4E0D\u628A\u672A\u77E5\u5E02\u503C\u89C6\u4E3A0\u3002" : ""}\u5C1A\u672A\u8D2D\u4E70\u6216\u63D0\u4EA4 SBC\uFF1B${result.valueCoverageComplete === false ? "" : "\u8BE5\u5EFA\u8BAE\u4E0D\u4FDD\u8BC1\u5168\u5E02\u573A\u6700\u4F4E\u4EF7\u3002"}`;
+    }
     const purchase = result?.purchaseSuggestion;
     if (purchase?.reason === "FC27_PURCHASE_CACHE_EXPIRED") return "\u8865\u5361\u8D44\u6599\u6216\u62A5\u4EF7\u5DF2\u8FC7\u671F\uFF0C\u672C\u6B21\u672A\u91C7\u7528\u65E7\u4EF7\u683C\u3001\u672A\u518D\u6B21\u8BF7\u6C42\u6216\u8D2D\u4E70\uFF1B\u9700\u8981\u66F4\u65B0\u8865\u5361\u8D44\u6599\u3002";
     if (purchase?.reason === "FC27_MARKET_HTTP_429") return "EA \u5E02\u573A\u8BF7\u6C42\u9650\u6D41\uFF0C\u672C\u6B21\u5DF2\u505C\u6B62\u5E76\u8BB0\u5F55\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u91CD\u8BD5\u6216\u8D2D\u4E70\u3002";
@@ -32758,6 +32786,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     if (result?.reason === "FC27_PUZZLE_TOTW_REQUIRED") return "\u672C\u9898\u9700\u8981 1 \u5F20\u5468\u9ED1\uFF08TOTW\uFF09\uFF1B\u4FF1\u4E50\u90E8\u548C SBC \u4ED3\u5E93\u4E2D\u6CA1\u6709\u901A\u8FC7\u5F53\u524D\u4FDD\u62A4\u8BBE\u7F6E\u7684\u5468\u9ED1\u5361\u3002\u672C\u6B21\u672A\u4E70\u5361\u6216\u4FEE\u6539\u9635\u5BB9\u3002";
     if (result?.reason === "FC27_PURCHASE_TOTW_UNAVAILABLE") return "\u5E93\u5B58\u6CA1\u6709\u5408\u89C4\u5468\u9ED1\uFF1B\u672C\u8F6E\u5728\u8BC4\u5206\u4E0A\u9650\u3001\u9650\u4EF7\u548C\u91D1\u5E01\u4F59\u989D\u5185\u4E5F\u6CA1\u6709\u627E\u5230\u53EF\u7528\u7684\u5468\u9ED1\u62A5\u4EF7\u3002\u672A\u4E70\u5361\u6216\u4FEE\u6539\u9635\u5BB9\u3002";
     if (result?.reason === "FC27_PURCHASE_TOTW_FODDER_UNAVAILABLE") return "\u5DF2\u6709\u5408\u89C4\u5E93\u5B58\u5468\u9ED1\uFF0C\u4F46\u5728\u5F53\u524D\u8BC4\u5206\u4E0A\u9650\u3001\u9884\u7B97\u53CA\u5DF2\u6838\u4EF7\u7684\u666E\u901A\u5361\u8303\u56F4\u5185\u672A\u627E\u5230\u5B8C\u6574\u65B9\u6848\u3002\u672A\u4E70\u5361\u6216\u4FEE\u6539\u9635\u5BB9\u3002";
+    if (result?.reason === "FC27_PURCHASE_MIXED_TOTW_UNAVAILABLE") return "\u5E93\u5B58\u540C\u65F6\u7F3A\u5468\u9ED1\u548C\u666E\u901A\u6750\u6599\uFF1B\u5DF2\u5C1D\u8BD5\u8054\u5408\u8865\u5361\uFF0C\u672A\u5728\u5F53\u524D\u8BC4\u5206\u4FDD\u62A4\u3001\u9650\u4EF7\u548C\u4F59\u989D\u5185\u627E\u5230\u5B8C\u6574\u9635\u5BB9\u3002\u672A\u4E70\u5361\u6216\u4FEE\u6539\u9635\u5BB9\u3002";
     if (result?.reason === "FC27_BUY_INSUFFICIENT_COINS") return "\u5F53\u524D\u91D1\u5E01\u4F59\u989D\u4E0D\u8DB3\u6216\u672A\u8BFB\u5230\uFF1B\u672A\u4E70\u5361\u6216\u4FEE\u6539\u9635\u5BB9\u3002";
     if (result?.reason === "FC27_PUZZLE_TOTW_FACTS_UNSUPPORTED") return "\u5F53\u524D\u5468\u9ED1\u89E3\u9898\u53EA\u652F\u6301\u65E0\u5316\u5B66\u8981\u6C42\u7684\u8BC4\u5206\u6311\u6218\u3002\u672C\u6B21\u672A\u4E70\u5361\u6216\u4FEE\u6539\u9635\u5BB9\u3002";
     if (result?.reason === "FC27_BUY_REFERENCE_PRICE_EXPIRED") return "\u8865\u5361\u53C2\u8003\u62A5\u4EF7\u5728\u89C4\u5212\u7ED3\u675F\u524D\u8FC7\u671F\uFF1B\u672C\u6B21\u6CA1\u6709\u53EF\u7528\u8865\u5361\u65B9\u6848\uFF0C\u8BF7\u518D\u6B21\u70B9\u51FB\u89E3\u9898\u4EE5\u5237\u65B0\u62A5\u4EF7\u5E76\u91CD\u65B0\u89C4\u5212\u3002";
@@ -32780,6 +32809,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     FC27_PUZZLE_TEAM_FACTS_UNAVAILABLE: "\u9635\u5BB9\u8BC4\u5206\u6216\u5316\u5B66\u8BC4\u4F30\u4E0D\u53EF\u7528\uFF0C\u4E0D\u80FD\u786E\u8BA4\u65B9\u6848",
     FC27_PUZZLE_SEARCH_LIMIT: "\u8865\u5361\u7EC4\u5408\u641C\u7D22\u8FBE\u5230\u4E0A\u9650\uFF0C\u4E0D\u80FD\u5224\u5B9A\u65E0\u89E3",
     FC27_PURCHASE_REPAIR_NO_PLAN: "\u672C\u6B21\u5019\u9009\u4E2D\u672A\u627E\u5230\u8865\u5361\u7EC4\u5408\uFF0C\u4E0D\u4EE3\u8868\u6574\u4E2A\u5E02\u573A\u65E0\u89E3",
+    FC27_PURCHASE_MIXED_TOTW_UNAVAILABLE: "\u5DF2\u6838\u4EF7\u5019\u9009\u672A\u51D1\u6210\u542B\u4E00\u5F20\u5468\u9ED1\u7684\u5408\u89C4\u9635\u5BB9",
     FC27_PURCHASE_QUOTES_UNAVAILABLE: "\u5DF2\u5C1D\u8BD5\u66FF\u6362\u65E0\u53EF\u7528\u6302\u724C\u7684\u5019\u9009\uFF0C\u4ECD\u672A\u53D6\u5F97\u6574\u9635\u6240\u9700\u62A5\u4EF7",
     FC27_PURCHASE_READ_BUDGET: "\u672C\u6B21\u67E5\u8BE2\u5DF2\u8FBE\u9884\u7B97\uFF0C\u5DF2\u4FDD\u5B58\u8FDB\u5EA6\uFF1B\u518D\u6B21\u70B9\u51FB\u4F1A\u590D\u7528\u4ECD\u6709\u6548\u7684\u6570\u636E\u7EE7\u7EED\u89C4\u5212",
     FC27_PURCHASE_PRICE_LIMIT_INVALID: "\u8865\u5361\u5355\u5361\u62A5\u4EF7\u4E0A\u9650\u65E0\u6548\uFF0C\u8BF7\u5728\u89E3\u9898\u8BBE\u7F6E\u4E2D\u586B\u5199\u91D1\u989D\u6216\u7559\u7A7A\u4E3A\u4E0D\u9650",
@@ -33183,7 +33213,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
           return;
         }
         if (switched || result.remaining > 0 || result.recovery) button.hidden = false;
-        button.textContent = result.recovery ? "FCAT \u6838\u5BF9\u5E76\u7EE7\u7EED\u8D2D\u4E70" : result.retryContext && result.results?.some((row) => row.attempt?.failed) ? "FCAT \u67E5\u770B\u8D2D\u4E70\u7ED3\u679C\uFF0F\u91CD\u8BD5" : Number.isSafeInteger(result.totwMaxBuy) ? `FCAT \u786E\u8BA4\u4E70 1 \u5F20\u5468\u9ED1\uFF08\u4E0A\u9650 ${result.totwMaxBuy.toLocaleString()}\uFF09` : result.keptOwnedTotw ? `FCAT \u786E\u8BA4\u4E70 ${result.remaining} \u5F20\u666E\u901A\u5361\uFF08\u5269\u4F59\u4E0A\u9650 ${(result.approvedMaterialsBudget - result.spent).toLocaleString()}\uFF09` : `FCAT \u6279\u91CF\u8D2D\u4E70\u6982\u5FF5\u7403\u5458\uFF08${result.remaining} \u5F20\uFF09`;
+        button.textContent = result.recovery ? "FCAT \u6838\u5BF9\u5E76\u7EE7\u7EED\u8D2D\u4E70" : result.retryContext && result.results?.some((row) => row.attempt?.failed) ? "FCAT \u67E5\u770B\u8D2D\u4E70\u7ED3\u679C\uFF0F\u91CD\u8BD5" : Number.isSafeInteger(result.totwMaxBuy) ? result.remaining > 1 ? `FCAT \u786E\u8BA4\u4E70 1 \u5F20\u5468\u9ED1\uFF0B${result.remaining - 1} \u5F20\u666E\u901A\u5361\uFF08\u603B\u4E0A\u9650 ${(result.approvedMaterialsBudget - result.spent).toLocaleString()}\uFF09` : `FCAT \u786E\u8BA4\u4E70 1 \u5F20\u5468\u9ED1\uFF08\u4E0A\u9650 ${result.totwMaxBuy.toLocaleString()}\uFF09` : Number.isSafeInteger(result.approvedMaterialsBudget) ? `FCAT \u786E\u8BA4\u4E70 ${result.remaining} \u5F20\u666E\u901A\u5361\uFF08\u5269\u4F59\u4E0A\u9650 ${(result.approvedMaterialsBudget - result.spent).toLocaleString()}\uFF09` : `FCAT \u6279\u91CF\u8D2D\u4E70\u6982\u5FF5\u7403\u5458\uFF08${result.remaining} \u5F20\uFF09`;
         button.disabled = false;
         if (switched) output.textContent = "\u70B9\u51FB\u540E\u9010\u5F20\u67E5\u8BE2\u3001\u4E70\u5165\u5E76\u66FF\u6362\u5F53\u524D\u6982\u5FF5\u5361\uFF1B\u4E0D\u4F1A\u63D0\u4EA4 SBC\u3002";
         attach(next);
@@ -54399,7 +54429,7 @@ ${detail.join(" \xB7 ")}`;
     lockManager: unsafeWindow.navigator.locks,
     liveEnabled: true
   };
-  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.127" });
+  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.128" });
   var bootFailures = [];
   var safeBoot = (label, action, fallback = null) => {
     try {
@@ -54814,8 +54844,8 @@ ${detail.join(" \xB7 ")}`;
   var acceptancePanel = safeBoot("acceptance-panel", () => mountFc27AcceptancePanel({
     document: unsafeWindow.document,
     hostId: "fcat-fc27-production",
-    title: `FC Automation Tool ${"27.0.127"}`,
-    version: "27.0.127",
+    title: `FC Automation Tool ${"27.0.128"}`,
+    version: "27.0.128",
     liveEnabled: dependencies.liveEnabled,
     galleryCatalog,
     galleryAccountScope: galleryProgress.scope,

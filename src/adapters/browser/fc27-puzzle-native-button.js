@@ -57,7 +57,12 @@ function materialPolicyText(result) {
 const resultText = result => {
   if (result?.reason === 'FC27_BUY_RECOVERY_REQUIRED') return '购买结果尚待核对，请使用本页批量购买按钮恢复，不会重新购买已成交的卡。';
   if (result?.reason === 'FC27_BUY_DRAFT_ACTIVE') return '此阵容已有确认购买的卡；可继续批量购买剩余概念卡，或在原生页面提交已完成的阵容。';
-  if (result?.status === 'concept-filled') return `已${result.restored ? '恢复' : '保存'}阵容，含 ${result.needsTotwPurchase ? '1 张待购周黑（TOTW）概念卡' : `${result.purchaseCount} 张待购概念卡`}；预计新增购卡支出 ${result.estimatedCost} 金币（不含现有卡市值）。${Number.isSafeInteger(result.teamRating) ? `阵容评分 ${result.teamRating}。` : ''}${Number.isSafeInteger(result.materialValue) ? `整套材料估值 ${result.materialValue} 金币，其中现有卡 ${result.inventoryValue} 金币；按材料总价值优化。${result.valueCoverageComplete === false ? valueScopeText(result) : ''}` : result.valueReason ? '库存估值不完整，本方案仅列新增购卡支出，不把未知市值视为0。' : ''}尚未购买或提交 SBC；${result.valueCoverageComplete === false ? '' : '该建议不保证全市场最低价。'}`;
+  if (result?.status === 'concept-filled') {
+    const purchases = result.needsTotwPurchase
+      ? `1 张待购周黑（TOTW）概念卡${result.purchaseCount > 1 ? `＋${result.purchaseCount - 1} 张待购普通卡` : ''}`
+      : `${result.purchaseCount} 张待购概念卡`;
+    return `已${result.restored ? '恢复' : '保存'}阵容，含 ${purchases}；预计新增购卡支出 ${result.estimatedCost} 金币（不含现有卡市值）。${Number.isSafeInteger(result.teamRating) ? `阵容评分 ${result.teamRating}。` : ''}${Number.isSafeInteger(result.materialValue) ? `整套材料估值 ${result.materialValue} 金币，其中现有卡 ${result.inventoryValue} 金币；按材料总价值优化。${result.valueCoverageComplete === false ? valueScopeText(result) : ''}` : result.valueReason ? '库存估值不完整，本方案仅列新增购卡支出，不把未知市值视为0。' : ''}尚未购买或提交 SBC；${result.valueCoverageComplete === false ? '' : '该建议不保证全市场最低价。'}`;
+  }
   const purchase = result?.purchaseSuggestion;
   if (purchase?.reason === 'FC27_PURCHASE_CACHE_EXPIRED') return '补卡资料或报价已过期，本次未采用旧价格、未再次请求或购买；需要更新补卡资料。';
   if (purchase?.reason === 'FC27_MARKET_HTTP_429') return 'EA 市场请求限流，本次已停止并记录，不会自动重试或购买。';
@@ -83,6 +88,7 @@ const resultText = result => {
   if (result?.reason === 'FC27_PUZZLE_TOTW_REQUIRED') return '本题需要 1 张周黑（TOTW）；俱乐部和 SBC 仓库中没有通过当前保护设置的周黑卡。本次未买卡或修改阵容。';
   if (result?.reason === 'FC27_PURCHASE_TOTW_UNAVAILABLE') return '库存没有合规周黑；本轮在评分上限、限价和金币余额内也没有找到可用的周黑报价。未买卡或修改阵容。';
   if (result?.reason === 'FC27_PURCHASE_TOTW_FODDER_UNAVAILABLE') return '已有合规库存周黑，但在当前评分上限、预算及已核价的普通卡范围内未找到完整方案。未买卡或修改阵容。';
+  if (result?.reason === 'FC27_PURCHASE_MIXED_TOTW_UNAVAILABLE') return '库存同时缺周黑和普通材料；已尝试联合补卡，未在当前评分保护、限价和余额内找到完整阵容。未买卡或修改阵容。';
   if (result?.reason === 'FC27_BUY_INSUFFICIENT_COINS') return '当前金币余额不足或未读到；未买卡或修改阵容。';
   if (result?.reason === 'FC27_PUZZLE_TOTW_FACTS_UNSUPPORTED') return '当前周黑解题只支持无化学要求的评分挑战。本次未买卡或修改阵容。';
   if (result?.reason === 'FC27_BUY_REFERENCE_PRICE_EXPIRED') return '补卡参考报价在规划结束前过期；本次没有可用补卡方案，请再次点击解题以刷新报价并重新规划。';
@@ -109,6 +115,7 @@ const purchaseReasons = {
   FC27_PUZZLE_TEAM_FACTS_UNAVAILABLE: '阵容评分或化学评估不可用，不能确认方案',
   FC27_PUZZLE_SEARCH_LIMIT: '补卡组合搜索达到上限，不能判定无解',
   FC27_PURCHASE_REPAIR_NO_PLAN: '本次候选中未找到补卡组合，不代表整个市场无解',
+  FC27_PURCHASE_MIXED_TOTW_UNAVAILABLE: '已核价候选未凑成含一张周黑的合规阵容',
   FC27_PURCHASE_QUOTES_UNAVAILABLE: '已尝试替换无可用挂牌的候选，仍未取得整阵所需报价',
   FC27_PURCHASE_READ_BUDGET: '本次查询已达预算，已保存进度；再次点击会复用仍有效的数据继续规划',
   FC27_PURCHASE_PRICE_LIMIT_INVALID: '补卡单卡报价上限无效，请在解题设置中填写金额或留空为不限',

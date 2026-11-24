@@ -362,9 +362,8 @@ export function createFc27PuzzleProcurementSession({ createTransport, get, set, 
         if (!Number.isSafeInteger(totwBudget) || totwBudget < 150) return finish(stop('FC27_BUY_INSUFFICIENT_COINS'));
         if (!Array.isArray(excludedTotwDefinitions)) return finish(stop('FC27_PUZZLE_RESERVATION_UNVERIFIED'));
         const normalOwnedCount = new Set(puzzleOwnedValueCandidates(input).map(card => card.definitionId)).size;
-        if (!keepOwnedTotw && normalOwnedCount < required - 1) {
-          return finish(stop('SAFE_MATERIAL_SHORTAGE'));
-        }
+        const buyMixedTotw = !keepOwnedTotw && normalOwnedCount < required - 1;
+        if (buyMixedTotw && !rules.rules.every(rule => ['totw', 'min-team-rating'].includes(rule.kind))) return finish(stop('SAFE_MATERIAL_SHORTAGE'));
         if (keepOwnedTotw && (!rules.rules.every(rule => ['totw', 'min-team-rating'].includes(rule.kind))
             || !collectSafePuzzleCandidates(input).candidates?.some(isFc27TotwCard))) return finish(stop('SAFE_MATERIAL_SHORTAGE'));
         if (typeof loadPublicPrices !== 'function') return finish(stop('FC27_BUY_REFERENCE_PRICE_UNAVAILABLE'));
@@ -373,9 +372,11 @@ export function createFc27PuzzleProcurementSession({ createTransport, get, set, 
         const excluded = new Set(excludedTotwDefinitions), prices = new Map(), references = new Map(), entries = new Map(), queries = [];
         let pricePolicy, spent = 0;
         const limit = 50000;
-        const gap = keepOwnedTotw ? Math.max(1, required - 1 - normalOwnedCount) : 1;
-        let discovery = [0, 20, 40].map(start => ({ start, count: 20, level: keepOwnedTotw ? 'gold' : 'totw' }));
-        if (keepOwnedTotw && typeof loadRatedFodder === 'function') {
+        const useFodder = keepOwnedTotw || buyMixedTotw;
+        const gap = useFodder ? Math.max(1, required - 1 - normalOwnedCount) : 1;
+        const fodderPages = buyMixedTotw ? 2 : 3;
+        let discovery = [0, 20, 40].slice(0, fodderPages).map(start => ({ start, count: 20, level: useFodder ? 'gold' : 'totw' }));
+        if (useFodder && typeof loadRatedFodder === 'function') {
           const maxRating = input.policy.maxRating;
           const target = Math.max(...rules.rules.filter(rule => rule.kind === 'min-team-rating').map(rule => rule.value));
           const anchor = Math.min(maxRating, Math.max(75, target + 1));
@@ -390,9 +391,9 @@ export function createFc27PuzzleProcurementSession({ createTransport, get, set, 
           const shortlist = new Set();
           if (Array.isArray(lanes) && lanes.length <= MAX_PUZZLE_RATED_FODDER_LANES
               && lanes.every(lane => Array.isArray(lane) && lane.length <= 100)) {
-            for (let row = 0; row < 100 && shortlist.size < 60; row++) for (const lane of lanes) {
+            for (let row = 0; row < 100 && shortlist.size < fodderPages * 20; row++) for (const lane of lanes) {
               const id = lane[row];
-              if (shortlist.size < 60 && Number.isSafeInteger(id) && id > 0 && id <= 0x7fffffff
+              if (shortlist.size < fodderPages * 20 && Number.isSafeInteger(id) && id > 0 && id <= 0x7fffffff
                   && !inClub.has(id) && !excluded.has(id)) shortlist.add(id);
             }
           }
@@ -401,20 +402,22 @@ export function createFc27PuzzleProcurementSession({ createTransport, get, set, 
             for (let start = 0; start < ids.length; start += 20) {
               exactQueries.push({ start: 0, count: 20, level: 'gold', definitionIds: ids.slice(start, start + 20) });
             }
-            discovery = (shortlist.size >= gap ? exactQueries : [...exactQueries, ...discovery]).slice(0, 3);
+            discovery = (shortlist.size >= gap ? exactQueries : [...exactQueries, ...discovery]).slice(0, fodderPages);
           }
         }
+        if (buyMixedTotw) discovery.unshift({ start: 0, count: 20, level: 'totw' });
         const search = async maxPurchases => {
           diagnostics.stage = 'local-market-search';
           const result = await measure('searchMs', () => suggestFc27PuzzleJointPurchasesCooperatively(input, [...entries.values()], {
-            ...(keepOwnedTotw ? { keepOwnedTotw: maxPurchases, walletLimit: totwBudget } : { oneTotw: true }),
+            ...(keepOwnedTotw ? { keepOwnedTotw: maxPurchases, walletLimit: totwBudget }
+              : buyMixedTotw ? { buyMixedTotw: true, walletLimit: totwBudget } : { oneTotw: true }),
             prices, priceSource: pricePolicy.source, maxNodes: limit - spent, assertCurrent,
             onProgress: value => reportProgress({ ...value, nodes: spent + value.nodes, maxNodes: limit }),
           }));
           assertCurrent(); spent += result.nodes ?? 0; diagnostics.nodes = spent;
           diagnostics.usableCandidates = result.marketCandidates;
           diagnostics.localReason = result.reason; diagnostics.search = result.search;
-          if (keepOwnedTotw) {
+          if (useFodder) {
             diagnostics.searchComplete = result.searchComplete;
             diagnostics.optimalWithinPool = result.optimalWithinPool;
             diagnostics.optimizationBudgetExhausted = result.truncated === true;
@@ -438,8 +441,11 @@ export function createFc27PuzzleProcurementSession({ createTransport, get, set, 
           return null;
         };
         const quoteCandidates = async () => {
-          const normalize = keepOwnedTotw ? marketCandidates : puzzleTotwMarketCandidates;
-          const candidates = normalize(input, [...entries.values()]).filter(row => !references.has(row.definitionId));
+          const catalog = [...entries.values()];
+          const candidates = [
+            ...(!keepOwnedTotw ? puzzleTotwMarketCandidates(input, catalog) : []),
+            ...(useFodder ? marketCandidates(input, catalog) : []),
+          ].filter(row => !references.has(row.definitionId));
           if (!candidates.length) return false;
           diagnostics.stage = 'quote-read'; quoteTotal = candidates.length; quoteCompleted = 0; reportProgress();
           const definitions = candidates.map(card => card.definitionId);
@@ -476,20 +482,22 @@ export function createFc27PuzzleProcurementSession({ createTransport, get, set, 
             if (!excluded.has(row?.definitionId)) entries.set(row?.definitionId, row);
           }
           diagnostics.catalogCandidates = entries.size;
-          if (!keepOwnedTotw && await quoteCandidates() && prices.size && spent < limit) {
+          if (!useFodder && await quoteCandidates() && prices.size && spent < limit) {
             const result = await search(gap);
             if (result) return finish(result);
           }
-          if (spent >= limit || !query.definitionIds && (page.pageEndObserved || page.entries.length < query.count)) break;
+          if (spent >= limit || !query.definitionIds && (!buyMixedTotw || query.level !== 'totw')
+              && (page.pageEndObserved || page.entries.length < query.count)) break;
         }
         // Compare the bounded set at once, rather than accepting the first
         // eligible high-rating page or repeating the search per headcount.
-        if (keepOwnedTotw && await quoteCandidates() && prices.size >= gap) {
-          const result = await search(required - 1);
+        if (useFodder && await quoteCandidates() && prices.size >= gap + Number(buyMixedTotw)) {
+          const result = await search(required - Number(keepOwnedTotw));
           if (result) return finish(result);
         }
         return finish({ ...stop(spent >= limit ? 'FC27_PUZZLE_SEARCH_LIMIT'
-          : keepOwnedTotw ? 'FC27_PURCHASE_TOTW_FODDER_UNAVAILABLE'
+          : buyMixedTotw ? 'FC27_PURCHASE_MIXED_TOTW_UNAVAILABLE'
+            : keepOwnedTotw ? 'FC27_PURCHASE_TOTW_FODDER_UNAVAILABLE'
             : prices.size ? 'FC27_PURCHASE_REPAIR_NO_PLAN' : 'FC27_PURCHASE_TOTW_UNAVAILABLE'), queries });
       }
       // A verified owned lineup avoids a second repair search.

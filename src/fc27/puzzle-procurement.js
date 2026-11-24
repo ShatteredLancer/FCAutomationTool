@@ -889,9 +889,10 @@ export function planFc27PuzzleShortageQueries(input, entries = [], { usedQueries
 
 // In this challenge shape only the rating multiset matters. Of the normal
 // cards at the same rating, the cheapest N distinct versions dominate every
-// other N-card selection. Keep an owned TOTW and enumerate counts, not IDs.
-function* iterateOwnedTotwRatingCosts(input, rules, owned, market, { prices, walletLimit, maxPurchases, maxNodes, onProgress, priceSource,
-  ownedValues = null }) {
+// other N-card selection. Enumerate normal-card counts around exactly one
+// verified TOTW (owned if available, market only in the mixed shortage route).
+function* iterateTotwRatingCosts(input, rules, owned, market, { prices, walletLimit, maxPurchases, maxNodes, onProgress, priceSource,
+  ownedValues = null, marketTotws = [] }) {
   const rating = input.chemistry?.rating, count = required(input);
   if (!rules.every(rule => ['totw', 'min-team-rating'].includes(rule.kind))
       || typeof rating?.floatCalculationEnabled !== 'boolean') return stop('FC27_PUZZLE_RATING_CONFIG_UNAVAILABLE');
@@ -900,16 +901,22 @@ function* iterateOwnedTotwRatingCosts(input, rules, owned, market, { prices, wal
     .filter(index => !input.challenge.brickIndices.includes(index));
   const fromStorage = card => input.policy.storageFirst && card.pile === 'storage' ? 1 : 0;
   const preferred = (a, b) => fromStorage(b) - fromStorage(a) || (a.id ?? a.definitionId) - (b.id ?? b.definitionId);
+  const costOf = card => ownedValues ? ownedValues.get(card.definitionId) : card.catalogRef ? prices.get(card.definitionId) : 0;
   const totws = new Map(), unique = new Map();
-  const specialDefinitions = new Set(owned.filter(isFc27TotwCard).map(card => card.definitionId));
+  const specialDefinitions = new Set([...owned.filter(isFc27TotwCard), ...marketTotws].map(card => card.definitionId));
   for (const card of owned) {
     const map = isFc27TotwCard(card) ? totws : unique, key = map === totws ? card.rating : card.definitionId;
     const old = map.get(key);
     if (!old || preferred(card, old) < 0) map.set(key, card);
   }
+  for (const card of marketTotws) {
+    const prior = totws.get(card.rating);
+    if (!prior || costOf(card) < costOf(prior) || costOf(card) === costOf(prior) && preferred(card, prior) < 0) {
+      totws.set(card.rating, card);
+    }
+  }
   for (const card of market) if (!unique.has(card.definitionId)) unique.set(card.definitionId, card);
   for (const definitionId of specialDefinitions) unique.delete(definitionId);
-  const costOf = card => ownedValues ? ownedValues.get(card.definitionId) : card.catalogRef ? prices.get(card.definitionId) : 0;
   const needed = count - 1, grouped = new Map();
   for (const card of unique.values()) {
     const group = grouped.get(card.rating) ?? [];
@@ -971,9 +978,10 @@ function* iterateOwnedTotwRatingCosts(input, rules, owned, market, { prices, wal
       chosen.length -= n;
     }
   };
-  for (const card of [...totws.values()].sort((a, b) => b.rating - a.rating || preferred(a, b))) {
+  for (const card of [...totws.values()].sort((a, b) =>
+    (marketTotws.length ? costOf(a) - costOf(b) : 0) || b.rating - a.rating || preferred(a, b))) {
     chosen[0] = card;
-    yield* visit(0, needed, ownedValues ? costOf(card) : 0, 0, card.rating);
+    yield* visit(0, needed, costOf(card), Number(Boolean(card.catalogRef)), card.rating);
     if (truncated) break;
   }
   const metrics = { marketCandidates: market.length, nodes, truncated, searchComplete: !truncated,
@@ -1001,7 +1009,7 @@ export async function refineFc27PuzzleOwnedTotwValue(input, preview, safe, price
   const baseline = chosen.reduce((sum, card) => sum + prices.get(card.definitionId), 0);
   const allowed = safe.filter(card => validValue(prices.get(card.definitionId)));
   const cap = Math.max(0, Math.min(4000, preview.maxNodes - preview.nodes));
-  const search = cap > 0 ? await finishPuzzleSearchCooperatively(iterateOwnedTotwRatingCosts(input, rules, allowed, [],
+  const search = cap > 0 ? await finishPuzzleSearchCooperatively(iterateTotwRatingCosts(input, rules, allowed, [],
     { maxPurchases: 0, maxNodes: cap, walletLimit: baseline, ownedValues: prices, onProgress: options.onProgress }), options) : null;
   const plan = search?.plans?.[0];
   const baselineSum = chosen.reduce((sum, card) => sum + card.rating, 0);
@@ -1067,7 +1075,7 @@ export const suggestFc27PuzzleJointPurchasesCooperatively = (input, entries, opt
   finishPuzzleSearchCooperatively(iterateJointPurchases(input, entries, options), options);
 function* iterateJointPurchases(input, entries, { maxNodes = 50000, onProgress = null, prices = null, priceSource = null, materialPrices = null,
   costCeiling = null, incumbent = null, localOnly = false, localSearchBudget = 4000, onIncumbentCheck = null,
-  searchBudget = null, reuseOwnedOnly = false, oneTotw = false, keepOwnedTotw = null, walletLimit = Infinity } = {}) {
+  searchBudget = null, reuseOwnedOnly = false, oneTotw = false, keepOwnedTotw = null, buyMixedTotw = false, walletLimit = Infinity } = {}) {
   if (!Array.isArray(entries) || entries.length > 60) return stop('FC27_PURCHASE_REPAIR_BUDGET_INVALID');
   if (materialPrices !== null && (!(materialPrices instanceof Map) || !(prices instanceof Map))) return stop('FC27_MARKET_POLICY_INVALID');
   if (searchBudget !== null && (!isFc27PuzzleSearchBudget(searchBudget) || incumbent || localOnly))
@@ -1081,19 +1089,25 @@ function* iterateJointPurchases(input, entries, { maxNodes = 50000, onProgress =
   if (pool.status !== 'candidates') return stop(pool.reason);
   const parsed = parseFc27SbcRequirements(input.challenge.rawRequirements, required(input));
   if (parsed.status !== 'observed') return stop(parsed.reason);
-  if ((oneTotw || keepOwnedTotw !== null) && (!isFc27TotwRatingOnly(parsed.rules) || !(prices instanceof Map) || incumbent || materialPrices || localOnly)
+  if ((oneTotw || keepOwnedTotw !== null || buyMixedTotw) && (!isFc27TotwRatingOnly(parsed.rules) || !(prices instanceof Map) || incumbent || materialPrices || localOnly)
       || keepOwnedTotw !== null && (oneTotw || !positive(keepOwnedTotw) || keepOwnedTotw >= required(input)
-        || !positive(walletLimit) || !pool.candidates.some(isFc27TotwCard)))
+        || !positive(walletLimit) || !pool.candidates.some(isFc27TotwCard))
+      || buyMixedTotw && (oneTotw || keepOwnedTotw !== null || !positive(walletLimit) || collectSafePuzzleCandidates(input).candidates?.some(isFc27TotwCard)))
     return stop('FC27_MARKET_POLICY_INVALID');
   const market = oneTotw ? puzzleTotwMarketCandidates(input, entries).filter(item => validValue(prices.get(item.definitionId)))
-    : keepOwnedTotw !== null ? marketCandidates(input, entries).filter(item => validValue(prices.get(item.definitionId)))
+    : keepOwnedTotw !== null || buyMixedTotw ? marketCandidates(input, entries).filter(item => validValue(prices.get(item.definitionId)))
       : prices instanceof Map ? puzzleMarketValueCandidates(input, entries) : marketCandidates(input, entries);
   // With no public candidate, only an explicitly supplied feasible incumbent
   // warrants an owned replacement pass. Ordinary shortage routes keep the
   // remote fast exit instead of repeating a futile full inventory search.
   if (!market.length && !incumbent) return { ...stop('FC27_PURCHASE_REPAIR_NO_PLAN'), marketCandidates: 0, nodes: 0,
     truncated: false, marketWideInfeasibilityProven: false };
-  if (keepOwnedTotw !== null) return yield* iterateOwnedTotwRatingCosts(input, parsed.rules, pool.candidates, market,
+  if (buyMixedTotw) {
+    const marketTotws = puzzleTotwMarketCandidates(input, entries).filter(item => validValue(prices.get(item.definitionId)));
+    return yield* iterateTotwRatingCosts(input, parsed.rules, pool.candidates, market,
+      { prices, walletLimit, maxPurchases: required(input), maxNodes, onProgress, priceSource, marketTotws });
+  }
+  if (keepOwnedTotw !== null) return yield* iterateTotwRatingCosts(input, parsed.rules, pool.candidates, market,
     { prices, walletLimit, maxPurchases: keepOwnedTotw, maxNodes, onProgress, priceSource });
   // Public quotes, when supplied, price the full eligible candidate pool.
   // The legacy inspection path keeps unit weights, never fabricated coins.

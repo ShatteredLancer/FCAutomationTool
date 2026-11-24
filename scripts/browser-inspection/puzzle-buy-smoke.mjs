@@ -18,9 +18,11 @@ export async function exercisePuzzleBuyButton(context, root) {
       globalThis.BuySmoke.mountFc27PuzzleBuyButton({ document: globalThis.document,
         readTarget: () => ({ setId: 4, challengeId: 16, anchor: globalThis.document.getElementById('exchange'),
           purchaseAnchor: globalThis.document.getElementById('requirements'),
-          squadSignature: state.fodder ? 'fodder' : state.totw ? 'totw' : 'concepts',
+          squadSignature: state.mixed ? 'mixed' : state.fodder ? 'fodder' : state.totw ? 'totw' : 'concepts',
           slots: [null, { slot: 1, definitionId: 902, concept: true }] }),
         inspect: async () => state.blocked ? { status: 'blocked', reason: 'FC27_BUY_SQUAD_CHANGED' }
+          : state.mixed ? { status: 'ready', operationId: 'mixed', total: 9, remaining: 9, spent: 0,
+            totwMaxBuy: 10000, approvedMaterialsBudget: 14000 }
           : state.fodder ? { status: 'ready', operationId: 'fodder', total: 5, remaining: 5, spent: 0,
             keptOwnedTotw: true, approvedMaterialsBudget: 2500 }
             : state.totw ? { status: 'ready', operationId: 'totw', total: 1, remaining: 1, spent: 0, totwMaxBuy: 11000 }
@@ -99,6 +101,18 @@ export async function exercisePuzzleBuyButton(context, root) {
     assert.deepEqual(await page.evaluate(() => globalThis.buySmoke.buys[3].approval),
       { approved: true, budget: 2500, expectedOperationId: 'fodder' });
     await page.evaluate(() => globalThis.buySmoke.finish());
-    console.log('Puzzle bulk-buy button smoke passed: trusted confirmation and budget for TOTW and normal fillers; synthetic only.');
+    await page.waitForFunction(() => !globalThis.document.querySelector('#fcat-fc27-puzzle-buy button').disabled);
+    await page.evaluate(() => { globalThis.buySmoke.mixed = true; });
+    const mixed = box.getByRole('button', { name: /确认买 1 张周黑＋8 张普通卡.*总上限/ });
+    await mixed.waitFor();
+    assert.match(await mixed.innerText(), /14[,\s]?000/);
+    await mixed.evaluate(node => node.click());
+    assert.equal(await page.evaluate(() => globalThis.buySmoke.buys.length), 4);
+    await mixed.click();
+    await page.waitForFunction(() => globalThis.buySmoke.buys.length === 5);
+    assert.deepEqual(await page.evaluate(() => globalThis.buySmoke.buys[4].approval),
+      { approved: true, budget: 14000, expectedOperationId: 'mixed' });
+    await page.evaluate(() => globalThis.buySmoke.finish());
+    console.log('Puzzle bulk-buy button smoke passed: trusted confirmations and budgets, including the mixed TOTW batch; synthetic only.');
   } finally { await page.close(); }
 }

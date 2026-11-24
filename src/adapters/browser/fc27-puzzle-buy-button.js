@@ -122,8 +122,11 @@ export function mountFc27PuzzleBuyButton({ document, readTarget, inspect, buy, s
       }
       if (switched || result.remaining > 0 || result.recovery) button.hidden = false;
       button.textContent = result.recovery ? 'FCAT 核对并继续购买' : result.retryContext && result.results?.some(row => row.attempt?.failed)
-        ? 'FCAT 查看购买结果／重试' : Number.isSafeInteger(result.totwMaxBuy)
-          ? `FCAT 确认买 1 张周黑（上限 ${result.totwMaxBuy.toLocaleString()}）` : result.keptOwnedTotw
+         ? 'FCAT 查看购买结果／重试' : Number.isSafeInteger(result.totwMaxBuy)
+           ? result.remaining > 1
+             ? `FCAT 确认买 1 张周黑＋${result.remaining - 1} 张普通卡（总上限 ${(result.approvedMaterialsBudget - result.spent).toLocaleString()}）`
+             : `FCAT 确认买 1 张周黑（上限 ${result.totwMaxBuy.toLocaleString()}）`
+           : Number.isSafeInteger(result.approvedMaterialsBudget)
             ? `FCAT 确认买 ${result.remaining} 张普通卡（剩余上限 ${(result.approvedMaterialsBudget - result.spent).toLocaleString()}）`
             : `FCAT 批量购买概念球员（${result.remaining} 张）`;
       button.disabled = false;

@@ -397,8 +397,8 @@ export function createFc27AcceptanceSession({ root, gmGetValue, gmSetValue, gmLi
         let preview = await previewFc27PuzzleSquadCooperatively({ ...inputs,
           onProgress: value => progress({ ...value, stage: 'planning' }) }, { assertCurrent: () => { assertTarget(); unchanged(); } });
         privateData = { inputs, preview };
-        // Keep the owned TOTW path first. Only the explicit missing-TOTW
-        // result may enter the narrowly scoped one-card market fallback.
+        // Keep an eligible owned TOTW first. Only an explicit missing-TOTW
+        // result can add a replacement TOTW, with normal fillers if needed.
         const rules = parseFc27SbcRequirements(inputs.challenge.rawRequirements,
           inputs.challenge.slotCount - inputs.challenge.brickIndices.length).rules;
         const totw = requiresFc27SingleTotw(rules);
@@ -777,6 +777,8 @@ export function createFc27AcceptanceSession({ root, gmGetValue, gmSetValue, gmLi
     const totwMaxBuy = totwCapFor(draft.plan, settings?.quoteCeiling);
     const shortBudget = totwMaxBuy === null ? null : spent + remaining.reduce((sum, item) => sum
       + Math.min(item.estimatedUnitPrice, settings.quoteCeiling ?? Infinity), 0);
+    const waitingTotw = shortBudget === null ? null : draft.plan.purchases.find(card => isFc27TotwCard(card)
+      && remaining.some(item => item.definitionId === card.definitionId));
     const binding = record ?? { base: draft.plan, entries: [], applied: [] };
     const page = readFc27PurchasePageSlots(root, target, binding);
     // Recovery may still show the pre-save pitch. The executor performs the
@@ -787,7 +789,8 @@ export function createFc27AcceptanceSession({ root, gmGetValue, gmSetValue, gmLi
     return { status: 'ready', operationId: draft.operationId, total: draft.plan.purchaseCount,
       remaining: remaining.length, spent, budget: spent + remaining.reduce((sum, item) => sum + (item.observedBuyNow ?? item.estimatedUnitPrice ?? 0), 0),
       ...(shortBudget === null ? {} : { approvedMaterialsBudget: shortBudget,
-        ...(draft.plan.purchases.some(isFc27TotwCard) ? { totwMaxBuy } : { keptOwnedTotw: true }) }),
+         ...(waitingTotw ? { totwMaxBuy: Math.min(waitingTotw.estimatedUnitPrice, settings.quoteCeiling ?? Infinity) }
+           : { keptOwnedTotw: !draft.plan.purchases.some(isFc27TotwCard) }) }),
       ...(record ? { results: purchaseAttemptResults(record), retryContext: purchaseRetryContext(record, {
         remainingBudget: record.budget == null ? null : Math.max(0, record.budget - spent),
         absoluteCap: totwMaxBuy ?? settings.quoteCeiling,

@@ -1,6 +1,14 @@
 import { expect, it } from 'vitest';
 import { formatFc27PuzzleNativeResult, formatFc27PuzzleProgress } from '../../src/adapters/browser/fc27-puzzle-native-button.js';
 
+it('shows both the pending TOTW and the pending normal cards in one plan', () => {
+  const message = formatFc27PuzzleNativeResult({ status: 'concept-filled', needsTotwPurchase: true,
+    purchaseCount: 9, teamRating: 81, estimatedCost: 14000 });
+  expect(message).toContain('1 张待购周黑（TOTW）概念卡＋8 张待购普通卡');
+  expect(message).toContain('14000 金币');
+  expect(message).toContain('尚未购买或提交 SBC');
+});
+
 const leagueShortage = (rules, policy = { onlyUntradeable: true, excludedLeagueIds: [13, 31] }) => ({
   status: 'blocked', reason: 'FC27_PUZZLE_CONSTRAINT_SHORTAGE', policy, rules,
 });

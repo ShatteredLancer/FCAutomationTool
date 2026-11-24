@@ -569,7 +569,7 @@ function addBuyingRuntime(x, count = 1, { buyNow = 200, balance = 10000, rarity 
   const user = { getCurrency: () => ({ amount: state.coinBalance ?? balance }) }; root.services.User.getUser = () => user;
   const observable = reply => ({ observe(owner, cb) { cb(this, reply); }, unobserve() {} });
   const purchases = Array.from({ length: count }, (_, i) => Object.assign(root.factories.Item.createItem({ id: 801 + i, resourceId: 901 + i }),
-    { _rareflag: rarity, tradable: true, isPlayer: () => true, isDuplicate: () => false, pile: 6,
+    { _rareflag: typeof rarity === 'function' ? rarity(i) : rarity, tradable: true, isPlayer: () => true, isDuplicate: () => false, pile: 6,
       getAuctionData: () => ({ tradeId: String(9901 + i), tradeState: 'active', buyNowPrice: state.offerPrices?.[801 + i] ?? buyNow, getSecondsRemaining: () => 60, canBuy: () => true }) }));
   const purchased = purchases[0];
   class ItemService {
@@ -614,13 +614,13 @@ function addBuyingRuntime(x, count = 1, { buyNow = 200, balance = 10000, rarity 
 }
 
 async function totwBuyingFixture({ quote = 10000, listing = 9800, quoteCeiling = 10300, balance = 15000, auctionRarity = 3,
-  heldTotw = false, heldNormalRating = 81 } = {}) {
+  heldTotw = false, heldNormalRating = 81, mixed = false } = {}) {
   const priceRef = (definitionId, price) => ({ definitionId, season: '27', platform: 'pc',
     quotes: Object.fromEntries(['futgg', 'futbin'].map(source => [source, { schema: 2, source, definitionId, season: '27',
       platform: 'pc', price, fetchedAt: Date.now(), sourceUpdatedAt: null, expiresAt: Date.now() + 300000, error: null }])) });
   const publicPrices = {
     load: vi.fn(async ids => ({ policy: { source: 'futgg' },
-      references: Object.fromEntries(ids.map(id => [id, priceRef(id, heldTotw || id === 901 ? quote : 14500)])) })),
+      references: Object.fromEntries(ids.map(id => [id, priceRef(id, mixed && id !== 901 ? 500 : heldTotw || id === 901 ? quote : 14500)])) })),
     remember() {},
     preparePurchase: vi.fn(async record => createPurchasePriceApproval({
       scope: record.scope, definitionIds: record.entries.filter(entry => entry.state === 'waiting').map(entry => entry.definitionId),
@@ -630,6 +630,11 @@ async function totwBuyingFixture({ quote = 10000, listing = 9800, quoteCeiling =
   };
   const x = fixture({ gold: true, publicPrices });
   setRatingTotwChallenge(x, heldTotw ? 3 : 5);
+  if (mixed) {
+    x.state.players = x.state.players.slice(1, 3);
+    x.root.repositories.Item.club.items._collection = Object.fromEntries(x.state.players.map(card => [card.id, x.root.factories.Item.createItem(card)]));
+    x.state.offerPrices = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [802 + i, 450]));
+  }
   if (heldTotw) {
     // 7 safe physical cards but only 6 definitions (including the TOTW).
     x.state.players = x.state.players.slice(0, 7);
@@ -637,11 +642,11 @@ async function totwBuyingFixture({ quote = 10000, listing = 9800, quoteCeiling =
     for (const card of x.state.players.slice(1)) x.state.playerFactsById[card.id] = { _rating: heldNormalRating };
     x.root.repositories.Item.club.items._collection = Object.fromEntries(x.state.players.map(card => [card.id, x.root.factories.Item.createItem(card)]));
   }
-  const count = heldTotw ? 7 : 1;
+  const count = mixed ? 11 : heldTotw ? 7 : 1;
   for (let i = 0; i < count; i++) {
-    x.state.playerFactsById[901 + i] = x.state.playerFactsById[801 + i] = { _rareflag: heldTotw ? 0 : 3, _rating: heldTotw ? 82 : 81 };
+    x.state.playerFactsById[901 + i] = x.state.playerFactsById[801 + i] = { _rareflag: heldTotw || mixed && i > 0 ? 0 : 3, _rating: heldTotw ? 82 : 81 };
   }
-  const market = addBuyingRuntime(x, count, { buyNow: listing, balance, rarity: auctionRarity });
+  const market = addBuyingRuntime(x, count, { buyNow: listing, balance, rarity: mixed ? i => i === 0 ? auctionRarity : 0 : auctionRarity });
   market.root.UTCurrencyInputControl = { PRICE_TIERS: [{ min: 50000, inc: 500 }, { min: 10000, inc: 250 },
     { min: 1000, inc: 100 }, { min: 0, inc: 50 }],
     getIncrementAboveVal: n => n + 100, getIncrementBelowVal: n => n - 100 };
@@ -649,8 +654,8 @@ async function totwBuyingFixture({ quote = 10000, listing = 9800, quoteCeiling =
     positions: [5], groups: [], special: !heldTotw, evolution: false, cosmetic: false };
   const definitionIds = Array.from({ length: count }, (_, i) => 901 + i);
   const query = heldTotw ? { start: 0, count: 20, level: 'gold', definitionIds } : { start: 0, count: 20, level: 'totw' };
-  if (heldTotw) {
-    publicPrices.puzzleRatedFodder = vi.fn(async () => [definitionIds, [101], []]);
+  if (heldTotw || mixed) {
+    publicPrices.puzzleRatedFodder = vi.fn(async () => [mixed ? definitionIds.slice(1) : definitionIds, [mixed ? 102 : 101], []]);
     // The session captures the optional reader at creation time.
     market.session = x.restart();
     market.fill = async () => {
@@ -667,9 +672,17 @@ async function totwBuyingFixture({ quote = 10000, listing = 9800, quoteCeiling =
   x.data.set(`fcat-fc27-puzzle-market:${scope}:catalog:${JSON.stringify(query)}`, {
     schema: 1, kind: 'catalog', query, at: Date.now(), state: 'observed',
     result: { status: 'observed', season: '27', source: 'ea-defid', query, observedAt: Date.now(), pageEndObserved: true,
-      entries: heldTotw ? definitionIds.map(definitionId => ({ ...card, definitionId })) : [card, { ...card, definitionId: 902, rarity: 5 }, { ...card, definitionId: 905, rating: 83 },
+      entries: heldTotw ? definitionIds.map(definitionId => ({ ...card, definitionId })) : mixed ? [card] : [card, { ...card, definitionId: 902, rarity: 5 }, { ...card, definitionId: 905, rating: 83 },
         { ...card, definitionId: 906, cosmetic: true }, { ...card, definitionId: 907 }] },
   });
+  if (mixed) {
+    const gold = { start: 0, count: 20, level: 'gold', definitionIds: definitionIds.slice(1) };
+    x.data.set(`fcat-fc27-puzzle-market:${scope}:catalog:${JSON.stringify(gold)}`, {
+      schema: 1, kind: 'catalog', query: gold, at: Date.now(), state: 'observed',
+      result: { status: 'observed', season: '27', source: 'ea-defid', query: gold, observedAt: Date.now(),
+        pageEndObserved: true, entries: gold.definitionIds.map(definitionId => ({ ...card, definitionId, rarity: 0, special: false })) },
+    });
+  }
   if (heldTotw) {
     const fallback = { start: 0, count: 20, level: 'gold' };
     x.data.set(`fcat-fc27-puzzle-market:${scope}:catalog:${JSON.stringify(fallback)}`, {
@@ -681,6 +694,37 @@ async function totwBuyingFixture({ quote = 10000, listing = 9800, quoteCeiling =
   await market.session.setPuzzlePolicy({ quoteCeiling });
   return { ...market, publicPrices, target: { setId: 163, challengeId: 266 } };
 }
+
+it('163/266 reuses two safe normals, plans exactly one TOTW and eight normal purchases, and resumes without buying twice', async () => {
+  const x = await totwBuyingFixture({ mixed: true });
+  const result = await x.fill();
+  expect(result, JSON.stringify(result)).toMatchObject({ status: 'concept-filled', saved: true, needsTotwPurchase: true,
+    purchaseCount: 9, estimatedCost: 14000, teamRating: 81, submitted: false });
+  expect(x.calls.filter(call => call.kind === 'buy' || call.kind === 'search')).toEqual([]);
+  const summary = await x.session.inspectPuzzlePurchases(x.target);
+  expect(summary).toMatchObject({ status: 'ready', remaining: 9, totwMaxBuy: 10000, approvedMaterialsBudget: 14000 });
+  expect(await x.session.buyPuzzlePlayers(x.target, { approved: false, expectedOperationId: summary.operationId }, { isCurrent: () => true }))
+    .toMatchObject({ status: 'blocked', reason: 'FC27_BUY_APPROVAL_REQUIRED' });
+  x.state.deferConceptReplacement = true;
+  x.state.saveResponseLost = true;
+  expect(await x.buy(14000)).toMatchObject({ status: 'recovery-required', purchased: 9, spent: 13400 });
+  x.state.saveResponseLost = false;
+  expect(await x.buy(14000)).toMatchObject({ status: 'purchased', purchased: 9, saved: true, submitted: false });
+  const bought = x.calls.filter(call => call.kind === 'buy');
+  expect(bought).toContainEqual({ kind: 'buy', id: 801, price: 9800 });
+  expect(new Set(bought.map(call => call.id)).size).toBe(9);
+  expect(bought).toHaveLength(9);
+  expect(x.calls.filter(call => call.kind === 'search').every(call =>
+    call.criteria.maxBuy <= (call.criteria.defId[0] === 901 ? 10000 : 500))).toBe(true);
+  expect(x.challenge.squad._players.filter(slot => slot._item._rareflag === 3)).toHaveLength(1);
+  expect(x.calls.some(call => call.url?.includes('skipUserSquadValidation'))).toBe(false);
+});
+
+it.each([{ balance: 13999 }, { quoteCeiling: 9999 }])('163/266 does not save an unaffordable mixed plan: %j', async limit => {
+  const x = await totwBuyingFixture({ mixed: true, ...limit });
+  expect(await x.fill()).toMatchObject({ status: 'blocked', reason: 'FC27_PURCHASE_MIXED_TOTW_UNAVAILABLE' });
+  expect(x.calls.filter(call => call.kind === 'buy' || call.method === 'PUT')).toEqual([]);
+});
 
 it('163/266 retains the held TOTW with only six unique safe versions and buys exactly five normal fillers after approval', async () => {
   const x = await totwBuyingFixture({ heldTotw: true, auctionRarity: 0, quote: 500, listing: 450, quoteCeiling: 600 });

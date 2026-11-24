@@ -14,6 +14,8 @@ const fields = ['id', 'definitionId', 'pile', 'rating', 'rarity', 'nationId', 'l
   'type', 'special', 'evolution', 'cosmetic', 'concept', 'academyEnrolled', 'activeTrade', 'limitedUse', 'loans',
   'tradeable', 'state', 'locked', 'activeSquad', 'protected'];
 const project = item => Object.fromEntries(fields.map(key => [key, item?.[key]]));
+const isNormalMaterial = card => card?.special === false && [0, 1].includes(card.rarity);
+const supportsMixedTotw = rules => rules.every(rule => ['totw', 'min-team-rating'].includes(rule.kind));
 const freeze = value => {
   if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }
   return value;
@@ -25,8 +27,9 @@ export function isFc27TotwConceptDraft(plan) {
   const { rules } = parseFc27SbcRequirements(plan.challenge.rawRequirements,
     plan.challenge.slotCount - plan.challenge.brickIndices.length);
   return isFc27TotwRatingOnly(rules)
-    && (plan.purchaseCount === 1 && isFc27TotwCard(plan.purchases[0]) && !plan.owned.some(isFc27TotwCard)
-      || plan.owned.filter(isFc27TotwCard).length === 1 && plan.purchases.every(card => card.special === false && [0, 1].includes(card.rarity)));
+    && plan.owned.filter(isFc27TotwCard).length + plan.purchases.filter(isFc27TotwCard).length === 1
+    && plan.purchases.every(card => isFc27TotwCard(card) || isNormalMaterial(card))
+    && (plan.purchaseCount === 1 || !plan.purchases.some(isFc27TotwCard) || supportsMixedTotw(rules));
 }
 
 // A concept is a catalog hypothesis. Keep its facts separate from owned Club
@@ -53,15 +56,15 @@ function assess(input, slots, owned, purchases) {
   });
   if (squad.some((item, slot) => slots[slot] && (!item || item.definitionId !== slots[slot].definitionId
       || item.rating !== slots[slot].rating))) return blocked('FC27_CONCEPT_ITEMS_CHANGED');
-  const buyTotw = totwOnly && !owned.some(isFc27TotwCard);
-  if (totwOnly && (squad.filter(isFc27TotwCard).length !== 1 || buyTotw && purchases.length !== 1)) {
+  if (totwOnly && (squad.filter(isFc27TotwCard).length !== 1
+      || purchases.length > 1 && purchases.some(isFc27TotwCard) && !supportsMixedTotw(parsed.rules))) {
     return blocked('FC27_CONCEPT_CATALOG_UNVERIFIED');
   }
   for (const item of purchases) {
     if (item.id !== undefined || item.pile !== undefined || item.catalogRef !== `fc27:${item.definitionId}`
         || item.type !== 'player' || item.evolution !== false || item.cosmetic !== false
         || item.concept !== false || item.academyEnrolled !== false
-        || (buyTotw ? !isFc27TotwCard(item) : item.special !== false || ![0, 1].includes(item.rarity))
+        || !(isNormalMaterial(item) || totwOnly && isFc27TotwCard(item))
         || item.rating > policy.maxRating || item.rating >= 75 && (item.rating < policy.goldRange[0] || item.rating > policy.goldRange[1])
         || policy.excludedLeagueIds.includes(item.leagueId)
         || ![item.nationId, item.leagueId, item.teamId].every(id => Number.isSafeInteger(id) && id > 0)
