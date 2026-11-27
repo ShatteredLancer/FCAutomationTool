@@ -1,7 +1,7 @@
-import { assertStreamlinedPlan } from './plan.js';
+import { assertStreamlinedPlan, pendingStreamlinedReplacement } from './plan.js';
 import { same, integer, fail } from './contract.js';
 import { projectStreamlinedReceipt } from './contribution.js';
-import { isUnsentStreamlinedJournal, canReplaceStreamlinedRemainder, streamlinedContributionRecovery, canRestartStreamlinedRejectedWave,
+import { hasStreamlinedRemainder, isUnsentStreamlinedJournal, canReplaceStreamlinedRemainder, streamlinedContributionRecovery, canRestartStreamlinedRejectedWave,
   canReplaceStreamlinedRejectedWave } from './journal.js';
 
 // Adapter-neutral transaction driver. The production composition supplies a
@@ -33,6 +33,16 @@ export function createStreamlinedTransaction({ adapter, journal, lock, now = () 
         ['wrongPile', 'wrongPileCount'], ['identityMismatch', 'identityMismatchCount'], ['factoryMismatch', 'factoryMismatchCount']]) {
         if (integer(error.evidence[source], 0, 250)) detail[target] = error.evidence[source];
       }
+    }
+    if (detail.reason === 'FC27_STREAMLINED_MATERIAL_MISSING'
+        && ['selected-club-read', 'selected-storage-read'].includes(error?.evidence?.phase)) {
+      detail.mismatch = error.evidence.phase;
+      if (integer(error.evidence.definitionId, 1)) detail.definitionId = error.evidence.definitionId;
+      for (const [source, target] of [['selectedCount', 'selectedCount'], ['missingCount', 'missingCount'],
+        ['stockMissingCount', 'stockMissingCount'], ['purchasedMissingCount', 'purchasedMissingCount']]) {
+        if (integer(error.evidence[source], 0, 250)) detail[target] = error.evidence[source];
+      }
+      if (error.evidence.exactFallback === true) detail.exactFallback = true;
     }
     return detail;
   };
@@ -117,7 +127,7 @@ export function createStreamlinedTransaction({ adapter, journal, lock, now = () 
       }
       const replaceRemainder = record?.plan.fingerprint !== plan.fingerprint && canReplaceStreamlinedRemainder(record, plan);
       if (!record || record.plan.fingerprint !== plan.fingerprint
-          && (isUnsentStreamlinedJournal(record) || record.batches.every(b => ['confirmed', 'rejected'].includes(b.state)) || replaceRemainder)) {
+          && (isUnsentStreamlinedJournal(record) || !hasStreamlinedRemainder(record) && record.batches.every(b => ['confirmed', 'rejected'].includes(b.state)) || replaceRemainder)) {
         record = await journal.begin(plan, { replaceRemainder });
       }
       if (record.plan.fingerprint !== plan.fingerprint) {
@@ -128,10 +138,20 @@ export function createStreamlinedTransaction({ adapter, journal, lock, now = () 
       }
       if (record.batches.some(b => ['pending', 'unknown'].includes(b.state))) fail('RECOVERY_REQUIRED');
       if (record.batches.some(b => b.progressChanged) && record.submittedScore < plan.challenge.targetScore) fail('PROGRESS_CHANGED');
+      const finishReplacements = async index => {
+        const batch = record.batches[index];
+        if (shouldStop() || !pendingStreamlinedReplacement(record, batch)) return;
+        phase = 'replacement';
+        await adapter.replaceConsumed(record, batch, { stopped: shouldStop, onProgress: row => onProgress({
+          ...row, index, total: approval.batchIndices.length, submittedScore: record.submittedScore, targetScore: plan.challenge.targetScore,
+        }) });
+        batch.replacementsConfirmed = true;
+        record = await journal.write(plan.context, record, record.revision);
+      };
       for (const index of approval.batchIndices) {
         let batch = record.batches[index];
         activeBatch = batch;
-        if (batch.state === 'confirmed') continue;
+        if (batch.state === 'confirmed') { await finishReplacements(index); continue; }
         if (batch.state !== 'waiting') fail('REPLAN_REQUIRED');
         if (shouldStop() || record.submittedScore >= plan.challenge.targetScore) break;
         // verify must check exact current entities, guards, native rules, account,
@@ -228,6 +248,7 @@ export function createStreamlinedTransaction({ adapter, journal, lock, now = () 
         phase = 'checkpoint';
         record = await journal.write(plan.context, record, record.revision);
         report('confirmed', index);
+        await finishReplacements(index);
         if (record.batches[index].progressChanged && record.submittedScore < plan.challenge.targetScore) {
           return { status: 'replan-required', reason: 'FC27_STREAMLINED_PROGRESS_CHANGED', record };
         }
@@ -238,7 +259,8 @@ export function createStreamlinedTransaction({ adapter, journal, lock, now = () 
       diagnose(phase, 'blocked', record, activeBatch, () => ({ ...failureDetail(error),
         ...(error.recovery ? error.recovery : {}) }));
       return { status: 'blocked', ...failureDetail(error), ...(error.recovery ? { recovery: error.recovery } : {}),
-        ...(phase === 'validation' && record?.plan?.fingerprint === plan.fingerprint
+        ...(phase === 'replacement' ? { replacementPending: true } : {}),
+        ...(['validation', 'replacement'].includes(phase) && record?.plan?.fingerprint === plan.fingerprint
           ? { record } : {}) };
     }
     finally { try { await release?.(); } finally { running = false; } }
@@ -256,7 +278,7 @@ export function createStreamlinedTransaction({ adapter, journal, lock, now = () 
         // A page-local recovery must not reconcile or display another SBC's
         // account-wide journal. Login recovery has no target and can reconcile
         // that record with its own page-independent adapter.
-        if (isUnsentStreamlinedJournal(record) || record.batches.every(b => ['confirmed', 'rejected'].includes(b.state))) {
+        if (isUnsentStreamlinedJournal(record) || !hasStreamlinedRemainder(record) && record.batches.every(b => ['confirmed', 'rejected'].includes(b.state))) {
           return { status: 'absent' };
         }
         return { status: 'recovery-required', reason: 'FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED',

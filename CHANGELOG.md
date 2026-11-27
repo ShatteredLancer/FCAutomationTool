@@ -5,6 +5,11 @@ All notable user-facing changes are documented here. This project follows
 
 ## [Unreleased]
 
+## [27.0.129] - 2026-11-28
+
+- 积分 SBC 手选 Transfer 或 Unassigned 卡时，每选一张最多贡献一张。Club 有同版本时先贡献 Club 卡，再将外部副本移入，最后一张留在 Club。
+- EA 确认每批贡献后，原生工作区同步显示当前积分。购卡方案遇到库存缺卡时，可核对回执并结束本方案，再按最新 Club 库存和剩余积分重新规划。
+
 ## [27.0.128] - 2026-11-24
 
 - 普通评分 SBC 同时缺周黑和普通材料时，复用合规库存，在原评分、单卡限价及金币预算内联合规划一张周黑和所需普通卡。确认前不买卡、不提交；恢复时仍按回执核对。

@@ -48,6 +48,23 @@ export function canRetireStreamlinedPurchase(record, contribution = null) {
   return contribution.plan.fingerprint === record.contribution?.batchPlan?.fingerprint;
 }
 
+// Reset only releases confirmed holdings. Uncertain writes still belong to
+// their original recovery flow. A waiting wave may be discarded locally.
+export function canRestartStreamlinedPurchase(record, inner) {
+  if (!record?.plan || record.completed || record.contribution
+      || record.entries.some(entry => ['buy-pending', 'move-pending', 'bought'].includes(entry.state))) return false;
+  if (!inner) return true;
+  if (inner.plan.challenge.id !== record.challenge.id || inner.plan.challenge.setId !== record.challenge.setId
+      || inner.plan.challenge.targetScore !== record.challenge.targetScore) return false;
+  const consumed = new Set(record.consumedIds);
+  return inner.batches.every(batch => {
+    if (batch.state === 'waiting') return batch.startingScore === undefined && !batch.receipt && !batch.progressChanged;
+    if (batch.state === 'rejected') return !batch.receipt;
+    return batch.state === 'confirmed' && batch.receipt?.status === 'accepted'
+      && batch.receipt.submittedScore <= record.submittedScore && batch.refs.every(ref => consumed.has(ref.id));
+  });
+}
+
 // Redacted audit only. Missing legacy/foreign fields stay unknown, not zero.
 export function streamlinedPurchaseAudit(record) {
   if (!Array.isArray(record?.entries) || !Array.isArray(record.consumedIds)
@@ -150,7 +167,7 @@ export function createStreamlinedPurchaseJournal({ get, set, assertHeld = () => 
     if (!Array.isArray(rows) || rows.length > 50) fail('PURCHASE_ARCHIVE_INVALID');
     const operations = new Set();
     for (const row of rows) {
-      if (row?.reason !== 'user-abandoned' || !integer(row.at) || !row.record
+      if (!['user-abandoned', 'user-replanned'].includes(row?.reason) || !integer(row.at) || !row.record
           || operations.has(row.record.operationId)) fail('PURCHASE_ARCHIVE_INVALID');
       validateStreamlinedPurchase(row.record, context); streamlinedPurchaseReservedIds(row.record);
       if (row.record.entries.some(entry => ['buy-pending', 'move-pending'].includes(entry.state))) fail('PURCHASE_ARCHIVE_INVALID');
@@ -161,15 +178,17 @@ export function createStreamlinedPurchaseJournal({ get, set, assertHeld = () => 
             || !canRetireStreamlinedPurchase(row.record, row.contributionJournal)) fail('PURCHASE_ARCHIVE_INVALID');
       }
       operations.add(row.record.operationId);
+      if (row.reason === 'user-replanned' && !canRestartStreamlinedPurchase(row.record, row.contributionJournal)) fail('PURCHASE_ARCHIVE_INVALID');
     }
     return structuredClone(rows);
   };
-  const isRetired = async record => {
+  const retirementReason = async record => {
     const row = (await readRetired(record.context)).find(row => row.record.operationId === record.operationId);
     if (row && !same(row.record, record)) fail('PURCHASE_ARCHIVE_CONFLICT');
-    return !!row;
+    return row?.reason ?? null;
   };
-  const reservedFor = row => [...streamlinedPurchaseReservedIds(row.record),
+  const isRetired = async record => !!await retirementReason(record);
+  const reservedFor = row => row.reason === 'user-replanned' ? row.record.consumedIds : [...streamlinedPurchaseReservedIds(row.record),
     ...(row.contributionJournal?.batches.filter(batch => ['waiting', 'pending', 'unknown'].includes(batch.state))
       .flatMap(batch => batch.refs.map(ref => ref.id)) ?? [])];
   const reservedIds = async context => [...new Set((await readRetired(context)).flatMap(reservedFor))];
@@ -188,9 +207,10 @@ export function createStreamlinedPurchaseJournal({ get, set, assertHeld = () => 
     }
   };
   const assertPlanAvailable = async plan => {
+    const fingerprint = plan.fingerprint ?? JSON.stringify(plan);
     for (const row of await readRetired(plan.context)) {
       if ([row.record.fingerprint, row.record.contribution?.batchPlan?.fingerprint, row.contributionJournal?.plan.fingerprint]
-        .includes(plan.fingerprint)) fail('PURCHASE_HISTORY_RETIRED');
+        .includes(fingerprint)) fail('PURCHASE_HISTORY_RETIRED');
     }
     await assertAvailable(plan.context, plan.challenge, plan.items);
   };
@@ -224,16 +244,18 @@ export function createStreamlinedPurchaseJournal({ get, set, assertHeld = () => 
       if (!same(record, await get(key, null))) fail('PURCHASE_JOURNAL_WRITE_FAILED');
     } catch { fail('PURCHASE_JOURNAL_WRITE_FAILED'); }
   };
-  const retire = async (record, contributionJournal = null) => {
+  const retire = async (record, contributionJournal = null, reason = 'user-abandoned') => {
     assertHeld(); validateStreamlinedPurchase(record, record.context);
     if (!same(record, await read(record.context))) fail('PURCHASE_JOURNAL_CHANGED');
     const rows = await readRetired(record.context);
     if (rows.some(row => row.record.operationId === record.operationId)) {
-      if (!await isRetired(record)) fail('PURCHASE_ARCHIVE_CONFLICT');
+      if (await retirementReason(record) !== reason) fail('PURCHASE_ARCHIVE_CONFLICT');
       return;
     }
     if (rows.length >= 50) fail('PURCHASE_ARCHIVE_FULL');
     if (!canRetireStreamlinedPurchase(record, contributionJournal)) fail('PURCHASE_RECOVERY_REQUIRED');
+    if (!['user-abandoned', 'user-replanned'].includes(reason)
+        || reason === 'user-replanned' && !canRestartStreamlinedPurchase(record, contributionJournal)) fail('PURCHASE_RECOVERY_REQUIRED');
     if (contributionJournal && (contributionJournal.plan.challenge.id !== record.challenge.id
         || contributionJournal.plan.challenge.setId !== record.challenge.setId)) fail('PURCHASE_ARCHIVE_INVALID');
     const key = `${streamlinedPurchaseKey(record.context)}:history:${encodeURIComponent(record.operationId)}:${record.revision}`;
@@ -242,13 +264,13 @@ export function createStreamlinedPurchaseJournal({ get, set, assertHeld = () => 
       if (prior !== null && !same(prior, record)) fail('PURCHASE_ARCHIVE_CONFLICT');
       assertHeld(); await set(key, structuredClone(record)); assertHeld();
       if (!same(record, await get(key, null))) fail('PURCHASE_JOURNAL_WRITE_FAILED');
-      rows.push({ reason: 'user-abandoned', at: Date.now(), record: structuredClone(record),
+      rows.push({ reason, at: Date.now(), record: structuredClone(record),
         ...(contributionJournal ? { contributionJournal: structuredClone(contributionJournal) } : {}) });
       assertHeld(); await set(streamlinedRetiredPurchaseKey(record.context), rows); assertHeld();
       if (!same(rows, await readRetired(record.context))) fail('PURCHASE_JOURNAL_WRITE_FAILED');
     } catch { fail('PURCHASE_JOURNAL_WRITE_FAILED'); }
   };
-  return Object.freeze({ read, write, archive, retire, readRetired, isRetired, isRetiredContribution, reservedIds, assertAvailable, assertPlanAvailable });
+  return Object.freeze({ read, write, archive, retire, readRetired, retirementReason, isRetired, isRetiredContribution, reservedIds, assertAvailable, assertPlanAvailable });
 }
 
 export async function verifyStreamlinedPurchasedItem(get, context, item, challenge = null) {

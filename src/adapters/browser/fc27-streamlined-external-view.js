@@ -1,3 +1,5 @@
+import { planStreamlinedExternalSelection } from '../../streamlined/external-selection.js';
+
 const number = value => Number.isSafeInteger(value) ? value.toLocaleString('en-US') : '未知';
 const labels = {
   'history-reserved': '旧任务预留，需先核对记录', 'duplicate-unverified': 'Club 同版本尚未核实，请先在原生页面加载库存',
@@ -19,7 +21,7 @@ export function renderStreamlinedExternalSelection({ document, parent, snapshot,
   const controls = new Set(); let page = 0, disposed = false, cardDisposers = [];
   add(parent, 'strong', `Transfer / Unassigned · ${number(rows.length)} 张`).className = 'result-summary';
   add(parent, 'small', `当前缓存 · 可选 ${number(rows.filter(row => row.selectable).length)} 张 · FSU 仅不可交易：${snapshot.policy.onlyUntradeable ? '开启' : '关闭'}`);
-  add(parent, 'small', 'Club 有同版本时，预览会加入那张 Club 卡作为前置；确认消耗后才逐批移入外部卡。达到本轮目标即停止。');
+  add(parent, 'small', '每选一张最多贡献一张。Club 有同版本时先贡献 Club 卡，再移入外部卡，最后一张留在 Club。Club 没有同版本时，移入并贡献所选卡。');
   const summary = add(parent, 'output'); summary.dataset.externalSummary = '';
   const actions = add(parent, 'div'); actions.className = 'external-actions';
   const button = (text, action) => {
@@ -33,10 +35,9 @@ export function renderStreamlinedExternalSelection({ document, parent, snapshot,
   const next = button('下一页', () => { page++; paint(); });
   const list = add(parent, 'div'); list.dataset.externalList = '';
   const notify = () => {
-    const chosen = rows.filter(row => selected.has(row.item.key));
-    const prerequisites = new Map(chosen.filter(row => row.prerequisite).map(row => [row.prerequisite.key, row.prerequisite]));
-    summary.textContent = `已选外部卡 ${number(chosen.length)} 张 · ${number(chosen.reduce((sum, row) => sum + row.item.points, 0))} 分 · Club 前置 ${number(prerequisites.size)} 张`;
-    onSelection(chosen.map(row => row.item.key));
+    const keys = [...selected], plan = keys.length ? planStreamlinedExternalSelection(snapshot, keys) : null;
+    summary.textContent = `已选外部卡 ${number(keys.length)} 张 · 预计贡献 ${number(plan?.items?.length ?? 0)} 张 / ${number(plan?.score ?? 0)} 分 · Club 前置 ${number(plan?.prerequisiteCount ?? 0)} 张`;
+    onSelection(keys);
   };
   const setBusy = () => {
     for (const control of controls) control.disabled = isBusy() || control.dataset.unavailable === 'true';

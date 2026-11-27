@@ -35,6 +35,7 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
           || !integer(approval.attempts, 1) || !integer(approval.expiresAt)
           || !plan?.route?.groups?.length || !integer(plan.challenge?.selectionLimit, 1, 1000))) fail('PURCHASE_APPROVAL_REQUIRED');
       release = await lock.acquire(plan.context); if (typeof release !== 'function') fail('BUSY');
+      if (!reconcileOnly) await journal.assertPlanAvailable?.(plan);
       record = await journal.read(plan.context);
       const fingerprint = plan.fingerprint ?? JSON.stringify(plan);
       if (reconcileOnly && !record) return { status: 'absent' };

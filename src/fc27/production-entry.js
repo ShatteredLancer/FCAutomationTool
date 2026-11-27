@@ -76,6 +76,7 @@ import { downloadFc27Diagnostics } from '../adapters/browser/fc27-diagnostic-dow
 import { createFc27PublicPrices } from '../adapters/browser/fc27-public-prices.js';
 import { mountFc27StreamlinedPanel } from '../adapters/browser/fc27-streamlined-panel.js';
 import { createFc27StreamlinedSession } from '../adapters/browser/fc27-streamlined-session.js';
+import { createFc27GalleryListingInventory } from '../adapters/ea/fc27-gallery-listing-inventory.js';
 import { refreshFc27StreamlinedSquad } from '../adapters/ea/fc27-streamlined-squad-refresh.js';
 import { createFc27StreamlinedCatalog } from '../adapters/browser/fc27-streamlined-catalog.js';
 import { createFc27StreamlinedMarket } from '../adapters/ea/fc27-streamlined-market.js';
@@ -472,7 +473,12 @@ safeBoot('puzzle-buy-button', () => mountFc27PuzzleBuyButton({ document: unsafeW
 const streamlinedSession = createFc27StreamlinedSession({
   inspect: () => { const page = locateFc27StreamlinedPage(unsafeWindow); if (!page) return null;
     const context = readFc27Context(unsafeWindow); return { context, challenge: projectFc27StreamlinedChallenge(page, context) }; },
-  readInputs: settings => readFc27StreamlinedInputs(unsafeWindow, settings),
+  readInputs: (settings, club) => readFc27StreamlinedInputs(unsafeWindow, settings, club),
+  readClubForReplan: async (assertCurrent, onProgress) => {
+    const inventory = createFc27GalleryListingInventory(unsafeWindow, { assertCurrent });
+    await inventory.scanPlayers({ onProgress });
+    return inventory.clubItems();
+  },
   refreshSquad: check => refreshFc27StreamlinedSquad(unsafeWindow, check),
   readMarketCandidates: createFc27StreamlinedMarket(unsafeWindow, {
     catalog: createFc27StreamlinedCatalog({ gmRequest: GM_xmlhttpRequest }), prices: publicPrices, diagnosticLog }),

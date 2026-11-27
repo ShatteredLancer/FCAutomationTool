@@ -47,8 +47,21 @@ export function createFc27StreamlinedValidator(root, { now = () => Date.now(),
       };
       check();
       const entities = new Map();
+      let repeatedEntityIds = null;
+      let repeatedEntitySeen = null;
       const onEntity = entity => {
-        if (entities.has(entity.id)) fail('IDENTITY_CONFLICT');
+        if (entities.has(entity.id)) {
+          // EA occasionally omits a selected card from a multi-definition
+          // Club response. The exact-definition fallback below may return the
+          // same physical entity again. Permit that one replay while keeping
+          // duplicate rows and version changes fail-closed.
+          if (repeatedEntityIds?.has(entity.id) && !repeatedEntitySeen.has(entity.id)
+              && entities.get(entity.id)?.definitionId === entity.definitionId) {
+            repeatedEntitySeen.add(entity.id);
+            return;
+          }
+          fail('IDENTITY_CONFLICT');
+        }
         entities.set(entity.id, entity);
       };
       const effectivePile = ref => ref.executionPile ?? ref.pile;
@@ -57,35 +70,80 @@ export function createFc27StreamlinedValidator(root, { now = () => Date.now(),
       const transport = clubRefs.length ? await createTransport(root, { nativeReauth, onEntity }) : null;
       const ids = [...new Set(clubRefs.map(ref => ref.definitionId))];
       let requests = 0;
+      const validateRows = (rows, definitionIds) => {
+        if (!Array.isArray(rows) || rows.length > 250) fail('FRESH_ENTITY_UNVERIFIED');
+        const wrongSelectedPile = row => selectedById.has(row?.id)
+          && (row.pile !== 'club' || effectivePile(selectedById.get(row.id)) !== 'club');
+        if (rows.some(row => !row || !integer(row.id, 1) || !integer(row.definitionId, 1)
+            || selectedById.has(row.id) && selectedById.get(row.id).definitionId !== row.definitionId
+            || wrongSelectedPile(row) || entities.get(row.id)?.definitionId !== row.definitionId)) {
+          const error = Error('FC27_STREAMLINED_FRESH_ENTITY_UNVERIFIED');
+          error.evidence = { phase: 'selected-club-read', rows: rows.length,
+            unexpectedVersion: rows.filter(row => !definitionIds.includes(row?.definitionId)).length,
+            wrongPile: rows.filter(wrongSelectedPile).length,
+            identityMismatch: rows.filter(row => !row || !integer(row.id, 1) || !integer(row.definitionId, 1)
+              || selectedById.has(row.id) && selectedById.get(row.id).definitionId !== row.definitionId).length,
+            factoryMismatch: rows.filter(row => entities.get(row?.id)?.definitionId !== row?.definitionId).length };
+          throw error;
+        }
+      };
+      const purchasedIds = new Set(plan.batches[batch.index].filter(item => item.purchaseReceipt).map(item => item.id));
+      const missingEvidence = (missing, rows, selectedCount, exactFallback = false, phase = 'selected-club-read') => {
+        const error = Error('FC27_STREAMLINED_MATERIAL_MISSING');
+        error.evidence = { phase, rows: rows.length, definitionId: missing[0].definitionId,
+          selectedCount, missingCount: missing.length,
+          stockMissingCount: missing.filter(ref => !purchasedIds.has(ref.id)).length,
+          purchasedMissingCount: missing.filter(ref => purchasedIds.has(ref.id)).length,
+          ...(exactFallback ? { exactFallback: true } : {}) };
+        throw error;
+      };
       for (let offset = 0; offset < ids.length; offset += 50) {
         const definitionIds = ids.slice(offset, offset + 50);
+        const selected = clubRefs.filter(ref => definitionIds.includes(ref.definitionId));
+        let missing = [];
         for (let start = 0; ; start += 250) {
           check();
           if (start >= 20000) fail('INVENTORY_LIMIT');
           const rows = await transport.readPage({ start, count: 250, definitionIds });
           check();
-          if (!Array.isArray(rows) || rows.length > 250) fail('FRESH_ENTITY_UNVERIFIED');
           // A targeted Club query may return additional physical copies/versions.
           // Keep response/factory identity checks for every row, but only a
           // selected entity's pile can authorize or veto this frozen batch.
-          const wrongSelectedPile = row => selectedById.has(row?.id)
-            && (row.pile !== 'club' || effectivePile(selectedById.get(row.id)) !== 'club');
-          if (rows.some(row => !row || !integer(row.id, 1) || !integer(row.definitionId, 1)
-              || selectedById.has(row.id) && selectedById.get(row.id).definitionId !== row.definitionId
-              || wrongSelectedPile(row) || entities.get(row.id)?.definitionId !== row.definitionId)) {
-            const error = Error('FC27_STREAMLINED_FRESH_ENTITY_UNVERIFIED');
-            error.evidence = { phase: 'selected-club-read', rows: rows.length,
-              unexpectedVersion: rows.filter(row => !definitionIds.includes(row?.definitionId)).length,
-              wrongPile: rows.filter(wrongSelectedPile).length,
-              identityMismatch: rows.filter(row => !row || !integer(row.id, 1) || !integer(row.definitionId, 1)
-                || selectedById.has(row.id) && selectedById.get(row.id).definitionId !== row.definitionId).length,
-              factoryMismatch: rows.filter(row => entities.get(row?.id)?.definitionId !== row?.definitionId).length };
-            throw error;
-          }
+          validateRows(rows, definitionIds);
           // All selected entities in this query found: no full-club scan needed.
-          const selected = clubRefs.filter(ref => definitionIds.includes(ref.definitionId));
-          if (selected.every(ref => entities.get(ref.id)?.definitionId === ref.definitionId)) break;
-          if (rows.length < 250) fail('MATERIAL_MISSING');
+          missing = selected.filter(ref => entities.get(ref.id)?.definitionId !== ref.definitionId);
+          if (!missing.length) break;
+          if (rows.length < 250) break;
+        }
+        if (missing.length) {
+          // Retry only the exact missing definitions. This is still a fresh,
+          // read-only Club request and is needed because EA can truncate or
+          // omit one physical version when several definitions are supplied.
+          // Existing entities may be replayed once by the fallback response.
+          for (const ref of missing) {
+            repeatedEntityIds = new Set(entities.keys());
+            repeatedEntitySeen = new Set();
+            let found = false, fallbackRows = [];
+            try {
+              for (let start = 0; ; start += 250) {
+                check();
+                if (start >= 20000) fail('INVENTORY_LIMIT');
+                const rows = await transport.readPage({ start, count: 250, definitionIds: [ref.definitionId] });
+                fallbackRows = rows;
+                check();
+                validateRows(rows, [ref.definitionId]);
+                if (entities.get(ref.id)?.definitionId === ref.definitionId) { found = true; break; }
+                if (rows.length < 250) break;
+              }
+            } finally {
+              repeatedEntityIds = null;
+              repeatedEntitySeen = null;
+            }
+            if (!found) missingEvidence([ref], fallbackRows, selected.length, true);
+          }
+          missing = clubRefs.filter(ref => definitionIds.includes(ref.definitionId)
+            && entities.get(ref.id)?.definitionId !== ref.definitionId);
+          if (missing.length) missingEvidence(missing, [], selected.length, true);
         }
         try { onProgress({ phase: 'validation', completed: Math.min(offset + 50, ids.length), total: ids.length }); } catch { /* UI only. */ }
       }
@@ -101,7 +159,8 @@ export function createFc27StreamlinedValidator(root, { now = () => Date.now(),
             || rows.some(row => !row || !integer(row.id, 1) || !integer(row.definitionId, 1) || row.pile !== 'storage'
               || entities.get(row.id)?.definitionId !== row.definitionId
               || batch.refs.some(ref => ref.id === row.id && (ref.definitionId !== row.definitionId || effectivePile(ref) !== 'storage')))) fail('FRESH_ENTITY_UNVERIFIED');
-        if (storageRefs.some(ref => !rows.some(row => row.id === ref.id && row.definitionId === ref.definitionId))) fail('MATERIAL_MISSING');
+        const missing = storageRefs.filter(ref => !rows.some(row => row.id === ref.id && row.definitionId === ref.definitionId));
+        if (missing.length) missingEvidence(missing, rows, storageRefs.length, false, 'selected-storage-read');
         requests += storage.getRequestCount();
         try { onProgress({ phase: 'validation', completed: batch.refs.length, total: batch.refs.length }); } catch { /* UI only. */ }
       }

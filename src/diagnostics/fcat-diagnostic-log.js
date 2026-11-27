@@ -60,9 +60,9 @@ const NUMBER_FIELDS = Object.freeze(['startPrice','buyNow','durationSeconds','mi
   'budgetNodes', 'maxNodes', 'budgetStage', 'budgetStages', 'nodeCap',
   'incumbentCandidateCount', 'incumbentSelectedCount',
   'targetScore', 'currentScore', 'cycleCountBefore', 'cycleCountAfter', 'requiredSlots', 'quotedCount', 'eaScoreCount', 'catalogScoreCount', 'responseBytes',
-  'wrongPileCount', 'identityMismatchCount', 'factoryMismatchCount',
+  'wrongPileCount', 'identityMismatchCount', 'factoryMismatchCount', 'missingCount', 'stockMissingCount', 'purchasedMissingCount', 'selectedCount',
   'cheapestPrice', 'cheapestScore', 'bestPrice', 'bestScore', 'searchDepth', 'candidateLimit', 'beamWidth', 'maxEvaluations']);
-const BOOLEAN_FIELDS = Object.freeze(['cached', 'stale', 'recheck', 'searchComplete', 'optimalWithinPool', 'optimizationBudgetExhausted', 'scopeTruncated', 'beamTruncated', 'budgetExhausted', 'timeExhausted', 'onlyUntradeable', 'exactVersion', 'purchasesSettled', 'forecastSnapshot', 'forecastExpired','comparisonPending', 'incumbentProvided', 'incumbentVerified']);
+const BOOLEAN_FIELDS = Object.freeze(['cached', 'stale', 'recheck', 'searchComplete', 'optimalWithinPool', 'optimizationBudgetExhausted', 'scopeTruncated', 'beamTruncated', 'budgetExhausted', 'timeExhausted', 'onlyUntradeable', 'exactVersion', 'purchasesSettled', 'forecastSnapshot', 'forecastExpired','comparisonPending', 'incumbentProvided', 'incumbentVerified', 'exactFallback']);
 
 const boundedString = (value, max = MAX_STRING_LENGTH) => {
   if (typeof value !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]{0,159}$/.test(value)) return null;

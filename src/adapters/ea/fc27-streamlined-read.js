@@ -129,7 +129,7 @@ export function projectFc27StreamlinedItem(item, root, pile, protection = readFc
     duplicateId: ownData(item, 'duplicateId'), name, price: null, source: 'inventory' });
 }
 
-export function readFc27StreamlinedInputs(root, settings = {}) {
+export function readFc27StreamlinedInputs(root, settings = {}, freshClub) {
   const page = locateFc27StreamlinedPage(root);
   if (!page) fail('PAGE_UNAVAILABLE');
   const context = readFc27Context(root);
@@ -152,7 +152,8 @@ export function readFc27StreamlinedInputs(root, settings = {}) {
     try {
       const getter = pile === 'unassigned' ? repository?.getUnassignedItems
         : pile === 'transfer' ? repository?.getTransferItems : null;
-      raw = typeof getter === 'function' ? getter.call(repository) : ownData(repo, 'items') ?? repo;
+      raw = pile === 'club' && freshClub !== undefined ? freshClub
+        : typeof getter === 'function' ? getter.call(repository) : ownData(repo, 'items') ?? repo;
     } catch { fail('PILE_UNAVAILABLE'); }
     if (raw == null) { if (pile === 'storage') continue; fail('PILE_UNAVAILABLE'); }
     for (const item of values(raw, 20000)) {

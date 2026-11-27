@@ -136,17 +136,31 @@ export async function createFc27StreamlinedMaterializer(root, { canWrite = () =>
     } catch (error) { finish(error); }
   });
   const freshClub = ref => readMaterializationClub(root, ref, createTransport, assert);
+  const frozenItems = new Map();
+  for (const item of plan.items) {
+    frozenItems.set(item.id, item);
+    if (item.replaceWith) frozenItems.set(item.replaceWith.id, item.replaceWith);
+  }
   const checkSource = (ref, source) => {
-    const selected = plan.items.find(item => item.id === ref.id && item.definitionId === ref.definitionId && item.pile === ref.pile);
+    const selected = frozenItems.get(ref.id);
     const projected = projectFc27StreamlinedItem(source, root, ref.pile);
     const eligibility = createFc27StreamlinedMatcher(root, plan.challenge, new Map([[ref.id, source]]));
     const checked = filterStreamlinedItems([projected], { policy: plan.policy, eligibility });
     const fields = ['id', 'definitionId', 'points', 'rating', 'leagueId', 'loans', 'tradeable', 'special',
       'concept', 'evolution', 'cosmetic', 'academyEnrolled', 'activeTrade', 'limitedUse', 'protected'];
-    if (!selected || checked.status !== 'observed' || checked.items.length !== 1
+    if (!selected || selected.pile !== ref.pile || selected.definitionId !== ref.definitionId || checked.status !== 'observed' || checked.items.length !== 1
         || fields.some(field => !same(projected?.[field], selected[field]))) fail('MATERIALIZE_MATERIAL_CHANGED');
   };
+  const sourceFor = ref => {
+    const source = adapter.readPile(ref.pile).find(item => Number(item?.id) === ref.id
+      && Number(item?.definitionId) === ref.definitionId);
+    if (!source) fail('MATERIALIZE_SOURCE_MISSING');
+    if (adapter.snapshotItem(source, ref.pile).activeTrade === true) fail('MATERIALIZE_ACTIVE_TRADE');
+    checkSource(ref, source);
+    return source;
+  };
   return Object.freeze({
+    checkSources(refs) { assert(); for (const ref of refs) sourceFor(ref); },
     async prepare(refs = []) {
       if (busy) fail('MATERIALIZE_BUSY');
       if (!Array.isArray(refs) || refs.some(ref => !integer(ref?.id, 1) || !integer(ref?.definitionId, 1)
@@ -184,16 +198,11 @@ export async function createFc27StreamlinedMaterializer(root, { canWrite = () =>
           }
           if (entry && entry.state !== 'rejected') throw Object.assign(Error('FC27_STREAMLINED_MATERIALIZE_RECOVERY_REQUIRED'), {
             recovery: streamlinedMaterializationRecovery(record) });
-          const source = adapter.readPile(ref.pile).find(item => Number(item?.id) === ref.id
-            && Number(item?.definitionId) === ref.definitionId);
-          if (!source) fail('MATERIALIZE_SOURCE_MISSING');
-          const snapshot = adapter.snapshotItem(source, ref.pile);
-          if (snapshot.activeTrade === true) fail('MATERIALIZE_ACTIVE_TRADE');
           // Club's fresh version query is authoritative, not a stale duplicateId
           // or provisional cache. After the Club copy is consumed, an external
           // entity may move even if Storage still holds that version.
           if (before.length) fail('MATERIALIZE_DUPLICATE_BLOCKED');
-          checkSource(ref, source);
+          const source = sourceFor(ref);
           assert();
           if (clearStaleDuplicate(source)) diagnose('duplicate-refresh', 'verified', ref, index);
           entry ??= { id: ref.id, definitionId: ref.definitionId, pile: ref.pile,

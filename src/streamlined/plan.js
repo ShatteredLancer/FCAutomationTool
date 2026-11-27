@@ -2,6 +2,27 @@ import { streamlinedPlanFingerprint, streamlinedProgress, same, deepFreeze, inte
 import { scoreStreamlinedItems } from './scoring.js';
 import { validStreamlinedPurchaseScope } from './purchase-scope.js';
 
+export const pendingStreamlinedReplacement = (record, batch) => batch?.state === 'confirmed'
+  && batch.replacementsConfirmed !== true && record.plan?.batches?.[batch.index]?.some(item => item.replaceWith) === true;
+
+function validReplacements(items, batches, plan) {
+  if (!items.some(item => item.replaceWith !== undefined)) return true;
+  if (plan.objective !== 'inventory-first' || plan.route || plan.execution) return false;
+  const positions = new Map(batches.flatMap((batch, index) => batch.map(item => [item.id, index])));
+  const sources = new Set();
+  for (const donor of items) {
+    const next = donor.replaceWith;
+    if (next === undefined) continue;
+    if (!next || donor.source !== 'inventory' || donor.pile === 'storage' || next.source !== 'inventory'
+        || !integer(next.id, 1) || next.key !== `item:${next.id}` || next.definitionId !== donor.definitionId
+        || !['transfer', 'unassigned'].includes(next.pile) || next.executionPile !== 'club'
+        || sources.has(next.id) || next.replaceWith !== undefined
+        || positions.has(next.id) && positions.get(next.id) <= positions.get(donor.id)) return false;
+    sources.add(next.id);
+  }
+  return true;
+}
+
 function validPlanContents(plan) {
   const { challenge, items, batches } = plan;
   if (plan.execution && (!integer(plan.execution.purchaseAttempts, 1)
@@ -25,7 +46,7 @@ function validPlanContents(plan) {
   const score = scoreStreamlinedItems(items).total, progress = streamlinedProgress(challenge, score);
   const inventory = items.filter(i => i.source === 'inventory');
   const value = inventory.some(i => !integer(i.price, 1, 15000000)) ? null : inventory.reduce((sum, i) => sum + i.price, 0);
-  return plan.score === score && same(plan.progress, progress) && (plan.status === 'ready') === progress.reached
+  return validReplacements(items, batches, plan) && plan.score === score && same(plan.progress, progress) && (plan.status === 'ready') === progress.reached
     && plan.purchaseCost === items.filter(i => i.source === 'market').reduce((sum, i) => sum + i.price, 0)
     && plan.materialValue === value;
 }

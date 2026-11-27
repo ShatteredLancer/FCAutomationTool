@@ -11,6 +11,7 @@ import { streamlinedExecutionMessage } from '../../src/adapters/browser/fc27-str
 import { assertStreamlinedRecoveryIsolation } from '../../src/streamlined/recovery-isolation.js';
 import { readFc27StreamlinedInputs } from '../../src/adapters/ea/fc27-streamlined-read.js';
 import { streamlinedProgress } from '../../src/streamlined/contract.js';
+import { projectStreamlinedPurchaseHandoff } from '../../src/streamlined/purchase-handoff.js';
 
 async function setup(state, { reservedId = 401, copyOfId = null, beforeDispatch = null, sameTarget = false, completedCycle = false } = {}) {
   const f = streamlinedRuntime({ targetScore: completedCycle ? 100 : 200 }), memory = new Map(), mutations = vi.fn(), diagnosticLog = { record: vi.fn() };
@@ -346,6 +347,61 @@ it('does not discard an overlapping same-target marker when replacing a confirme
     .toMatchObject({ status: 'blocked', reason: 'FC27_STREAMLINED_PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED', mismatch: 'purchase-history-overlap' });
   expect(f.diagnosticLog.record).toHaveBeenCalledWith(expect.objectContaining({ phase: 'contribution-preflight', mismatch: 'purchase-history-overlap' }));
   expect([...f.memory]).toEqual(before); expect(f.mutations).not.toHaveBeenCalled();
+});
+
+it('replaces an overlapping unsent contribution reservation after purchase recovery rebuilds its batch', async () => {
+  const f = await setup('contribution', { sameTarget: true, reservedId: 1 });
+  const key = streamlinedJournalKey(f.plan.context);
+  f.memory.delete(key);
+  const journal = createStreamlinedJournal({ get: f.get, set: f.set });
+  await journal.begin(f.plan);
+  const previous = await journal.read(f.plan.context);
+  expect(() => projectStreamlinedPurchaseHandoff(f.old, previous)).not.toThrow();
+  expect(projectStreamlinedPurchaseHandoff(f.old, previous)).toBeNull();
+});
+
+it('replaces only the unsent remainder after a confirmed contribution prefix', async () => {
+  const f = await setup('contribution', { sameTarget: true, reservedId: 1 });
+  const key = streamlinedJournalKey(f.plan.context);
+  f.memory.delete(key);
+  const journal = createStreamlinedJournal({ get: f.get, set: f.set });
+  const second = f.old.contribution.batchPlan.items[0];
+  const first = { ...second, id: 402, key: 'item:402' };
+  const mixedPlan = createStreamlinedPlan({ context: f.plan.context,
+    challenge: f.old.contribution.batchPlan.challenge, policy: f.plan.policy,
+    result: { status: 'partial', items: [first, second], batches: [[first], [second]], score: 40,
+      progress: streamlinedProgress(f.old.contribution.batchPlan.challenge, 40), purchaseCost: 0,
+      materialValue: 400, searchComplete: true } });
+  let previous = await journal.begin(mixedPlan);
+  previous.batches[0].state = 'confirmed'; previous.batches[0].startingScore = 0;
+  previous.batches[0].receipt = normalizeStreamlinedContributionReply({ success: true, status: 200,
+    response: { setId: mixedPlan.challenge.setId, challengeId: mixedPlan.challenge.id, submittedScore: 20 } },
+  { setId: mixedPlan.challenge.setId, challengeId: mixedPlan.challenge.id, previousScore: 0, itemIds: [first.id] });
+  previous.submittedScore = 20;
+  previous = await journal.write(f.plan.context, previous, previous.revision);
+  expect(projectStreamlinedPurchaseHandoff(f.old, previous)).toBeNull();
+});
+
+it('still blocks a rebuilt batch that overlaps a confirmed contribution', async () => {
+  const f = await setup('contribution', { sameTarget: true, reservedId: 1 });
+  const key = streamlinedJournalKey(f.plan.context);
+  f.memory.delete(key);
+  const journal = createStreamlinedJournal({ get: f.get, set: f.set });
+  const first = f.old.contribution.batchPlan.items[0];
+  const second = { ...first, id: 402, key: 'item:402' };
+  const mixedPlan = createStreamlinedPlan({ context: f.plan.context,
+    challenge: f.old.contribution.batchPlan.challenge, policy: f.plan.policy,
+    result: { status: 'partial', items: [first, second], batches: [[first], [second]], score: 40,
+      progress: streamlinedProgress(f.old.contribution.batchPlan.challenge, 40), purchaseCost: 0,
+      materialValue: 400, searchComplete: true } });
+  let previous = await journal.begin(mixedPlan);
+  previous.batches[0].state = 'confirmed'; previous.batches[0].startingScore = 0;
+  previous.batches[0].receipt = normalizeStreamlinedContributionReply({ success: true, status: 200,
+    response: { setId: mixedPlan.challenge.setId, challengeId: mixedPlan.challenge.id, submittedScore: 20 } },
+  { setId: mixedPlan.challenge.setId, challengeId: mixedPlan.challenge.id, previousScore: 0, itemIds: [first.id] });
+  previous.submittedScore = 20;
+  previous = await journal.write(f.plan.context, previous, previous.revision);
+  expect(() => projectStreamlinedPurchaseHandoff(f.old, previous)).toThrow('FC27_STREAMLINED_PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED');
 });
 
 it('rechecks same-target historical reservations in the native dispatch callback', async () => {

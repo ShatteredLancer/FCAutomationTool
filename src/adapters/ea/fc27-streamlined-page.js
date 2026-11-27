@@ -119,6 +119,27 @@ export async function createFc27StreamlinedPageMaintenance(root, { now = () => D
       // Missing readback counters remain missing/unchanged; never fabricate +1.
       Object.assign(page.challenge, progress);
       methods.notify.call(page.challenge.onDataChange, progress);
+      // The native work area draws this header on appearance/selection only.
+      // Challenge notifications update the model without repainting the bar.
+      // A closed/replaced view must never invalidate an accepted contribution.
+      try {
+        const visible = locateFc27StreamlinedPage(root);
+        if (visible?.controller === page.controller && visible.challenge === page.challenge && visible.vm === page.vm) {
+          const work = visible.controller.workAreaController;
+          for (const ref of batch.refs) visible.vm.deselectItem?.(ref);
+          if (typeof work._refreshSelectionControls === 'function') work._refreshSelectionControls();
+          else work.getView()?.setProgressBar?.(fresh.submittedScore, visible.vm.getSelectedScore(), fresh.targetScore);
+          const requirements = visible.controller.requirementsController;
+          if (completed && requirements?.hasRendered && requirements.viewModel?.getChallenge() === visible.challenge) {
+            const vm = requirements.viewModel, view = requirements.getView();
+            view.render(visible.challenge, vm.getSetAwards(), true, vm.isSingleChallenge());
+            if (fresh.status !== 'COMPLETED') {
+              view.setConfirmText(root.services.Localization.localize('sbc.oneclick.workarea.reviewselection'));
+              view.setConfirmEnabled(requirements.reviewEnabled);
+            }
+          }
+        }
+      } catch { /* The native view reads the updated entity when reopened. */ }
       return true;
     },
   });

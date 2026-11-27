@@ -8,6 +8,7 @@ import { integer, same, fail, streamlinedDeadlineReprojection } from '../../stre
 import { galleryReferenceQuote, purchasePriceCap } from '../../gallery/public-price-policy.js';
 import { approvedStreamlinedPurchaseRoute } from '../../streamlined/purchase-scope.js';
 import { isUnsentStreamlinedJournal } from '../../streamlined/journal.js';
+import { canReplaceStreamlinedWaitingRemainder } from '../../streamlined/purchase-handoff.js';
 
 // Streamlined market execution is isolated from Gallery/Puzzle records. It
 // reuses the reviewed native search/bid/move adapter and sends contribution
@@ -212,6 +213,8 @@ export async function createFc27StreamlinedPurchaseAdapter(root, { plan, persist
         excess: Math.max(0, currentRecord.submittedScore + score - challenge.targetScore), reached: currentRecord.submittedScore + score >= challenge.targetScore };
       return createStreamlinedPlan({ context: origin, challenge: { ...challenge, submittedScore: currentRecord.submittedScore,
         remainingScore: Math.max(0, challenge.targetScore - currentRecord.submittedScore) }, policy: plan.policy,
+        ...(plan.execution?.replannedAfter ? { execution: { purchaseAttempts: plan.execution.purchaseAttempts,
+          partialWaitMs: plan.execution.partialWaitMs, replannedAfter: plan.execution.replannedAfter } } : {}),
         result: { status: progress.reached ? 'ready' : 'partial', items, batches: [items], score, progress,
           purchaseCost: 0, materialValue: items.every(item => integer(item.price, 1, 15000000))
             ? items.reduce((sum, item) => sum + item.price, 0) : null, searchComplete: true } });
@@ -220,8 +223,12 @@ export async function createFc27StreamlinedPurchaseAdapter(root, { plan, persist
     async recoverContribution(saved) {
       assertTarget();
       const previous = await contributionAdapter.journal.read(origin);
+      const markerPurchase = { context: origin, challenge: saved.batchPlan.challenge,
+        submittedScore: saved.batchPlan.challenge.submittedScore, contribution: saved, entries: [] };
       if (!previous || previous.plan.fingerprint !== saved.batchPlan.fingerprint
-          && previous.batches.every(batch => ['confirmed', 'rejected'].includes(batch.state))) return { notDispatched: true };
+          && (previous.batches.every(batch => ['confirmed', 'rejected'].includes(batch.state))
+            || isUnsentStreamlinedJournal(previous)
+            || canReplaceStreamlinedWaitingRemainder(markerPurchase, previous))) return { notDispatched: true };
       if (previous.plan.fingerprint !== saved.batchPlan.fingerprint) fail('PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED');
       if (previous.batches.every(batch => ['waiting', 'rejected'].includes(batch.state))) return { notDispatched: true };
       const result = await createStreamlinedTransaction({ adapter: contributionAdapter.adapter, journal: contributionAdapter.journal,

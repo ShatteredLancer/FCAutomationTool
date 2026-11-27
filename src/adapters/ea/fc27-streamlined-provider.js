@@ -8,6 +8,7 @@ import { normalizeStreamlinedContributionReply } from '../../streamlined/contrib
 import { validateStreamlinedJournal } from '../../streamlined/journal.js';
 import { integer, same, fail } from '../../streamlined/contract.js';
 import { createFc27StreamlinedMaterializer } from './fc27-streamlined-materialize.js';
+import { pendingStreamlinedReplacement } from '../../streamlined/plan.js';
 
 const confirmedCooldown = new WeakMap();
 
@@ -38,6 +39,16 @@ export function createFc27StreamlinedProvider(root, { journal, canWrite = () => 
     assertFc27StreamlinedPolicy(root, plan.policy, plan.items);
     if (plan.challenge.endTime > 0 && plan.challenge.endTime * 1000 <= now()) fail('CHALLENGE_EXPIRED');
   };
+  const replacements = (plan, batch) => plan.batches[batch.index].flatMap(item => item.replaceWith ? [item.replaceWith] : []);
+  const materializerFor = (origin, plan, refs, stopped, onProgress) => createMaterializer(root, {
+    canWrite, plan, ...materializationStorage, onDiagnostic, onProgress, assertCurrent() {
+      unchanged(origin, plan);
+      if (refs.length) assertFc27StreamlinedPolicy(root, plan.policy, refs);
+      if (stopped()) fail('CANCELLED');
+    },
+  });
+  const checkReservations = (plan, batch, next) => checkOtherTransactions(plan,
+    next.length ? { ...batch, refs: [...batch.refs, ...next] } : batch);
   return Object.freeze({
     capabilities: Object.freeze({ get contributionVerified() { return canWrite() === true; } }),
     async verify(plan, batch, submittedScore, { onProgress = () => {}, stopped = () => false } = {}) {
@@ -63,20 +74,19 @@ export function createFc27StreamlinedProvider(root, { journal, canWrite = () => 
           });
           unchanged(origin, plan);
         }
-        await checkOtherTransactions(plan, batch); unchanged(origin, plan);
+        const next = replacements(plan, batch);
+        await checkReservations(plan, batch, next); unchanged(origin, plan);
         await maintenance?.prepare?.(batch.refs);
-        if (batch.refs.some(ref => ['unassigned', 'transfer'].includes(ref.pile))) {
+        if (next.length || batch.refs.some(ref => ['unassigned', 'transfer'].includes(ref.pile))) {
           if (canWrite() !== true) fail('WRITE_CONTRACT_UNVERIFIED');
-          const materializer = await createMaterializer(root, { canWrite, plan, ...materializationStorage,
-            onDiagnostic,
-            assertCurrent: () => { unchanged(origin, plan); if (stopped()) fail('CANCELLED'); },
-            onProgress: progressEvent => {
+          const materializer = await materializerFor(origin, plan, next, stopped, progressEvent => {
               // Keep the materialization phase visible to the same transaction
               // progress stream as validation/contribution. The score is the
               // score before this batch, since moving a card cannot award SBC
               // points by itself.
               try { onProgress({ ...progressEvent, submittedScore }); } catch { /* display only */ }
-            } });
+            });
+          if (next.length) materializer.checkSources(next);
           await materializer.prepare(batch.refs);
           unchanged(origin, plan);
         }
@@ -88,7 +98,7 @@ export function createFc27StreamlinedProvider(root, { journal, canWrite = () => 
             || evidence.points !== batch.refs.reduce((sum, ref) => sum + ref.points, 0)) fail('MATERIAL_CHANGED');
         lease = { origin, fingerprint: plan.fingerprint, index: batch.index,
           refs: structuredClone(batch.refs), submittedScore, at: evidence.observedAt,
-          timesCompleted: integer(evidence.timesCompleted) ? evidence.timesCompleted : null };
+          next, timesCompleted: integer(evidence.timesCompleted) ? evidence.timesCompleted : null };
         return true;
       } finally { busy = false; }
     },
@@ -111,11 +121,16 @@ export function createFc27StreamlinedProvider(root, { journal, canWrite = () => 
         const reply = await transport.request('contribute', { challengeId: plan.challenge.id,
           itemIds: batch.refs.map(ref => ref.id) }, async () => {
           assert();
-          await checkOtherTransactions(plan, batch); assert();
+          await checkReservations(plan, batch, approved.next); assert();
           const record = validateStreamlinedJournal(await journal.read(plan.context), plan.context);
           if (record.plan.fingerprint !== plan.fingerprint || record.submittedScore !== approved.submittedScore
               || !same(record.batches[batch.index], batch) || batch.state !== 'pending' || batch.receipt) fail('JOURNAL_CHANGED');
-          assert(); await maintenance?.dirty?.(); assert(); sent = true;
+          assert(); await maintenance?.dirty?.(); assert();
+          if (approved.next.length) {
+            const materializer = await materializerFor(approved.origin, plan, approved.next, stopped, () => {});
+            materializer.checkSources(approved.next); assert();
+          }
+          sent = true;
         });
         return normalizeStreamlinedContributionReply(reply, { setId: plan.challenge.setId,
           challengeId: plan.challenge.id, previousScore: approved.submittedScore, itemIds: batch.refs.map(ref => ref.id),
@@ -127,6 +142,19 @@ export function createFc27StreamlinedProvider(root, { journal, canWrite = () => 
           ? error.message : 'FC27_STREAMLINED_DISPATCH_BLOCKED' };
         throw error;
       } finally { busy = false; }
+    },
+    async replaceConsumed(record, batch, { stopped, onProgress }) {
+      const { plan } = record, origin = binding(), next = replacements(plan, batch);
+      if (canWrite() !== true || !same(origin.context, plan.context)
+          || origin.challenge.id !== plan.challenge.id || origin.challenge.setId !== plan.challenge.setId
+          || origin.challenge.targetScore !== plan.challenge.targetScore) fail('CONTEXT_CHANGED');
+      await checkReservations(plan, batch, next);
+      const durable = await journal.read(plan.context);
+      if (durable?.revision !== record.revision || durable.plan.fingerprint !== plan.fingerprint
+          || !same(durable.batches[batch.index], batch) || !pendingStreamlinedReplacement(durable, batch)
+          || batch.receipt?.status !== 'accepted') fail('JOURNAL_CHANGED');
+      const materializer = await materializerFor(origin, plan, next, stopped, onProgress);
+      await materializer.prepare(next);
     },
     reconcile(record, batch) { lease = null; return reconciler.reconcile(record, batch); },
     async finalize(record, batch, evidence) {

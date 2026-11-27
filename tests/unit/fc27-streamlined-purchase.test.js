@@ -8,6 +8,7 @@ import { createStreamlinedProcurement } from '../../src/streamlined/procurement.
 import { createStreamlinedPurchaseJournal } from '../../src/streamlined/purchase-journal.js';
 import { createStreamlinedJournal, streamlinedJournalKey } from '../../src/streamlined/journal.js';
 import { normalizeStreamlinedContributionReply } from '../../src/streamlined/contribution.js';
+import { streamlinedProgress } from '../../src/streamlined/contract.js';
 
 async function setup(options = {}) {
   const f = streamlinedRuntime(), candidate = { ...f.plan.items[0], source: 'market', quote: {
@@ -62,6 +63,28 @@ it('still revalidates materials before a rejected purchased wave is attempted ag
   expect(writer.contribute).toHaveBeenCalledOnce(); expect(writer.verify).toHaveBeenCalledTimes(2);
   expect(memory.get(`${streamlinedJournalKey(f.plan.context)}:history:${rejected.revision}`)).toEqual(rejected);
   expect(await journal.read(f.plan.context)).toMatchObject({ submittedScore: 0, batches: [{ state: 'waiting' }] });
+});
+
+it('clears a purchase marker when recovery finds only a confirmed prefix and an unsent remainder', async () => {
+  const memory = new Map(), journal = createStreamlinedJournal({ now: () => 1000,
+    get: async key => structuredClone(memory.get(key)), set: async (key, value) => memory.set(key, structuredClone(value)) });
+  const writer = { capabilities: { contributionVerified: true } };
+  const { f, adapter } = await setup({ contributionAdapter: { adapter: writer, journal } });
+  const [first, second] = f.plan.items.slice(0, 2), challenge = f.plan.challenge;
+  const mixedPlan = createStreamlinedPlan({ context: f.plan.context, challenge, policy: f.plan.policy,
+    result: { status: 'partial', items: [first, second], batches: [[first], [second]], score: 40,
+      progress: streamlinedProgress(challenge, 40), purchaseCost: 0, materialValue: null, searchComplete: true } });
+  let previous = await journal.begin(mixedPlan);
+  previous.batches[0].state = 'confirmed'; previous.batches[0].startingScore = 0;
+  previous.batches[0].receipt = normalizeStreamlinedContributionReply({ success: true, status: 200,
+    response: { setId: challenge.setId, challengeId: challenge.id, submittedScore: 20 } },
+  { setId: challenge.setId, challengeId: challenge.id, previousScore: 0, itemIds: [first.id] });
+  previous.submittedScore = 20; await journal.write(f.plan.context, previous, previous.revision);
+  const marker = createStreamlinedPlan({ context: f.plan.context, challenge, policy: f.plan.policy,
+    result: { status: 'partial', items: [second], batches: [[second]], score: 20,
+      progress: streamlinedProgress(challenge, 20), purchaseCost: 0, materialValue: null, searchComplete: true } });
+  expect(await adapter.recoverContribution({ batchPlan: marker, material: [{ groupIndex: 0, item: second }] }))
+    .toEqual({ notDispatched: true });
 });
 
 it.each(['batch-cooldown', 'progress-backoff', 'post-dispatch'])('propagates purchase STOP at %s without resending or losing a confirmed batch', async phase => {

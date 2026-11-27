@@ -42,12 +42,12 @@ it('browses both external piles and prepares exact selection without quotes, per
   expect(f.session.resolveDisplayItem(view.rows[0].item)).toBe(f.state.inventory[1]);
   const result = await f.session.planExternalSelection(['item:2', 'item:3']);
   expect(result).toMatchObject({ status: 'partial', liveExecutionEnabled: true, externalSelection: true });
-  expect(result.batches.map(b => b.map(i => i.id))).toEqual([[1], [2], [3]]);
+  expect(result.batches.map(b => b.map(i => i.id))).toEqual([[1], [2]]);
   expect(f.prepare).toHaveBeenCalledOnce(); expect(f.set).not.toHaveBeenCalled();
   expect(f.execute).not.toHaveBeenCalled(); expect(f.prices.load).not.toHaveBeenCalled();
   expect((await f.session.contribute({ fingerprint: result.plan.fingerprint, batchIndices: [1] })).status).toBe('blocked');
   expect(f.execute).not.toHaveBeenCalled();
-  await f.session.contribute({ fingerprint: result.plan.fingerprint, batchIndices: [0, 1, 2], allowPartial: true });
+  await f.session.contribute({ fingerprint: result.plan.fingerprint, batchIndices: [0, 1], allowPartial: true });
   expect(f.execute).toHaveBeenCalledOnce();
 });
 
@@ -97,7 +97,7 @@ it('recovers frozen external order without selecting or replaying its prerequisi
   expect(recovered.preview).toMatchObject({ externalSelection: true, liveExecutionEnabled: true, record });
   expect(f.readInputs.mock.lastCall[0].sources).toEqual(['club', 'transfer', 'unassigned']);
   expect((await f.session.contribute({ fingerprint: prepared.plan.fingerprint, batchIndices: [1, 2] })).status).toBe('blocked');
-  await f.session.contribute({ fingerprint: prepared.plan.fingerprint, batchIndices: [0, 1, 2], allowPartial: true });
+  await f.session.contribute({ fingerprint: prepared.plan.fingerprint, batchIndices: [0, 1], allowPartial: true });
   expect(f.execute).toHaveBeenCalledOnce(); expect(f.prices.load).not.toHaveBeenCalled();
 });
 
@@ -139,7 +139,7 @@ it.each(['preview', 'contribute'])('offers old contribution retirement directly 
   await f.session.readExternalInventory({ maxRating: 90 });
   let result = await f.session.planExternalSelection(['item:2', 'item:3']);
   if (stage === 'contribute') result = await f.session.contribute({ fingerprint: result.plan.fingerprint,
-    batchIndices: [0, 1, 2], allowPartial: true });
+    batchIndices: [0, 1], allowPartial: true });
   expect(result).toMatchObject({ reason: 'FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED', recovery, historyAction });
   if (stage === 'preview') expect(result.liveExecutionEnabled).toBe(false);
   expect(archiveContributionHistory).not.toHaveBeenCalled();

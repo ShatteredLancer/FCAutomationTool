@@ -10,14 +10,15 @@ import { maintainFc27PuzzlePurchases } from './fc27-puzzle-buy-lifecycle.js';
 import { galleryPurchasePendingKey } from '../../gallery/purchase-session.js';
 import { assertGalleryRelistSettled } from '../../gallery/relist-recovery.js';
 import { createStreamlinedPurchaseJournal, verifyStreamlinedPurchasedItem, streamlinedPurchaseNeedsRecovery,
-  streamlinedPurchaseAudit, canRetireStreamlinedPurchase } from '../../streamlined/purchase-journal.js';
+  streamlinedPurchaseAudit, canRetireStreamlinedPurchase, canRestartStreamlinedPurchase } from '../../streamlined/purchase-journal.js';
+import { createFc27StreamlinedProgressReader } from '../ea/fc27-streamlined-progress.js';
 import { createFc27StreamlinedPurchaseAdapter } from '../ea/fc27-streamlined-purchase.js';
 import { createStreamlinedProcurement } from '../../streamlined/procurement.js';
 import { createFc27StreamlinedMaterializationRecovery } from '../ea/fc27-streamlined-materialize.js';
 import { createStreamlinedMaterializationJournal } from '../../streamlined/materialization-journal.js';
 import { assertStreamlinedRecoveryIsolation, isStreamlinedStockPlan, streamlinedPurchaseContributionPlan } from '../../streamlined/recovery-isolation.js';
 import { projectStreamlinedPurchaseHandoff } from '../../streamlined/purchase-handoff.js';
-import { isUnsentStreamlinedJournal, streamlinedContributionRetirementReason, streamlinedContributionRecovery,
+import { hasStreamlinedRemainder, isUnsentStreamlinedJournal, streamlinedContributionRetirementReason, streamlinedContributionRecovery,
   canReplaceStreamlinedRejectedWave } from '../../streamlined/journal.js';
 
 export async function assertStreamlinedOtherTransactions(get, context) {
@@ -89,6 +90,8 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
       mismatch: row.mismatch, cycleCountBefore: row.cycleCountBefore, cycleCountAfter: row.cycleCountAfter,
       responseCount: row.responseCount, foreignCount: row.foreignCount, wrongPileCount: row.wrongPileCount,
       identityMismatchCount: row.identityMismatchCount, factoryMismatchCount: row.factoryMismatchCount,
+      selectedCount: row.selectedCount, missingCount: row.missingCount, stockMissingCount: row.stockMissingCount,
+      purchasedMissingCount: row.purchasedMissingCount, exactFallback: row.exactFallback,
       httpStatus: row.httpStatus, count: row.count, currentScore: row.currentScore, targetScore: row.targetScore,
       setId: row.setId, challengeId: row.challengeId, confirmedBatches: row.confirmedBatches,
       waitingBatches: row.waitingBatches, pendingWriteCount: row.pendingWriteCount })).catch(() => {}); }
@@ -111,6 +114,8 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
         actualPrice: row.stage === 'bid' ? row.price : undefined,
         requestedCount: row.requestedCount, responseCount: row.responseCount, acceptedCount: row.acceptedCount,
         foreignCount: row.foreignCount, unknownCount: row.unknownCount, offset: row.offset, reason: row.reason,
+        selectedCount: row.selectedCount, missingCount: row.missingCount, stockMissingCount: row.stockMissingCount,
+        purchasedMissingCount: row.purchasedMissingCount, exactFallback: row.exactFallback,
         localReason: row.localReason ?? (Number.isSafeInteger(row.errorCode) ? `FC27_NATIVE_ERROR_${row.errorCode}` : undefined),
         httpStatus: row.httpStatus, count: row.count, skippedCount: row.skippedCount })).catch(() => {}); } catch { /* diagnostic only */ } } });
     return Object.freeze({ ...native, async assertCurrent(record) {
@@ -118,7 +123,7 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
       if (current && current.plan.fingerprint !== streamlinedPurchaseContributionPlan(record)?.fingerprint
           && !isUnsentStreamlinedJournal(current)) {
         if (current.batches.some(batch => ['pending', 'unknown'].includes(batch.state))) fail('RECOVERY_REQUIRED');
-        if (current.batches.some(batch => batch.state === 'waiting')) fail('PURCHASE_REMAINDER_RECOVERY_REQUIRED');
+        if (hasStreamlinedRemainder(current)) fail('PURCHASE_REMAINDER_RECOVERY_REQUIRED');
       }
       await native.assertCurrent(record);
     } });
@@ -127,7 +132,7 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
     async inspectContributionHistory() {
       contributionToArchive = null;
       const record = await persistence.journal.read(context);
-      if (!record || isUnsentStreamlinedJournal(record) || !record.batches.some(batch => batch.state === 'waiting')) return null;
+      if (!record || isUnsentStreamlinedJournal(record) || !hasStreamlinedRemainder(record)) return null;
       const recovery = streamlinedContributionRecovery(record);
       const unavailable = reason => ({ recovery, historyAction: { canArchive: false, kind: 'contribution', reason } });
       const reason = streamlinedContributionRetirementReason(record);
@@ -214,7 +219,15 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
       // No fabricated approval: this path can only reconcile an existing
       // journal, persisting evidence locally without buy/move/contribution.
       activeProcurement = driver;
-      try { return await driver.execute(saved.plan, null, { reconcileOnly: true }); }
+      try {
+        const result = await driver.execute(saved.plan, null, { reconcileOnly: true });
+        const inner = await persistence.journal.read(context);
+        if (result.status === 'recovered' && canRestartStreamlinedPurchase(result.record, inner)) {
+          historyToArchive = { saved: structuredClone(result.record), current: inner, restart: true };
+          return { ...result, historyAction: { canArchive: true, kind: 'restart' } };
+        }
+        return result;
+      }
       finally { activeProcurement = null; }
     },
     async archivePurchaseHistory(challenge) {
@@ -223,8 +236,16 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
       if (typeof release !== 'function') fail('BUSY');
       try {
         await assertStreamlinedOtherTransactions(get, context); await materializationJournal.assertSettled();
-        const current = await persistence.journal.read(context), { saved, current: expected } = historyToArchive;
+        const current = await persistence.journal.read(context), { saved, current: expected, restart } = historyToArchive;
         if (!same(current, expected)) fail('JOURNAL_CHANGED');
+        if (restart) {
+          if (saved.challenge.id !== challenge.id || saved.challenge.setId !== challenge.setId
+              || saved.challenge.targetScore !== challenge.targetScore || !canRestartStreamlinedPurchase(saved, current)) fail('RECOVERY_REQUIRED');
+          const progress = await createFc27StreamlinedProgressReader(root, { now }).read(challenge);
+          if (!progress.fresh || !same(progress.challenge, challenge)) fail('PROGRESS_CHANGED');
+          await marketJournal.retire(saved, current, 'user-replanned'); historyToArchive = null;
+          return { status: 'archived', reason: 'FC27_STREAMLINED_PURCHASE_RESTARTED' };
+        }
         if (saved.challenge.id === challenge.id && saved.challenge.setId === challenge.setId
             || !canRetireStreamlinedPurchase(saved, current)) fail('RECOVERY_REQUIRED');
         const ownInner = current?.plan.challenge.id === saved.challenge.id && current?.plan.challenge.setId === saved.challenge.setId;

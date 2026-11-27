@@ -149,6 +149,34 @@ version and final validation are recorded in the 27.0.24 release note.
 
 ## Remaining acceptance
 
+### Ending a recovered plan for the current SBC
+
+The 27.0.128 report shows 24,460 of 30,000 points, nine consumed cards and two
+Club purchases. Reconciliation succeeds, then the selected Club batch fails
+its exact entity read. Solve resumes the same saved selection.
+
+After reconciliation, **结束本方案** ends the current selection when the
+purchase and contribution records account for every dispatched write.
+The button checks the current EA score and archives both local records
+under the account lock. The next **生成方案** reads the Club again when Club
+inventory is selected. Confirmed purchases still in Club can enter the new
+preview under its ordinary inventory protections. Spent coins and confirmed
+points remain in history. The user approves any new budget or contribution.
+
+The production workflow regression covers a missing Club card left in the
+page cache, two purchased Club cards, a reload and a new contribution of
+those two cards with zero new purchases. Separate cases cover stale approvals,
+changed records and unknown contribution outcomes. Old 27.0.128 logs could
+misclassify purchased cards as stock. Diagnostics now classify by the receipt
+on the selected plan item and include a public card version for a failed lookup.
+
+The dedicated Chrome profile has the updated local 27.0.128 script, SHA-256
+`4bff3417878b93ac6ca4578643a775651e775eb314c4d02fc114738b7be04fb9`.
+The native directory displayed Ultimate Scream Upgrade at 30,000/30,000
+with its repeat cooldown active. The historical 24,460-point state could be
+replayed offline only. The live check opened the SBC directory without
+changing account inventory or the account's purchase record.
+
 Actual account search responses, supply and end-to-end automatic completion
 remain unverified. Passing offline tests and the previous quote fix do not
 prove real-account completion or market availability. No real purchases,

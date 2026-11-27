@@ -1,5 +1,5 @@
 import { contextKey, createSeasonContext } from '../fc27/prelaunch-contract.js';
-import { assertStreamlinedPlan } from './plan.js';
+import { assertStreamlinedPlan, pendingStreamlinedReplacement } from './plan.js';
 import { same, integer, fail, streamlinedDeadlineReprojection } from './contract.js';
 import { projectStreamlinedReceipt } from './contribution.js';
 import { createCompactStorage } from '../runtime/compact-storage.js';
@@ -12,6 +12,8 @@ export const STREAMLINED_JOURNAL_SCHEMA = 1;
 export const isUnsentStreamlinedJournal = record => record?.batches?.length > 0
   && record.batches.every(batch => batch.state === 'waiting' && batch.startingScore === undefined
     && batch.receipt === undefined && batch.progressChanged !== true);
+export const hasStreamlinedRemainder = record => record?.batches.some(batch => batch.state === 'waiting'
+  || pendingStreamlinedReplacement(record, batch)) === true;
 // Explicitly abandoning a never-sent remainder does not undo confirmed work.
 // External moves and procurement have separate journals: the execution layer
 // must verify they are settled before offering or committing retirement.
@@ -24,7 +26,7 @@ export function streamlinedContributionRetirementReason(record) {
   if (!confirmed.every(batch => batch.receipt?.status === 'accepted')
       || Math.max(...confirmed.map(batch => batch.receipt.submittedScore)) !== record.submittedScore) return 'FC27_STREAMLINED_HISTORY_RECEIPT_UNVERIFIED';
   if (record.batches.some(batch => batch.progressChanged)) return 'FC27_STREAMLINED_HISTORY_PROGRESS_CHANGED';
-  if (!record.batches.some(batch => batch.state === 'waiting')) return 'FC27_STREAMLINED_HISTORY_NO_REMAINDER';
+  if (!hasStreamlinedRemainder(record)) return 'FC27_STREAMLINED_HISTORY_NO_REMAINDER';
   if (!record.batches.every(batch => batch.state === 'confirmed' || batch.state === 'rejected'
       || batch.state === 'waiting' && batch.startingScore === undefined && batch.receipt === undefined)) return 'FC27_STREAMLINED_HISTORY_REMAINDER_DISPATCHED';
   return null;
@@ -35,6 +37,7 @@ export const streamlinedContributionRecovery = record => ({
   targetScore: record.plan.challenge.targetScore, currentScore: record.submittedScore,
   confirmedBatches: record.batches.filter(batch => batch.state === 'confirmed').length,
   waitingBatches: record.batches.filter(batch => batch.state === 'waiting').length,
+  ...(record.batches.some(batch => pendingStreamlinedReplacement(record, batch)) ? { replacementPending: true } : {}),
   pendingWriteCount: record.batches.filter(batch => ['pending', 'unknown'].includes(batch.state)).length,
 });
 // A new explicit plan may replace only the never-dispatched remainder of a
@@ -43,7 +46,7 @@ export const streamlinedContributionRecovery = record => ({
 // not a cancellable planning reservation.
 export function canReplaceStreamlinedRemainder(record, plan) {
   const stock = candidate => candidate.items.every(item => item.source === 'inventory'
-    && ['club', 'storage'].includes(item.pile) && !item.purchaseReceipt)
+    && ['club', 'storage'].includes(item.pile) && !item.purchaseReceipt && !item.replaceWith)
     && !candidate.execution?.purchaseScope && !candidate.route?.groups?.some(group => group.source === 'market');
   const confirmed = record?.batches?.filter(batch => batch.state === 'confirmed') ?? [];
   const consumed = new Set(confirmed.flatMap(batch => batch.refs.map(ref => ref.id)));
@@ -94,6 +97,8 @@ export function validateStreamlinedJournal(record, context) {
       || record.batches.filter(b => ['pending', 'unknown'].includes(b.state)).length > 1) fail('JOURNAL_INVALID');
   let previousScore = record.plan.challenge.submittedScore;
   for (const batch of record.batches) {
+    if (batch.replacementsConfirmed !== undefined && (batch.replacementsConfirmed !== true
+        || batch.state !== 'confirmed' || !record.plan.batches[batch.index].some(item => item.replaceWith))) fail('JOURNAL_INVALID');
     // Selected batches can be executed out of plan order across approvals.
     // Bind each receipt to its durable pre-dispatch score, not its UI index.
     if (batch.startingScore !== undefined && (!integer(batch.startingScore, record.plan.challenge.submittedScore,
@@ -163,7 +168,7 @@ export function createStreamlinedJournal({ get, set, now = () => Date.now(), can
       && canReplaceStreamlinedRemainder(prior, plan);
     if (replaceRemainder && !replacement) fail('RECOVERY_REQUIRED');
     if (prior && !prior.retired && !isUnsentStreamlinedJournal(prior)
-        && prior.batches.some(b => ['pending', 'unknown', 'waiting'].includes(b.state)) && !replacement
+        && (hasStreamlinedRemainder(prior) || prior.batches.some(b => ['pending', 'unknown'].includes(b.state))) && !replacement
         && !await canReplaceArchived(prior)) fail('RECOVERY_REQUIRED');
     if (replacement || restart) {
       const key = `${streamlinedJournalKey(plan.context)}:history:${prior.revision}`;

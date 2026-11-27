@@ -1,7 +1,7 @@
 import { normalizeStreamlinedSettings, createStreamlinedSettings } from '../../streamlined/settings.js';
 import { filterStreamlinedItems } from '../../streamlined/eligibility.js';
 import { runStreamlinedPlan } from '../../streamlined/planner.js';
-import { createStreamlinedPlan } from '../../streamlined/plan.js';
+import { createStreamlinedPlan, pendingStreamlinedReplacement } from '../../streamlined/plan.js';
 import { same, fail } from '../../streamlined/contract.js';
 import { runStreamlinedRoutes, expandStreamlinedRoute } from '../../streamlined/routes.js';
 import { streamlinedQuoteFailure, streamlinedQuoteCoverage, validStreamlinedQuote, fatalStreamlinedQuoteFailure, STREAMLINED_QUOTE_BUDGET_MS } from '../../streamlined/quotes.js';
@@ -13,7 +13,7 @@ import { readStreamlinedExternalRows, planStreamlinedExternalSelection } from '.
 // Execution is optional and only entered through the separate contribution action.
 // Public quotes are read only on Solve,
 // deduplicated by version, using the account's single purchase price source.
-export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad = null, readMarketCandidates = null, get, set, prices, diagnosticLog = null,
+export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad = null, readClubForReplan, readMarketCandidates = null, get, set, prices, diagnosticLog = null,
   now = () => Date.now(), schedule, createExecution = null } = {}) {
   const settings = createStreamlinedSettings({ get, set });
   let busy = false, stopRequested = false, preview = null, activeExecution = null, routePreview = null, planningRun = 0;
@@ -102,7 +102,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
       let purchase = typeof activeExecution.recoverPurchase === 'function'
         ? await activeExecution.recoverPurchase(origin.challenge) : { status: 'absent' };
       if (purchase.historyAction?.canArchive === true && typeof activeExecution.archivePurchaseHistory === 'function') {
-        history = { origin, execution: activeExecution };
+        history = { origin, execution: activeExecution, kind: purchase.historyAction.kind };
       }
       if (['recovery-required', 'blocked', 'replan-required'].includes(purchase.status)) {
         if (purchase.reason === 'FC27_STREAMLINED_OTHER_TARGET_PURCHASE_RECOVERY_REQUIRED') {
@@ -188,18 +188,33 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
       if (record && !['recovery-required', 'replan-required', 'blocked'].includes(result.status)) {
         if (!same(current.context, record.context) || current.challenge.id !== record.plan.challenge.id
             || current.challenge.setId !== record.plan.challenge.setId) fail('CONTEXT_CHANGED');
-        const completed = record.submittedScore >= record.plan.challenge.targetScore;
+        const needsReplacement = record.batches?.some(batch => pendingStreamlinedReplacement(record, batch));
+        const completed = record.submittedScore >= record.plan.challenge.targetScore && !needsReplacement;
         // Manual external plans use the existing inventory-first objective
         // without an economic route. Recover the ordering rule from frozen
         // contents without adding fields to the durable Journal schema.
         const externalSelection = record.plan.objective === 'inventory-first' && !record.plan.route
-          && record.plan.items.some(item => ['transfer', 'unassigned'].includes(item.pile));
-        const input = await withRosterRefresh(current, () => {
-          if (!completed) activeExecution.prepare(record.plan);
-          return readInputs({ maxRating: record.plan.policy.maxRating,
-            marketMaxRating: record.plan.policy.marketMaxRating ?? record.plan.policy.maxRating,
-            ...(externalSelection ? { sources: ['club', 'transfer', 'unassigned'] } : {}) });
-        });
+          && record.plan.items.some(item => item.replaceWith || ['transfer', 'unassigned'].includes(item.pile));
+        if (externalSelection && !record.plan.execution && !record.plan.items.some(item => item.replaceWith)) {
+          const clubs = new Set(record.plan.items.filter(item => item.pile === 'club').map(item => item.definitionId));
+          if (record.batches.some(batch => batch.state === 'waiting' && batch.refs.some(ref =>
+            ['transfer', 'unassigned'].includes(ref.pile) && clubs.has(ref.definitionId)))) {
+            return { ...result, status: 'blocked', reason: 'FC27_STREAMLINED_EXTERNAL_SELECTION_LEGACY' };
+          }
+        }
+        let input;
+        try {
+          input = await withRosterRefresh(current, () => {
+            if (!completed) activeExecution.prepare(record.plan);
+            return readInputs({ maxRating: record.plan.policy.maxRating,
+              marketMaxRating: record.plan.policy.marketMaxRating ?? record.plan.policy.maxRating,
+              ...(externalSelection ? { sources: ['club', 'transfer', 'unassigned'] } : {}) });
+          });
+        } catch (error) {
+          unchanged(current);
+          if (result.historyAction?.kind !== 'restart' || stopRequested) throw error;
+          return { ...result, status: 'blocked', reason: safeReason(error) };
+        }
         unchanged(current);
         preview = completed ? null : { origin: current, input, items: record.plan.items, plan: record.plan, execution: activeExecution, externalSelection };
         return { ...result, preview: { ...record.plan, plan: record.plan, liveExecutionEnabled: !completed,
@@ -303,19 +318,26 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         const config = normalizeStreamlinedSettings(value), origin = capture();
         const saved = await purchaseJournal.read(origin.context);
         unchanged(origin);
-        const activePurchase = saved && saved.challenge.setId === origin.challenge.setId && saved.challenge.id === origin.challenge.id
-          && saved.challenge.targetScore === origin.challenge.targetScore && streamlinedPurchaseNeedsRecovery(saved);
-        const retired = activePurchase ? await purchaseJournal.isRetired(saved) : false;
+        const sameTarget = saved && saved.challenge.setId === origin.challenge.setId && saved.challenge.id === origin.challenge.id
+          && saved.challenge.targetScore === origin.challenge.targetScore;
+        const retired = sameTarget ? await purchaseJournal.retirementReason(saved) : null;
         unchanged(origin);
         if (stopRequested || run !== planningRun) fail('CANCELLED');
-        if (activePurchase && !retired) {
+        if (sameTarget && streamlinedPurchaseNeedsRecovery(saved) && !retired) {
           // Solve must not replace an acquired run with a new fingerprint.
           // Reuse the full read-only recovery path; execution still needs a click.
           const recovered = await recoverCurrent();
           if (stopRequested || run !== planningRun) { preview = null; fail('CANCELLED'); }
           return { ...recovered.preview, ...recovered, recoveryAttempted: true, resumedPurchase: !!recovered.preview };
         }
-        const rawInput = await withRosterRefresh(origin, () => readInputs(config)); rawInput.assertCurrent();
+        let freshClub;
+        if (retired === 'user-replanned' && config.sources.includes('club') && config.mode !== 'market') {
+          const check = () => { unchanged(origin); if (stopRequested || run !== planningRun) fail('CANCELLED'); };
+          progress({ phase: 'replan-club', completed: 0, total: 0 });
+          freshClub = await readClubForReplan(check, (completed, total) => progress({ phase: 'replan-club', completed, total }));
+          check();
+        }
+        const rawInput = await withRosterRefresh(origin, () => readInputs(config, freshClub)); rawInput.assertCurrent();
         await purchaseJournal.assertAvailable(origin.context, origin.challenge);
         const reserved = new Set(await purchaseJournal.reservedIds(origin.context));
         const input = { ...rawInput, inventory: rawInput.inventory.filter(item => !reserved.has(item.id)) };
@@ -509,6 +531,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         const plan = ['ready', 'partial'].includes(result.status)
           ? createStreamlinedPlan({ context: input.context, challenge: input.challenge, policy: input.policy, result, objective: config.objective,
             execution: { purchaseAttempts, partialWaitMs: config.partialWaitMs,
+              ...(retired === 'user-replanned' ? { replannedAfter: saved.operationId } : {}),
               ...(purchaseScope ? { purchaseScope } : {}),
               ...(quoteCoverage.limited ? { quoteLimited: true } : {}) } }) : null;
         let execution = null, executionReason = 'FC27_STREAMLINED_WRITE_CONTRACT_UNVERIFIED', executionRecovery = null, executionError = null;

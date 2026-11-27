@@ -780,7 +780,12 @@ async function exerciseStreamlinedMarket(page) {
     const execution = {
       prepare() {}, transaction,
       stop() { finish?.(); },
-      recoverPurchase: async () => ({ status: 'recovered', record: evidence.record }),
+      recoverPurchase: async () => ({ status: 'recovered', record: evidence.resumeRecord ?? evidence.record,
+        ...(evidence.archiveChecked ? { historyAction: { canArchive: true, kind: 'restart' } } : {}) }),
+      async archivePurchaseHistory() {
+        await evidence.archiveChecked();
+        return { status: 'archived', reason: 'FC27_STREAMLINED_PURCHASE_RESTARTED' };
+      },
       async purchase(plan, approval, { onProgress }) {
         evidence.calls++; evidence.execution = plan.execution;
         if (evidence.holdPreflight) await new Promise(resolve => { evidence.preflight = resolve; });
@@ -840,6 +845,8 @@ async function exerciseStreamlinedMarket(page) {
         demand: a.initialStreamlinedPurchaseDemand(plan, route), contribution: null,
         entries: [1, 2].map(id => ({ source: 'market', groupIndex, key: `resume:${id}`, definitionId: item.definitionId,
           itemId: 9000 + id, tradeId: String(10000 + id), price: 150, cap: item.purchaseMaxBuy, state: 'club' })) });
+      evidence.resumeRecord = evidence.record;
+      evidence.archiveChecked = () => journal.retire(evidence.resumeRecord, null, 'user-replanned');
     };
     globalThis.streamlinedMount = a.mountFc27StreamlinedPanel({ document: globalThis.document, session, now: () => evidence.now,
       readTarget: () => ({ anchor: globalThis.document.getElementById('native'), setId: c.setId, challengeId: c.id }) });
@@ -992,5 +999,13 @@ async function exerciseStreamlinedMarket(page) {
   assert.equal(await resume.isEnabled(), false);
   assert.doesNotMatch(await page.locator('[data-result]').innerText(), /请点击“继续原方案购买并贡献”/,
     'Completed results do not invite another continuation');
+  await page.getByRole('button', { name: '生成方案', exact: true }).click();
+  await page.getByRole('button', { name: '结束本方案', exact: true }).click();
+  await page.getByText(/本方案已结束。EA 积分/).waitFor();
+  assert.equal(await resume.isVisible(), false);
+  await page.getByRole('button', { name: '生成方案', exact: true }).click();
+  await page.getByRole('button', { name: '按方案购买并贡献', exact: true }).waitFor();
+  assert.equal(await page.locator('[data-purchase-budget]').isEnabled(), true);
+  assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 6);
   assert.equal(requests, 0, 'The synthetic market UI must never make network requests');
 }

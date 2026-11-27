@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC Automation Tool
 // @namespace    https://github.com/ShatteredLancer/FCAutomationTool
-// @version      27.0.128
+// @version      27.0.129
 // @description  FC27 traditional SBC preparation, confirmed single submission and recovery.
 // @homepageURL  https://github.com/ShatteredLancer/FCAutomationTool
 // @supportURL   https://github.com/ShatteredLancer/FCAutomationTool/issues
@@ -30,7 +30,7 @@
   };
   try {
     root = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-    state = { version: "27.0.128", at: Date.now(), status: 'started',
+    state = { version: "27.0.129", at: Date.now(), status: 'started',
       readyState: document.readyState, top: window.top === window,
       grants: { unsafeWindow: typeof unsafeWindow !== 'undefined',
         get: typeof GM_getValue === 'function', set: typeof GM_setValue === 'function',
@@ -44191,6 +44191,20 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   }
 
   // src/streamlined/plan.js
+  var pendingStreamlinedReplacement = (record, batch) => batch?.state === "confirmed" && batch.replacementsConfirmed !== true && record.plan?.batches?.[batch.index]?.some((item2) => item2.replaceWith) === true;
+  function validReplacements(items, batches, plan) {
+    if (!items.some((item2) => item2.replaceWith !== void 0)) return true;
+    if (plan.objective !== "inventory-first" || plan.route || plan.execution) return false;
+    const positions4 = new Map(batches.flatMap((batch, index) => batch.map((item2) => [item2.id, index])));
+    const sources3 = /* @__PURE__ */ new Set();
+    for (const donor of items) {
+      const next = donor.replaceWith;
+      if (next === void 0) continue;
+      if (!next || donor.source !== "inventory" || donor.pile === "storage" || next.source !== "inventory" || !integer7(next.id, 1) || next.key !== `item:${next.id}` || next.definitionId !== donor.definitionId || !["transfer", "unassigned"].includes(next.pile) || next.executionPile !== "club" || sources3.has(next.id) || next.replaceWith !== void 0 || positions4.has(next.id) && positions4.get(next.id) <= positions4.get(donor.id)) return false;
+      sources3.add(next.id);
+    }
+    return true;
+  }
   function validPlanContents(plan) {
     const { challenge, items, batches } = plan;
     if (plan.execution && (!integer7(plan.execution.purchaseAttempts, 1) || plan.execution.purchaseScope !== void 0 && !validStreamlinedPurchaseScope(plan.execution.purchaseScope) || plan.execution.scarcityRetries !== void 0 && !integer7(plan.execution.scarcityRetries, 0, 3) || plan.execution.retryWaitMs !== void 0 && !integer7(plan.execution.retryWaitMs, 1e3, 6e4) || plan.execution.quoteLimited !== void 0 && typeof plan.execution.quoteLimited !== "boolean" || !integer7(plan.execution.partialWaitMs, 0, 36e5))) return false;
@@ -44199,7 +44213,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     const score2 = scoreStreamlinedItems(items).total, progress = streamlinedProgress(challenge, score2);
     const inventory = items.filter((i) => i.source === "inventory");
     const value = inventory.some((i) => !integer7(i.price, 1, 15e6)) ? null : inventory.reduce((sum2, i) => sum2 + i.price, 0);
-    return plan.score === score2 && same6(plan.progress, progress) && plan.status === "ready" === progress.reached && plan.purchaseCost === items.filter((i) => i.source === "market").reduce((sum2, i) => sum2 + i.price, 0) && plan.materialValue === value;
+    return validReplacements(items, batches, plan) && plan.score === score2 && same6(plan.progress, progress) && plan.status === "ready" === progress.reached && plan.purchaseCost === items.filter((i) => i.source === "market").reduce((sum2, i) => sum2 + i.price, 0) && plan.materialValue === value;
   }
   function createStreamlinedPlan({ context, challenge, policy, result, objective = "lowest-value", execution = null } = {}) {
     if (!same6(context, challenge?.context) || !["ready", "partial"].includes(result?.status) || !Array.isArray(result.items) || !result.items.length || result.items.length > 2e4 || !Array.isArray(result.batches) || !integer7(challenge.selectionLimit, 1, 1e3)) fail11("PLAN_UNCONFIRMED");
@@ -44306,6 +44320,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
 
   // src/streamlined/journal.js
   var isUnsentStreamlinedJournal = (record) => record?.batches?.length > 0 && record.batches.every((batch) => batch.state === "waiting" && batch.startingScore === void 0 && batch.receipt === void 0 && batch.progressChanged !== true);
+  var hasStreamlinedRemainder = (record) => record?.batches.some((batch) => batch.state === "waiting" || pendingStreamlinedReplacement(record, batch)) === true;
   function streamlinedContributionRetirementReason(record) {
     const confirmed = record?.batches?.filter((batch) => batch.state === "confirmed") ?? [];
     if (record?.batches?.some((batch) => ["pending", "unknown"].includes(batch.state))) return "FC27_STREAMLINED_HISTORY_CONTRIBUTION_PENDING";
@@ -44313,7 +44328,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     if (!record.plan.items.every((item2) => item2.source === "inventory" && ["club", "storage", "transfer", "unassigned"].includes(item2.pile) && !item2.purchaseReceipt) || record.plan.execution?.purchaseScope || record.plan.route?.groups?.some((group) => group.source === "market")) return "FC27_STREAMLINED_HISTORY_PURCHASE_MATERIAL";
     if (!confirmed.every((batch) => batch.receipt?.status === "accepted") || Math.max(...confirmed.map((batch) => batch.receipt.submittedScore)) !== record.submittedScore) return "FC27_STREAMLINED_HISTORY_RECEIPT_UNVERIFIED";
     if (record.batches.some((batch) => batch.progressChanged)) return "FC27_STREAMLINED_HISTORY_PROGRESS_CHANGED";
-    if (!record.batches.some((batch) => batch.state === "waiting")) return "FC27_STREAMLINED_HISTORY_NO_REMAINDER";
+    if (!hasStreamlinedRemainder(record)) return "FC27_STREAMLINED_HISTORY_NO_REMAINDER";
     if (!record.batches.every((batch) => batch.state === "confirmed" || batch.state === "rejected" || batch.state === "waiting" && batch.startingScore === void 0 && batch.receipt === void 0)) return "FC27_STREAMLINED_HISTORY_REMAINDER_DISPATCHED";
     return null;
   }
@@ -44325,10 +44340,11 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     currentScore: record.submittedScore,
     confirmedBatches: record.batches.filter((batch) => batch.state === "confirmed").length,
     waitingBatches: record.batches.filter((batch) => batch.state === "waiting").length,
+    ...record.batches.some((batch) => pendingStreamlinedReplacement(record, batch)) ? { replacementPending: true } : {},
     pendingWriteCount: record.batches.filter((batch) => ["pending", "unknown"].includes(batch.state)).length
   });
   function canReplaceStreamlinedRemainder(record, plan) {
-    const stock = (candidate) => candidate.items.every((item2) => item2.source === "inventory" && ["club", "storage"].includes(item2.pile) && !item2.purchaseReceipt) && !candidate.execution?.purchaseScope && !candidate.route?.groups?.some((group) => group.source === "market");
+    const stock = (candidate) => candidate.items.every((item2) => item2.source === "inventory" && ["club", "storage"].includes(item2.pile) && !item2.purchaseReceipt && !item2.replaceWith) && !candidate.execution?.purchaseScope && !candidate.route?.groups?.some((group) => group.source === "market");
     const confirmed = record?.batches?.filter((batch) => batch.state === "confirmed") ?? [];
     const consumed = new Set(confirmed.flatMap((batch) => batch.refs.map((ref) => ref.id)));
     return !!record && same6(record.context, plan.context) && record.plan.challenge.setId === plan.challenge.setId && record.plan.challenge.id === plan.challenge.id && record.plan.challenge.targetScore === plan.challenge.targetScore && record.submittedScore === plan.challenge.submittedScore && record.submittedScore < plan.challenge.targetScore && confirmed.length > 0 && confirmed.every((batch) => batch.receipt?.status === "accepted") && Math.max(...confirmed.map((batch) => batch.receipt.submittedScore)) === record.submittedScore && record.batches.some((batch) => batch.state === "waiting") && record.batches.every((batch) => ["waiting", "confirmed", "rejected"].includes(batch.state) && !batch.progressChanged) && stock(record.plan) && stock(plan) && !plan.items.some((item2) => consumed.has(item2.id));
@@ -44360,6 +44376,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     if (!same6(record.context, record.plan.context) || record.batches.length !== record.plan.batches.length || record.batches.some((batch, i) => !states4.includes(batch.state) || batch.index !== i || !same6(batch.refs, record.plan.batches[i].map(refOf))) || record.batches.filter((b) => ["pending", "unknown"].includes(b.state)).length > 1) fail11("JOURNAL_INVALID");
     let previousScore = record.plan.challenge.submittedScore;
     for (const batch of record.batches) {
+      if (batch.replacementsConfirmed !== void 0 && (batch.replacementsConfirmed !== true || batch.state !== "confirmed" || !record.plan.batches[batch.index].some((item2) => item2.replaceWith))) fail11("JOURNAL_INVALID");
       if (batch.startingScore !== void 0 && (!integer7(
         batch.startingScore,
         record.plan.challenge.submittedScore,
@@ -44450,7 +44467,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         if ((restartRejected || replaceRejected) && !restart) fail11("RECOVERY_REQUIRED");
         const replacement = replaceRemainder && prior?.plan.fingerprint !== plan.fingerprint && canReplaceStreamlinedRemainder(prior, plan);
         if (replaceRemainder && !replacement) fail11("RECOVERY_REQUIRED");
-        if (prior && !prior.retired && !isUnsentStreamlinedJournal(prior) && prior.batches.some((b) => ["pending", "unknown", "waiting"].includes(b.state)) && !replacement && !await canReplaceArchived(prior)) fail11("RECOVERY_REQUIRED");
+        if (prior && !prior.retired && !isUnsentStreamlinedJournal(prior) && (hasStreamlinedRemainder(prior) || prior.batches.some((b) => ["pending", "unknown"].includes(b.state))) && !replacement && !await canReplaceArchived(prior)) fail11("RECOVERY_REQUIRED");
         if (replacement || restart) {
           const key2 = `${streamlinedJournalKey(plan.context)}:history:${prior.revision}`;
           try {
@@ -44515,6 +44532,17 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     validateStreamlinedJournal(contribution, record.context);
     if (!contribution.batches.some((batch) => ["pending", "unknown"].includes(batch.state))) return true;
     return contribution.plan.fingerprint === record.contribution?.batchPlan?.fingerprint;
+  }
+  function canRestartStreamlinedPurchase(record, inner) {
+    if (!record?.plan || record.completed || record.contribution || record.entries.some((entry) => ["buy-pending", "move-pending", "bought"].includes(entry.state))) return false;
+    if (!inner) return true;
+    if (inner.plan.challenge.id !== record.challenge.id || inner.plan.challenge.setId !== record.challenge.setId || inner.plan.challenge.targetScore !== record.challenge.targetScore) return false;
+    const consumed = new Set(record.consumedIds);
+    return inner.batches.every((batch) => {
+      if (batch.state === "waiting") return batch.startingScore === void 0 && !batch.receipt && !batch.progressChanged;
+      if (batch.state === "rejected") return !batch.receipt;
+      return batch.state === "confirmed" && batch.receipt?.status === "accepted" && batch.receipt.submittedScore <= record.submittedScore && batch.refs.every((ref) => consumed.has(ref.id));
+    });
   }
   function streamlinedPurchaseAudit(record) {
     if (!Array.isArray(record?.entries) || !Array.isArray(record.consumedIds) || record.entries.some((entry) => !["ready", "waiting", "buy-pending", "bought", "move-pending", "club", "rejected", "consumed"].includes(entry?.state))) return {};
@@ -44582,7 +44610,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       if (!Array.isArray(rows) || rows.length > 50) fail11("PURCHASE_ARCHIVE_INVALID");
       const operations = /* @__PURE__ */ new Set();
       for (const row of rows) {
-        if (row?.reason !== "user-abandoned" || !integer7(row.at) || !row.record || operations.has(row.record.operationId)) fail11("PURCHASE_ARCHIVE_INVALID");
+        if (!["user-abandoned", "user-replanned"].includes(row?.reason) || !integer7(row.at) || !row.record || operations.has(row.record.operationId)) fail11("PURCHASE_ARCHIVE_INVALID");
         validateStreamlinedPurchase(row.record, context);
         streamlinedPurchaseReservedIds(row.record);
         if (row.record.entries.some((entry) => ["buy-pending", "move-pending"].includes(entry.state))) fail11("PURCHASE_ARCHIVE_INVALID");
@@ -44591,15 +44619,17 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
           if (row.contributionJournal.plan.challenge.id !== row.record.challenge.id || row.contributionJournal.plan.challenge.setId !== row.record.challenge.setId || !canRetireStreamlinedPurchase(row.record, row.contributionJournal)) fail11("PURCHASE_ARCHIVE_INVALID");
         }
         operations.add(row.record.operationId);
+        if (row.reason === "user-replanned" && !canRestartStreamlinedPurchase(row.record, row.contributionJournal)) fail11("PURCHASE_ARCHIVE_INVALID");
       }
       return structuredClone(rows);
     };
-    const isRetired = async (record) => {
+    const retirementReason = async (record) => {
       const row = (await readRetired(record.context)).find((row2) => row2.record.operationId === record.operationId);
       if (row && !same6(row.record, record)) fail11("PURCHASE_ARCHIVE_CONFLICT");
-      return !!row;
+      return row?.reason ?? null;
     };
-    const reservedFor = (row) => [
+    const isRetired = async (record) => !!await retirementReason(record);
+    const reservedFor = (row) => row.reason === "user-replanned" ? row.record.consumedIds : [
       ...streamlinedPurchaseReservedIds(row.record),
       ...row.contributionJournal?.batches.filter((batch) => ["waiting", "pending", "unknown"].includes(batch.state)).flatMap((batch) => batch.refs.map((ref) => ref.id)) ?? []
     ];
@@ -44618,8 +44648,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       }
     };
     const assertPlanAvailable = async (plan) => {
+      const fingerprint = plan.fingerprint ?? JSON.stringify(plan);
       for (const row of await readRetired(plan.context)) {
-        if ([row.record.fingerprint, row.record.contribution?.batchPlan?.fingerprint, row.contributionJournal?.plan.fingerprint].includes(plan.fingerprint)) fail11("PURCHASE_HISTORY_RETIRED");
+        if ([row.record.fingerprint, row.record.contribution?.batchPlan?.fingerprint, row.contributionJournal?.plan.fingerprint].includes(fingerprint)) fail11("PURCHASE_HISTORY_RETIRED");
       }
       await assertAvailable(plan.context, plan.challenge, plan.items);
     };
@@ -44666,17 +44697,18 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         fail11("PURCHASE_JOURNAL_WRITE_FAILED");
       }
     };
-    const retire = async (record, contributionJournal = null) => {
+    const retire = async (record, contributionJournal = null, reason = "user-abandoned") => {
       assertHeld();
       validateStreamlinedPurchase(record, record.context);
       if (!same6(record, await read(record.context))) fail11("PURCHASE_JOURNAL_CHANGED");
       const rows = await readRetired(record.context);
       if (rows.some((row) => row.record.operationId === record.operationId)) {
-        if (!await isRetired(record)) fail11("PURCHASE_ARCHIVE_CONFLICT");
+        if (await retirementReason(record) !== reason) fail11("PURCHASE_ARCHIVE_CONFLICT");
         return;
       }
       if (rows.length >= 50) fail11("PURCHASE_ARCHIVE_FULL");
       if (!canRetireStreamlinedPurchase(record, contributionJournal)) fail11("PURCHASE_RECOVERY_REQUIRED");
+      if (!["user-abandoned", "user-replanned"].includes(reason) || reason === "user-replanned" && !canRestartStreamlinedPurchase(record, contributionJournal)) fail11("PURCHASE_RECOVERY_REQUIRED");
       if (contributionJournal && (contributionJournal.plan.challenge.id !== record.challenge.id || contributionJournal.plan.challenge.setId !== record.challenge.setId)) fail11("PURCHASE_ARCHIVE_INVALID");
       const key2 = `${streamlinedPurchaseKey(record.context)}:history:${encodeURIComponent(record.operationId)}:${record.revision}`;
       try {
@@ -44687,7 +44719,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         assertHeld();
         if (!same6(record, await get(key2, null))) fail11("PURCHASE_JOURNAL_WRITE_FAILED");
         rows.push({
-          reason: "user-abandoned",
+          reason,
           at: Date.now(),
           record: structuredClone(record),
           ...contributionJournal ? { contributionJournal: structuredClone(contributionJournal) } : {}
@@ -44700,7 +44732,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         fail11("PURCHASE_JOURNAL_WRITE_FAILED");
       }
     };
-    return Object.freeze({ read, write, archive, retire, readRetired, isRetired, isRetiredContribution, reservedIds, assertAvailable, assertPlanAvailable });
+    return Object.freeze({ read, write, archive, retire, readRetired, retirementReason, isRetired, isRetiredContribution, reservedIds, assertAvailable, assertPlanAvailable });
   }
   async function verifyStreamlinedPurchasedItem(get, context, item2, challenge = null) {
     const proof = item2?.purchaseReceipt;
@@ -48002,6 +48034,10 @@ ${version ?? ""}`;
     "wrongPileCount",
     "identityMismatchCount",
     "factoryMismatchCount",
+    "missingCount",
+    "stockMissingCount",
+    "purchasedMissingCount",
+    "selectedCount",
     "cheapestPrice",
     "cheapestScore",
     "bestPrice",
@@ -48011,7 +48047,7 @@ ${version ?? ""}`;
     "beamWidth",
     "maxEvaluations"
   ]);
-  var BOOLEAN_FIELDS = Object.freeze(["cached", "stale", "recheck", "searchComplete", "optimalWithinPool", "optimizationBudgetExhausted", "scopeTruncated", "beamTruncated", "budgetExhausted", "timeExhausted", "onlyUntradeable", "exactVersion", "purchasesSettled", "forecastSnapshot", "forecastExpired", "comparisonPending", "incumbentProvided", "incumbentVerified"]);
+  var BOOLEAN_FIELDS = Object.freeze(["cached", "stale", "recheck", "searchComplete", "optimalWithinPool", "optimizationBudgetExhausted", "scopeTruncated", "beamTruncated", "budgetExhausted", "timeExhausted", "onlyUntradeable", "exactVersion", "purchasesSettled", "forecastSnapshot", "forecastExpired", "comparisonPending", "incumbentProvided", "incumbentVerified", "exactFallback"]);
   var boundedString = (value, max = MAX_STRING_LENGTH) => {
     if (typeof value !== "string" || !/^[A-Za-z][A-Za-z0-9_-]{0,159}$/.test(value)) return null;
     return value.slice(0, max);
@@ -48194,6 +48230,248 @@ ${version ?? ""}`;
     return Object.freeze({ record, snapshot, exportPayload, count: () => entries2.length, key: key2 });
   }
 
+  // src/streamlined/planner.js
+  function splitStreamlinedBatches(items, limit) {
+    if (!integer7(limit, 1, 1e3)) throw Error("FC27_STREAMLINED_BATCH_LIMIT_UNKNOWN");
+    const ordered = items.slice().sort((a, b) => Number(["unassigned", "transfer"].includes(a.pile)) - Number(["unassigned", "transfer"].includes(b.pile)));
+    const batches = [], nextVersion = /* @__PURE__ */ new Map();
+    let open = 0;
+    for (const item2 of ordered) {
+      let index = ["unassigned", "transfer"].includes(item2.pile) ? Math.max(open, nextVersion.get(item2.definitionId) ?? 0) : open;
+      while (batches[index]?.length >= limit) index++;
+      (batches[index] ??= []).push(item2);
+      nextVersion.set(item2.definitionId, index + 1);
+      while (batches[open]?.length >= limit) open++;
+    }
+    return batches.filter(Boolean);
+  }
+  function* planStreamlinedSteps({
+    challenge,
+    inventory = [],
+    market = [],
+    eligibility,
+    policy,
+    objective = "lowest-value",
+    mode = "inventory-market",
+    maxNodes = 25e4,
+    maxStates = 5e4,
+    allowPartial = true,
+    now = () => Date.now(),
+    maxMs = 4e3,
+    quoteSource = "futgg",
+    quoteAt = now(),
+    inventoryComplete = false,
+    marketComplete = false
+  } = {}) {
+    const blocked12 = (reason) => ({ status: "blocked", reason: `FC27_STREAMLINED_${reason}`, liveExecutionEnabled: false });
+    if (challenge?.mechanism !== "streamlined" || !integer7(challenge.remainingScore) || !["inventory-first", "lowest-value", "lowest-coins", "fewest-cards"].includes(objective) || !["inventory", "inventory-market", "market"].includes(mode) || !integer7(maxNodes, 1, 5e6) || !integer7(maxStates, 1, 1e5) || !integer7(maxMs, 1, 6e4) || !integer7(quoteAt) || !["futgg", "futbin"].includes(quoteSource)) return blocked12("PLAN_INPUT_INVALID");
+    if (!challenge.remainingScore || challenge.status === "COMPLETED") return { status: "completed", items: [], batches: [], liveExecutionEnabled: false };
+    if (!integer7(challenge.selectionLimit, 1, 1e3)) return blocked12("BATCH_LIMIT_UNKNOWN");
+    if (objective === "inventory-first") {
+      const result = yield* planStreamlinedRoutesSteps(
+        { challenge, inventory, market, eligibility, policy, objective, mode, quoteSource, quoteAt },
+        { maxNodes, maxStates, maxMs, now }
+      );
+      const route = result.routes?.[0];
+      if (!route || result.status === "cancelled" || result.status === "partial" && !allowPartial) return { ...result, items: [], batches: [] };
+      return { ...result, ...expandStreamlinedRoute(route, challenge), route };
+    }
+    const filtered = filterStreamlinedItems([...mode === "market" ? [] : inventory, ...mode === "inventory" ? [] : market], { eligibility, policy });
+    if (filtered.status !== "observed") return filtered;
+    const excluded = { ...filtered.excluded };
+    const candidates = filtered.items.filter((item2) => {
+      if (item2.source !== "market") return true;
+      const q = item2.quote;
+      const valid3 = integer7(item2.price, 1, 15e6) && q?.source === quoteSource && q?.definitionId === item2.definitionId && q.price === item2.price && integer7(q.fetchedAt) && q.fetchedAt <= quoteAt && integer7(q.expiresAt) && q.expiresAt > quoteAt;
+      if (!valid3) excluded["market-quote"] = (excluded["market-quote"] ?? 0) + 1;
+      return valid3;
+    }).sort((a, b) => Number(a.source === "market") - Number(b.source === "market") || Number(a.price == null) - Number(b.price == null) || (a.price ?? 0) / a.points - (b.price ?? 0) / b.points || b.points - a.points || a.key.localeCompare(b.key));
+    const target = challenge.remainingScore, started = now();
+    let nodes = 0, processed = 0, budget = null, best = null;
+    const empty2 = { score: 0, purchaseCost: 0, materialValue: 0, unknownValue: 0, count: 0, storagePenalty: 0, prev: null, item: null };
+    let partial = empty2;
+    const rank3 = (a, b) => compareStreamlinedPlans(a, b, objective);
+    const append = (prev, item2) => ({
+      score: prev.score + item2.points,
+      purchaseCost: prev.purchaseCost + (item2.source === "market" ? item2.price : 0),
+      materialValue: prev.materialValue + (item2.source === "inventory" ? item2.price ?? 0 : 0),
+      unknownValue: prev.unknownValue + Number(item2.source === "inventory" && item2.price == null),
+      storagePenalty: prev.storagePenalty + Number(policy.storageFirst && item2.pile !== "storage"),
+      count: prev.count + 1,
+      prev,
+      item: item2
+    });
+    const remember = (state) => {
+      if (state.score >= target) {
+        if (!best || rank3(state, best) < 0) best = state;
+      } else if (state.score > partial.score || state.score === partial.score && rank3(state, partial) < 0) partial = state;
+    };
+    for (const order2 of [candidates, candidates.slice().sort((a, b) => Number(a.source === "market") - Number(b.source === "market") || (a.price ?? Infinity) - (b.price ?? Infinity) || b.points - a.points)]) {
+      let seed = empty2;
+      for (const item2 of order2) {
+        seed = append(seed, item2);
+        remember(seed);
+        if (seed.score >= target) break;
+      }
+    }
+    const states5 = /* @__PURE__ */ new Map([[0, empty2]]);
+    outer: for (const item2 of candidates) {
+      const before = [...states5.values()];
+      for (const state of before) {
+        if (nodes >= maxNodes) {
+          budget = "nodes";
+          break outer;
+        }
+        const candidate = append(state, item2);
+        nodes++;
+        remember(candidate);
+        if (candidate.score < target) {
+          const previous = states5.get(candidate.score);
+          if (!previous || rank3(candidate, previous) < 0) states5.set(candidate.score, candidate);
+        }
+        if (nodes % 256 === 0) {
+          const cancelled = yield {
+            phase: "search",
+            nodes,
+            maxNodes,
+            processed,
+            candidates: candidates.length,
+            elapsedMs: now() - started,
+            bestScore: best?.score ?? partial.score,
+            bestPurchaseCost: best?.purchaseCost ?? null
+          };
+          if (cancelled) {
+            budget = "cancelled";
+            break outer;
+          }
+          if (now() - started >= maxMs) {
+            budget = "time";
+            break outer;
+          }
+        }
+        if (states5.size > maxStates) {
+          budget = "states";
+          break outer;
+        }
+      }
+      processed++;
+    }
+    const chosen = best ?? partial, items = [];
+    for (let state = chosen; state.item; state = state.prev) items.push(state.item);
+    items.reverse();
+    const batches = splitStreamlinedBatches(items, challenge.selectionLimit);
+    const reached = !!best, searchComplete = budget === null;
+    return {
+      status: budget === "cancelled" ? "cancelled" : reached ? "ready" : allowPartial && items.length ? "partial" : "unavailable",
+      reason: budget ? `FC27_STREAMLINED_SEARCH_${budget.toUpperCase()}` : reached ? "FC27_STREAMLINED_LOCAL_PLAN" : "FC27_STREAMLINED_POOL_SHORTAGE",
+      items: batches.flat(),
+      batches,
+      score: chosen.score,
+      purchaseCost: chosen.purchaseCost,
+      materialValue: chosen.unknownValue ? null : chosen.materialValue,
+      unknownValueCount: chosen.unknownValue,
+      progress: streamlinedProgress(challenge, chosen.score),
+      nodes,
+      maxNodes,
+      elapsedMs: now() - started,
+      searchComplete,
+      optimalWithinPricedPool: searchComplete && !chosen.unknownValue,
+      poolComplete: inventoryComplete && (mode === "inventory" || marketComplete),
+      candidateCount: candidates.length,
+      excluded,
+      liveExecutionEnabled: false
+    };
+  }
+  async function runStreamlinedPlan(input, {
+    onProgress = () => {
+    },
+    stopped = () => false,
+    schedule,
+    metricsNow
+  } = {}) {
+    return runStreamlinedSteps(planStreamlinedSteps(input), { onProgress, stopped, schedule, metricsNow });
+  }
+
+  // src/streamlined/external-selection.js
+  var external = (item2) => ["transfer", "unassigned"].includes(item2.pile);
+  var blocked11 = (code2) => ({ status: "blocked", reason: `FC27_STREAMLINED_${code2}`, liveExecutionEnabled: false });
+  function readStreamlinedExternalRows({ inventory, policy, eligibility, challenge, reservedIds = [] }) {
+    const filtered = filterStreamlinedItems(inventory, { policy, eligibility });
+    if (filtered.status !== "observed") return filtered;
+    const reserved = new Set(reservedIds), reasons2 = new Map(filtered.excludedRows.map((row) => [row.key, row.reason]));
+    const clubs = /* @__PURE__ */ new Map();
+    for (const item2 of inventory) {
+      if (item2.source !== "inventory") return blocked11("IDENTITY_CONFLICT");
+      if (item2.pile === "club") {
+        const copies = clubs.get(item2.definitionId) ?? [];
+        copies.push(item2);
+        clubs.set(item2.definitionId, copies);
+      }
+      if (reserved.has(item2.id)) reasons2.set(item2.key, "history-reserved");
+    }
+    const rows = inventory.filter(external).map((item2) => {
+      const copies = clubs.get(item2.definitionId) ?? [], prerequisite = copies.length === 1 ? copies[0] : null;
+      let reason = reasons2.get(item2.key) ?? null;
+      if (!reason && (copies.length > 1 || item2.duplicateId != null && (!prerequisite || item2.duplicateId !== prerequisite.id))) reason = "duplicate-unverified";
+      if (!reason && prerequisite && reasons2.has(prerequisite.key)) reason = `prerequisite-${reasons2.get(prerequisite.key)}`;
+      return { item: item2, prerequisite, selectable: !reason, reason };
+    });
+    return deepFreeze(structuredClone({ status: "observed", rows, challenge, policy }));
+  }
+  function planStreamlinedExternalSelection(snapshot, keys2) {
+    if (snapshot?.status !== "observed" || !Array.isArray(keys2) || !keys2.length || keys2.length > 2e4 || new Set(keys2).size !== keys2.length) return blocked11("EXTERNAL_SELECTION_INVALID");
+    const { challenge } = snapshot;
+    if (!integer7(challenge?.selectionLimit, 1, 1e3)) return blocked11("BATCH_LIMIT_UNKNOWN");
+    if (!challenge.remainingScore || challenge.status === "COMPLETED") return { status: "completed", items: [], batches: [] };
+    const byKey = new Map(snapshot.rows.map((row) => [row.item.key, row]));
+    const selected = keys2.map((key2) => byKey.get(key2));
+    if (selected.some((row) => !row?.selectable)) return blocked11("EXTERNAL_SELECTION_INVALID");
+    const donors = [], nextClub = /* @__PURE__ */ new Map(), prerequisiteKeys = /* @__PURE__ */ new Set();
+    for (const { item: item2, prerequisite } of selected) {
+      if (!prerequisite) {
+        donors.push(item2);
+        continue;
+      }
+      prerequisiteKeys.add(prerequisite.key);
+      const donor = nextClub.get(item2.definitionId) ?? prerequisite;
+      donors.push({ ...donor, replaceWith: item2 });
+      nextClub.set(item2.definitionId, item2);
+    }
+    const batches = [];
+    let score2 = 0;
+    for (const batch of splitStreamlinedBatches(donors, challenge.selectionLimit)) {
+      const next = [];
+      for (const item2 of batch) {
+        if (score2 >= challenge.remainingScore) break;
+        next.push(item2);
+        score2 += item2.points;
+      }
+      if (next.length) batches.push(next);
+      if (score2 >= challenge.remainingScore) break;
+    }
+    const items = batches.flat(), progress = streamlinedProgress(challenge, score2);
+    const unknownValueCount = items.filter((item2) => item2.price == null).length;
+    return {
+      status: progress.reached ? "ready" : "partial",
+      reason: "FC27_STREAMLINED_EXTERNAL_SELECTION",
+      items,
+      batches,
+      score: score2,
+      progress,
+      purchaseCost: 0,
+      materialValue: unknownValueCount ? null : items.reduce((sum2, item2) => sum2 + item2.price, 0),
+      unknownValueCount,
+      searchComplete: true,
+      poolComplete: false,
+      optimalWithinPricedPool: false,
+      externalSelection: true,
+      selectedCount: selected.length,
+      prerequisiteCount: items.filter((item2) => prerequisiteKeys.has(item2.key)).length,
+      omittedExternalCount: selected.length - items.length,
+      liveExecutionEnabled: false
+    };
+  }
+
   // src/adapters/browser/fc27-streamlined-external-view.js
   var number3 = (value) => Number.isSafeInteger(value) ? value.toLocaleString("en-US") : "\u672A\u77E5";
   var labels = {
@@ -48231,7 +48509,7 @@ ${version ?? ""}`;
     let page = 0, disposed = false, cardDisposers = [];
     add3(parent, "strong", `Transfer / Unassigned \xB7 ${number3(rows.length)} \u5F20`).className = "result-summary";
     add3(parent, "small", `\u5F53\u524D\u7F13\u5B58 \xB7 \u53EF\u9009 ${number3(rows.filter((row) => row.selectable).length)} \u5F20 \xB7 FSU \u4EC5\u4E0D\u53EF\u4EA4\u6613\uFF1A${snapshot.policy.onlyUntradeable ? "\u5F00\u542F" : "\u5173\u95ED"}`);
-    add3(parent, "small", "Club \u6709\u540C\u7248\u672C\u65F6\uFF0C\u9884\u89C8\u4F1A\u52A0\u5165\u90A3\u5F20 Club \u5361\u4F5C\u4E3A\u524D\u7F6E\uFF1B\u786E\u8BA4\u6D88\u8017\u540E\u624D\u9010\u6279\u79FB\u5165\u5916\u90E8\u5361\u3002\u8FBE\u5230\u672C\u8F6E\u76EE\u6807\u5373\u505C\u6B62\u3002");
+    add3(parent, "small", "\u6BCF\u9009\u4E00\u5F20\u6700\u591A\u8D21\u732E\u4E00\u5F20\u3002Club \u6709\u540C\u7248\u672C\u65F6\u5148\u8D21\u732E Club \u5361\uFF0C\u518D\u79FB\u5165\u5916\u90E8\u5361\uFF0C\u6700\u540E\u4E00\u5F20\u7559\u5728 Club\u3002Club \u6CA1\u6709\u540C\u7248\u672C\u65F6\uFF0C\u79FB\u5165\u5E76\u8D21\u732E\u6240\u9009\u5361\u3002");
     const summary3 = add3(parent, "output");
     summary3.dataset.externalSummary = "";
     const actions = add3(parent, "div");
@@ -48265,10 +48543,9 @@ ${version ?? ""}`;
     const list3 = add3(parent, "div");
     list3.dataset.externalList = "";
     const notify = () => {
-      const chosen = rows.filter((row) => selected.has(row.item.key));
-      const prerequisites = new Map(chosen.filter((row) => row.prerequisite).map((row) => [row.prerequisite.key, row.prerequisite]));
-      summary3.textContent = `\u5DF2\u9009\u5916\u90E8\u5361 ${number3(chosen.length)} \u5F20 \xB7 ${number3(chosen.reduce((sum2, row) => sum2 + row.item.points, 0))} \u5206 \xB7 Club \u524D\u7F6E ${number3(prerequisites.size)} \u5F20`;
-      onSelection(chosen.map((row) => row.item.key));
+      const keys2 = [...selected], plan = keys2.length ? planStreamlinedExternalSelection(snapshot, keys2) : null;
+      summary3.textContent = `\u5DF2\u9009\u5916\u90E8\u5361 ${number3(keys2.length)} \u5F20 \xB7 \u9884\u8BA1\u8D21\u732E ${number3(plan?.items?.length ?? 0)} \u5F20 / ${number3(plan?.score ?? 0)} \u5206 \xB7 Club \u524D\u7F6E ${number3(plan?.prerequisiteCount ?? 0)} \u5F20`;
+      onSelection(keys2);
     };
     const setBusy = () => {
       for (const control of controls) control.disabled = isBusy() || control.dataset.unavailable === "true";
@@ -48477,6 +48754,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
     const messages2 = {
       FC27_STREAMLINED_EXTERNAL_SELECTION_CHANGED: "\u6240\u9009\u5361\u3001Club \u524D\u7F6E\u5361\u6216\u6750\u6599\u8BBE\u7F6E\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u5217\u8868\u540E\u91CD\u65B0\u9009\u62E9\uFF1B\u672A\u79FB\u52A8\u6216\u8D21\u732E\u3002",
       FC27_STREAMLINED_EXTERNAL_SELECTION_INVALID: "\u8BF7\u9009\u62E9\u5F53\u524D\u5217\u8868\u4E2D\u53EF\u7528\u7684\u5916\u90E8\u5361\u3002",
+      FC27_STREAMLINED_EXTERNAL_SELECTION_LEGACY: "\u65E7\u9884\u89C8\u4F1A\u591A\u6D88\u8017\u540C\u7248\u672C\u7684\u5361\u3002\u8BF7\u7ED3\u675F\u65E7\u8D21\u732E\u4F59\u6279\uFF08\u5982\u6709\uFF09\uFF0C\u518D\u56DE\u5230 Transfer / Unassigned \u91CD\u65B0\u9009\u5361\u3002",
       FC27_STREAMLINED_EXTERNAL_BATCH_ORDER: "\u5916\u90E8\u5361\u987B\u6309\u5B8C\u6574\u6279\u6B21\u987A\u5E8F\u6267\u884C\uFF0C\u5148\u786E\u8BA4 Club \u524D\u7F6E\u5361\u6D88\u8017\uFF1B\u5DF2\u786E\u8BA4\u6279\u6B21\u4F1A\u81EA\u52A8\u8DF3\u8FC7\u3002",
       FC27_STREAMLINED_STOPPED: "\u5DF2\u505C\u6B62\uFF1B\u5DF2\u786E\u8BA4\u6210\u4EA4\u4FDD\u7559\u3002\u6709\u672A\u51B3\u56DE\u6267\u65F6\u5148\u6838\u5BF9\uFF0C\u5426\u5219\u53EF\u76F4\u63A5\u7EE7\u7EED\u3002",
       FC27_STREAMLINED_NO_AFFORDABLE_CARDS: "\u5F53\u524D\u65B9\u6848\u6CA1\u6709\u53EF\u6267\u884C\u7684\u9650\u4EF7\u5185\u5019\u9009\uFF0C\u5DF2\u6682\u505C\u3002\u5DF2\u786E\u8BA4\u8D2D\u5165\u7684\u6750\u6599\u4FDD\u7559\u3002",
@@ -48507,6 +48785,8 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       FC27_STREAMLINED_PROTECTION_UNVERIFIED: "\u9501\u5361\u6216\u5F53\u524D\u4E3B\u9635\u5BB9\u4FE1\u606F\u5C1A\u672A\u6838\u9A8C\uFF0C\u8BF7\u5148\u6253\u5F00 EA \u4E3B\u9635\u5BB9\uFF0C\u518D\u8FD4\u56DE\u751F\u6210\u65B9\u6848\uFF1B\u672A\u6295\u5165\u65B0\u6750\u6599\u3002",
       FC27_STREAMLINED_POLICY_CHANGED: "\u9009\u6750\u8BBE\u7F6E\u5DF2\u53D8\u5316\uFF0C\u65E7\u65B9\u6848\u672A\u7EE7\u7EED\u6295\u5165\u3002\u8BF7\u751F\u6210\u65B0\u65B9\u6848\u5E76\u786E\u8BA4\u6267\u884C\uFF1B\u5DF2\u786E\u8BA4\u79EF\u5206\u4FDD\u7559\uFF0C\u65E7\u8BB0\u5F55\u4F1A\u5148\u5F52\u6863\uFF0C\u672A\u5B8C\u6210\u7684\u7EAF\u5E93\u5B58\u6279\u6B21\u53EF\u91CD\u65B0\u89C4\u5212\u3002",
       FC27_STREAMLINED_MATERIAL_CHANGED: "\u9009\u4E2D\u6750\u6599\u5DF2\u53D8\u5316\u6216\u53D7\u5230\u9501\u5361/\u4E3B\u9635\u5BB9\u4FDD\u62A4\uFF0C\u5DF2\u505C\u6B62\uFF1B\u8BF7\u6838\u5BF9\u8BB0\u5F55\u540E\u91CD\u65B0\u751F\u6210\u65B9\u6848\u3002",
+      FC27_STREAMLINED_MATERIAL_MISSING: "EA \u5E93\u5B58\u4E2D\u7F3A\u5C11\u672C\u6279\u9009\u5B9A\u7684\u5361\u7247\u3002\u6B64\u6B21\u8D21\u732E\u5C1A\u672A\u53D1\u51FA\u3002\u8D2D\u5361\u65B9\u6848\u8BF7\u70B9\u201C\u6838\u5BF9\u5E76\u6062\u590D\u201D\uFF0C\u518D\u9009\u201C\u7ED3\u675F\u672C\u65B9\u6848\u201D\u4EE5\u5F53\u524D\u5E93\u5B58\u91CD\u65B0\u89C4\u5212\u3002",
+      FC27_STREAMLINED_PURCHASE_RESTARTED: "\u672C\u65B9\u6848\u5DF2\u7ED3\u675F\u3002EA \u79EF\u5206\u548C\u5DF2\u82B1\u91D1\u5E01\u5DF2\u4FDD\u7559\uFF0C\u5DF2\u5165\u5E93\u7684\u5361\u56DE\u5230\u5E93\u5B58\u9009\u5361\u8303\u56F4\u3002\u8BF7\u70B9\u201C\u751F\u6210\u65B9\u6848\u201D\u89C4\u5212\u5269\u4F59\u79EF\u5206\uFF0C\u5E76\u6838\u5BF9\u65B0\u9884\u7B97\u3002",
       FC27_STREAMLINED_MATERIALIZE_MOVE_REJECTED: "\u5916\u90E8\u5361\u79FB\u5165 Club \u88AB\u539F\u751F\u63A5\u53E3\u62D2\u7EDD\uFF0C\u672C\u6279\u5C1A\u672A\u8D21\u732E\u3002\u6B64\u524D\u5DF2\u786E\u8BA4\u7684\u8D21\u732E\u4FDD\u7559\uFF1B\u8BF7\u70B9\u51FB\u201C\u6838\u5BF9\u5E76\u6062\u590D\u201D\u68C0\u67E5\u5269\u4F59\u6279\u6B21\u3002",
       FC27_STREAMLINED_MATERIALIZE_DUPLICATE_METADATA_UNVERIFIED: "\u5916\u90E8\u5361\u7684\u91CD\u590D\u6807\u8BB0\u65E0\u6CD5\u5B89\u5168\u66F4\u65B0\uFF0C\u672C\u6B21\u672A\u79FB\u52A8\u8BE5\u5361\u3002\u6B64\u524D\u5DF2\u786E\u8BA4\u7684\u8D21\u732E\u4FDD\u7559\uFF1B\u8BF7\u5237\u65B0\u539F\u751F Transfer / Unassigned \u5217\u8868\u540E\u6838\u5BF9\u5E76\u6062\u590D\u3002",
       FC27_BUY_JOURNAL_READ_FAILED: "Puzzle \u8D2D\u4E70\u8BB0\u5F55\u8BFB\u53D6\u5931\u8D25\uFF0C\u8BF7\u91CD\u65B0\u8BFB\u53D6\u6216\u5BFC\u51FA\u8BCA\u65AD\uFF1B\u672A\u6E05\u9664\u8BB0\u5F55\u3001\u672A\u6295\u5165\u6750\u6599\u3002",
@@ -49041,7 +49321,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       const quoteLabel = inventoryFirst && !marketRun ? "\u5E93\u5B58\u4F18\u5148 \xB7 \u672A\u67E5\u8BE2\u5E02\u573A\u62A5\u4EF7" : String(result.quoteSource).toUpperCase();
       add3(output, "small", `\u603B\u6750\u6599\u4EF7\u503C ${number4(total)} \u91D1\u5E01 \xB7 \u5F85\u8D2D ${number4(result.purchaseCost)} \u91D1\u5E01 \xB7 \u5DF2\u6709\u6750\u6599\u4F30\u503C ${number4(result.materialValue)} \xB7 ${quoteLabel} \xB7 ${number4(result.items.length)} \u5F20 / ${number4(result.batches.length)} \u6279`);
       if (orderedExternal) {
-        add3(output, "small", "\u6309\u4E0B\u65B9\u987A\u5E8F\u6267\u884C\u6574\u4EFD\u9009\u5361\u8BA1\u5212\uFF1A\u5148\u8D21\u732E Club \u540C\u7248\u672C\u5E76\u786E\u8BA4\u6D88\u8017\uFF0C\u518D\u5C06\u5916\u90E8\u5361\u9010\u6279\u79FB\u5165 Club \u540E\u8D21\u732E\uFF1B\u5DF2\u786E\u8BA4\u6279\u6B21\u81EA\u52A8\u8DF3\u8FC7\u3002");
+        add3(output, "small", "\u6BCF\u9009\u4E00\u5F20\u6700\u591A\u8D21\u732E\u4E00\u5F20\u3002\u6709 Club \u540C\u7248\u672C\u65F6\u5148\u8D21\u732E Club \u5361\uFF0C\u518D\u79FB\u5165\u6240\u9009\u5916\u90E8\u5361\u3002\u540C\u7248\u672C\u6700\u540E\u79FB\u5165\u7684\u4E00\u5F20\u7559\u5728 Club\u3002Club \u539F\u6765\u6CA1\u6709\u540C\u7248\u672C\u65F6\uFF0C\u79FB\u5165\u5E76\u8D21\u732E\u6240\u9009\u5361\u3002");
         if (result.selectedCount !== void 0) add3(output, "small", `\u9009\u4E2D\u5916\u90E8\u5361 ${number4(result.selectedCount)} \u5F20 \xB7 Club \u524D\u7F6E ${number4(result.prerequisiteCount)} \u5F20${result.omittedExternalCount ? ` \xB7 \u8FBE\u6807\u540E\u4E0D\u518D\u6295\u5165\u7684\u5916\u90E8\u5361 ${number4(result.omittedExternalCount)} \u5F20` : ""}`);
       } else if (inventoryFirst) add3(output, "small", "\u5148\u7528\u5408\u89C4 SBC Storage\uFF0C\u518D\u7528 Club \u6750\u6599\uFF1B\u5E93\u5B58\u4E0D\u8DB3\u624D\u8865\u5361\uFF0C\u539F\u6750\u6599\u4FDD\u62A4\u4E0D\u53D8\u3002");
       if (result.policy) {
@@ -49058,12 +49338,14 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       if (result.quoteReadError) add3(output, "small", `\u62A5\u4EF7\u8BFB\u53D6\u672A\u5B8C\u6210\uFF1A${result.quoteReadError}`);
       if (result.marketError) add3(output, "small", `\u8865\u5361\u5019\u9009\u8BFB\u53D6\u672A\u5B8C\u6210\uFF1A${result.marketError}`);
       if (result.unknownValueCount) add3(output, "small", `${result.unknownValueCount} \u5F20\u6750\u6599\u4F30\u503C\u672A\u77E5\uFF0C\u4E0D\u80FD\u89C6\u4F5C\u96F6\u4EF7\u3002`);
-      const settled2 = (index) => !!result.record && (result.record.submittedScore >= p.target || (marketRun ? result.record.completed === true : result.record.batches?.[index]?.state !== "waiting"));
+      const needsMove = (index) => orderedExternal && pendingStreamlinedReplacement(result.record, result.record?.batches?.[index]);
+      const settled2 = (index) => !!result.record && !needsMove(index) && (result.record.submittedScore >= p.target || (marketRun ? result.record.completed === true : result.record.batches?.[index]?.state !== "waiting"));
+      const consumedIds = new Set(result.items.map((item2) => item2.id));
       selected = new Set(result.batches.map((_, index) => index).filter((index) => !settled2(index)));
       const selection = add3(output, "output");
       selection.dataset.selection = "";
       const updateSelection = () => {
-        const items = [...selected].flatMap((index) => result.batches[index]);
+        const items = [...selected].flatMap((index) => needsMove(index) ? [] : result.batches[index]);
         const points = items.reduce((sum2, item2) => sum2 + item2.points, 0);
         selection.textContent = marketRun ? "\u70B9\u51FB\u6267\u884C\u5C06\u6388\u6743\u6B64\u76EE\u6807\u3001\u603B\u9884\u7B97\u3001\u5E02\u573A\u66FF\u4EE3\u6C60/\u6BCF\u5361\u4E0A\u9650\u53CA\u6240\u9009\u5E93\u5B58\u5361\uFF1B\u4E0B\u65B9\u6279\u6B21\u4EC5\u4E3A\u9884\u4F30\u3002" : `\u5DF2\u9009 ${selected.size} \u6279 \xB7 ${items.length} \u5F20 \xB7 ${number4(points)} \u5206 \xB7 \u8FD8\u5DEE ${number4(Math.max(0, p.target - (result.record?.submittedScore ?? p.submitted) - points))}`;
         if (marketRun && result.record) {
@@ -49109,6 +49391,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
             const text7 = add3(row, "div");
             text7.className = "player-text";
             add3(text7, "strong", item2.name ?? `\u7248\u672C ${item2.definitionId}`);
+            if (item2.replaceWith) add3(text7, "span", `\u786E\u8BA4\u540E\u4ECE ${item2.replaceWith.pile === "transfer" ? "Transfer" : "Unassigned"} \u79FB\u5165\u540C\u7248\u672C #${item2.replaceWith.id} \xB7 ${consumedIds.has(item2.replaceWith.id) ? "\u4E0B\u6279\u8D21\u732E" : "\u7559\u5728 Club"}`);
             add3(text7, "span", `${number4(item2.rating)} OVR \xB7 ${number4(item2.points)} \u5206`);
             add3(text7, "span", item2.source === "market" ? "\u5F85\u8D2D \xB7 \u5E02\u573A\u6982\u5FF5\u5361" : item2.pile === "storage" ? "SBC \u4ED3\u5E93 \xB7 \u5DF2\u6709" : item2.pile === "unassigned" ? "\u672A\u5206\u914D \u2192 Club \xB7 \u5DF2\u6709" : item2.pile === "transfer" ? "\u8F6C\u4F1A\u5217\u8868 \u2192 Club \xB7 \u5DF2\u6709" : "Club \xB7 \u5DF2\u6709");
             const points = add3(row, "span", `${number4(item2.points)} \u5206`);
@@ -49165,7 +49448,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
           (bucket) => `${labels2[bucket.reason] ?? bucket.reason} \xB7 ${bucket.pile === "storage" ? "Storage" : bucket.pile === "club" ? "Club" : bucket.pile} \xB7 ${bucket.rating == null ? "\u8BC4\u5206\u672A\u77E5" : `${number4(bucket.rating)}\u7EA7`} \xD7${number4(bucket.count)}`
         ).join("; "));
       }
-      add3(output, "small", streamlinedConfirmedContribution(result)?.message ?? (result.liveExecutionEnabled ? marketRun ? "\u70B9\u51FB\u540E\u6309\u5F53\u524D\u8DEF\u7EBF\u9010\u6279\u641C\u5361\u3001\u4E70\u65AD\u3001\u5165 Club \u5E76\u8D21\u732E\uFF1B\u5B9E\u9645\u6210\u4EA4\u4E0D\u8D85\u8FC7\u6BCF\u5F20\u5361\u7684\u51BB\u7ED3\u4E0A\u9650\u3002" : orderedExternal ? "\u70B9\u51FB\u540E\u6309\u987A\u5E8F\u6C38\u4E45\u6D88\u8017 Club \u524D\u7F6E\u53CA\u6240\u9009\u5916\u90E8\u5361\uFF1B\u72EC\u7ACB\u786E\u8BA4\u524D\u6279\u540E\u624D\u79FB\u5165\u4E0B\u4E00\u6279\u3002\u8FBE\u5230\u76EE\u6807\u5373\u505C\u6B62\uFF0C\u505C\u6B62\u6309\u94AE\u4F1A\u7B49\u5F85\u5F53\u524D\u6279\u6B21\u6838\u5BF9\u5B8C\u6210\u3002" : "\u70B9\u51FB\u8D21\u732E\u5C06\u6C38\u4E45\u6D88\u8017\u6240\u9009\u6279\u6B21\u7684\u5361\u7247\uFF1B\u53EF\u4EE5\u5206\u6279\u8D21\u732E\uFF0C\u505C\u6B62\u4F1A\u7B49\u5F85\u5F53\u524D\u6279\u6B21\u6838\u5BF9\u5B8C\u6210\u3002" : `\u5F53\u524D\u4E0D\u80FD\u8D21\u732E\uFF1A${streamlinedExecutionMessage(result.executionReason, result.executionRecovery)}`));
+      add3(output, "small", streamlinedConfirmedContribution(result)?.message ?? (result.liveExecutionEnabled ? marketRun ? "\u70B9\u51FB\u540E\u6309\u5F53\u524D\u8DEF\u7EBF\u9010\u6279\u641C\u5361\u3001\u4E70\u65AD\u3001\u5165 Club \u5E76\u8D21\u732E\uFF1B\u5B9E\u9645\u6210\u4EA4\u4E0D\u8D85\u8FC7\u6BCF\u5F20\u5361\u7684\u51BB\u7ED3\u4E0A\u9650\u3002" : orderedExternal ? "\u70B9\u51FB\u540E\u5C06\u6C38\u4E45\u6D88\u8017\u4E0A\u65B9\u8D21\u732E\u6E05\u5355\u4E2D\u7684\u5361\u3002\u6807\u660E\u201C\u7559\u5728 Club\u201D\u7684\u526F\u672C\u4EC5\u79FB\u5165\u3002" : "\u70B9\u51FB\u8D21\u732E\u5C06\u6C38\u4E45\u6D88\u8017\u6240\u9009\u6279\u6B21\u7684\u5361\u7247\uFF1B\u53EF\u4EE5\u5206\u6279\u8D21\u732E\uFF0C\u505C\u6B62\u4F1A\u7B49\u5F85\u5F53\u524D\u6279\u6B21\u6838\u5BF9\u5B8C\u6210\u3002" : `\u5F53\u524D\u4E0D\u80FD\u8D21\u732E\uFF1A${streamlinedExecutionMessage(result.executionReason, result.executionRecovery)}`));
       node("contribute").hidden = false;
     };
     on("external-prepare", async () => {
@@ -49200,7 +49483,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         const result = await session2.plan(config2(), { onProgress: (p) => {
           if (serial !== opened) return;
           const bar = shadow.querySelector("progress");
-          const stage = p.phase === "market-quotes" && p.refresh ? "\u5237\u65B0\u8FC7\u671F\u8865\u5361\u62A5\u4EF7" : { quotes: "\u5E93\u5B58\u62A5\u4EF7", catalog: "\u5019\u9009\u5206\u7EC4", "market-validation": "\u6838\u5BF9\u5019\u9009\u79EF\u5206", "market-quotes": "\u8865\u5361\u62A5\u4EF7" }[p.phase];
+          const stage = p.phase === "market-quotes" && p.refresh ? "\u5237\u65B0\u8FC7\u671F\u8865\u5361\u62A5\u4EF7" : { quotes: "\u5E93\u5B58\u62A5\u4EF7", "replan-club": "\u91CD\u8BFB Club \u5E93\u5B58", catalog: "\u5019\u9009\u5206\u7EC4", "market-validation": "\u6838\u5BF9\u5019\u9009\u79EF\u5206", "market-quotes": "\u8865\u5361\u62A5\u4EF7" }[p.phase];
           bar.max = stage ? p.total || 1 : p.maxNodes || 1;
           bar.value = stage ? p.completed : p.nodes;
           node("status").textContent = stage ? `${stage} ${number4(p.completed)} / ${number4(p.total)}${p.source ? ` \xB7 ${String(p.source).toUpperCase()}` : ""}${Number.isFinite(p.elapsedMs) ? ` \xB7 \u5DF2\u7B49\u5F85 ${Math.floor(p.elapsedMs / 1e3)} \u79D2` : ""}` : `\u641C\u7D22\u8282\u70B9 ${number4(p.nodes)} / ${number4(p.maxNodes)} \xB7 \u5019\u9009 ${number4(p.candidates)} \xB7 ${number4(p.elapsedMs)} ms`;
@@ -49239,6 +49522,11 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         const contribution = result.historyAction.kind === "contribution";
         node("archive-history").textContent = contribution ? "\u7ED3\u675F\u65E7\u8D21\u732E\u4F59\u6279\u5E76\u5F52\u6863" : "\u9000\u51FA\u5E76\u5F52\u6863\u65E7\u4EFB\u52A1";
         node("history-note").textContent = contribution ? `\u65E7 SBC\uFF08Set ${old?.setId ?? "?"} / Challenge ${old?.challengeId ?? "?"}\uFF09\u5DF2\u786E\u8BA4 ${number4(old?.confirmedBatches)} \u6279\u3001\u672A\u53D1\u9001 ${number4(old?.waitingBatches)} \u6279\uFF0C\u6CA1\u6709\u672A\u77E5\u8BF7\u6C42\u3002\u786E\u8BA4\u4E0D\u518D\u7EE7\u7EED\u65E7\u4EFB\u52A1\u65F6\uFF0C\u53EF\u7ED3\u675F\u4F59\u6279\uFF1B\u5B8C\u6574\u56DE\u6267\u4FDD\u7559\uFF0C\u4E0D\u79FB\u52A8\u6216\u6D88\u8017\u4EFB\u4F55\u5361\u3002` : `\u786E\u8BA4\u4E0D\u518D\u6267\u884C\u5386\u53F2\u4EFB\u52A1${name2}\uFF08Set ${old?.setId ?? "?"} / Challenge ${old?.challengeId ?? "?"}\uFF09\u65F6\uFF0C\u53EF\u9000\u51FA\u6D3B\u52A8\u961F\u5217\u3002\u5B8C\u6574\u8BB0\u5F55\u4ECD\u4FDD\u7559\uFF0C\u4E0D\u4F1A\u628A\u672A\u77E5\u8BF7\u6C42\u7B97\u4F5C\u6210\u529F\uFF1B\u5176\u6750\u6599\u7EE7\u7EED\u9694\u79BB\u3002\u6B64\u64CD\u4F5C\u4E0D\u4E70\u5361\u3001\u4E0D\u79FB\u52A8\u3001\u4E0D\u8D21\u732E\u3002`;
+        if (result.historyAction.kind === "restart") {
+          node("archive-history").textContent = "\u7ED3\u675F\u672C\u65B9\u6848";
+          node("history-note").textContent = "\u8981\u91CD\u65B0\u9009\u5361\uFF0C\u53EF\u7ED3\u675F\u672C\u65B9\u6848\u3002\u5DF2\u786E\u8BA4\u79EF\u5206\u4E0E\u8D2D\u5361\u8BB0\u5F55\u4FDD\u7559\uFF0C\u5DF2\u5165\u5E93\u7684\u5361\u53EF\u6309\u5F53\u524D\u5E93\u5B58\u89C4\u5219\u91CD\u65B0\u9009\u62E9\u3002\u65B0\u65B9\u6848\u7684\u9884\u7B97\u7531\u4F60\u91CD\u65B0\u786E\u8BA4\u3002";
+        }
+        if (contribution && old?.replacementPending) node("history-note").textContent += " \u6B64\u8BB0\u5F55\u8FD8\u6709\u5916\u90E8\u5361\u5F85\u79FB\u5165 Club\u3002\u7ED3\u675F\u4F59\u6279\u4F1A\u53D6\u6D88\u540E\u7EED\u79FB\u5361\uFF0C\u53EF\u5728\u539F\u751F\u5E93\u5B58\u624B\u52A8\u79FB\u5165\u3002";
       }
       const confirmed = streamlinedConfirmedContribution(result);
       const previousCycle = result.reason === "FC27_STREAMLINED_PREVIOUS_CYCLE_COMPLETED";
@@ -49278,6 +49566,8 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       if (result.warning?.reason === "FC27_STREAMLINED_FOREIGN_PURCHASE_ISOLATED") {
         node("status").textContent = streamlinedExecutionMessage(result.warning.reason, result.warning.recovery);
       }
+      if (result.replacementPending) node("status").textContent = `\u672C\u6279\u8D21\u732E\u5DF2\u786E\u8BA4\uFF0C\u5916\u90E8\u5361\u79FB\u5165 Club \u5F85\u6838\u5BF9\u3002\u8BF7\u70B9\u51FB\u201C\u6838\u5BF9\u5E76\u6062\u590D\u201D\uFF0C\u518D\u6309\u987A\u5E8F\u7EE7\u7EED\u3002\u539F SBC \u5DF2\u5173\u95ED\u65F6\u53EF\u5728\u539F\u751F\u5E93\u5B58\u624B\u52A8\u79FB\u5165\u3002
+${result.reason}`;
       if (result.reason === "FC27_STREAMLINED_MATERIALIZE_MOVE_REJECTED") {
         const detail = [];
         if (["transfer", "unassigned"].includes(result.source)) detail.push(result.source === "transfer" ? "Transfer" : "Unassigned");
@@ -49456,168 +49746,6 @@ ${detail.join(" \xB7 ")}`;
     } });
   }
 
-  // src/streamlined/planner.js
-  function splitStreamlinedBatches(items, limit) {
-    if (!integer7(limit, 1, 1e3)) throw Error("FC27_STREAMLINED_BATCH_LIMIT_UNKNOWN");
-    const ordered = items.slice().sort((a, b) => Number(["unassigned", "transfer"].includes(a.pile)) - Number(["unassigned", "transfer"].includes(b.pile)));
-    const batches = [], nextVersion = /* @__PURE__ */ new Map();
-    let open = 0;
-    for (const item2 of ordered) {
-      let index = ["unassigned", "transfer"].includes(item2.pile) ? Math.max(open, nextVersion.get(item2.definitionId) ?? 0) : open;
-      while (batches[index]?.length >= limit) index++;
-      (batches[index] ??= []).push(item2);
-      nextVersion.set(item2.definitionId, index + 1);
-      while (batches[open]?.length >= limit) open++;
-    }
-    return batches.filter(Boolean);
-  }
-  function* planStreamlinedSteps({
-    challenge,
-    inventory = [],
-    market = [],
-    eligibility,
-    policy,
-    objective = "lowest-value",
-    mode = "inventory-market",
-    maxNodes = 25e4,
-    maxStates = 5e4,
-    allowPartial = true,
-    now = () => Date.now(),
-    maxMs = 4e3,
-    quoteSource = "futgg",
-    quoteAt = now(),
-    inventoryComplete = false,
-    marketComplete = false
-  } = {}) {
-    const blocked12 = (reason) => ({ status: "blocked", reason: `FC27_STREAMLINED_${reason}`, liveExecutionEnabled: false });
-    if (challenge?.mechanism !== "streamlined" || !integer7(challenge.remainingScore) || !["inventory-first", "lowest-value", "lowest-coins", "fewest-cards"].includes(objective) || !["inventory", "inventory-market", "market"].includes(mode) || !integer7(maxNodes, 1, 5e6) || !integer7(maxStates, 1, 1e5) || !integer7(maxMs, 1, 6e4) || !integer7(quoteAt) || !["futgg", "futbin"].includes(quoteSource)) return blocked12("PLAN_INPUT_INVALID");
-    if (!challenge.remainingScore || challenge.status === "COMPLETED") return { status: "completed", items: [], batches: [], liveExecutionEnabled: false };
-    if (!integer7(challenge.selectionLimit, 1, 1e3)) return blocked12("BATCH_LIMIT_UNKNOWN");
-    if (objective === "inventory-first") {
-      const result = yield* planStreamlinedRoutesSteps(
-        { challenge, inventory, market, eligibility, policy, objective, mode, quoteSource, quoteAt },
-        { maxNodes, maxStates, maxMs, now }
-      );
-      const route = result.routes?.[0];
-      if (!route || result.status === "cancelled" || result.status === "partial" && !allowPartial) return { ...result, items: [], batches: [] };
-      return { ...result, ...expandStreamlinedRoute(route, challenge), route };
-    }
-    const filtered = filterStreamlinedItems([...mode === "market" ? [] : inventory, ...mode === "inventory" ? [] : market], { eligibility, policy });
-    if (filtered.status !== "observed") return filtered;
-    const excluded = { ...filtered.excluded };
-    const candidates = filtered.items.filter((item2) => {
-      if (item2.source !== "market") return true;
-      const q = item2.quote;
-      const valid3 = integer7(item2.price, 1, 15e6) && q?.source === quoteSource && q?.definitionId === item2.definitionId && q.price === item2.price && integer7(q.fetchedAt) && q.fetchedAt <= quoteAt && integer7(q.expiresAt) && q.expiresAt > quoteAt;
-      if (!valid3) excluded["market-quote"] = (excluded["market-quote"] ?? 0) + 1;
-      return valid3;
-    }).sort((a, b) => Number(a.source === "market") - Number(b.source === "market") || Number(a.price == null) - Number(b.price == null) || (a.price ?? 0) / a.points - (b.price ?? 0) / b.points || b.points - a.points || a.key.localeCompare(b.key));
-    const target = challenge.remainingScore, started = now();
-    let nodes = 0, processed = 0, budget = null, best = null;
-    const empty2 = { score: 0, purchaseCost: 0, materialValue: 0, unknownValue: 0, count: 0, storagePenalty: 0, prev: null, item: null };
-    let partial = empty2;
-    const rank3 = (a, b) => compareStreamlinedPlans(a, b, objective);
-    const append = (prev, item2) => ({
-      score: prev.score + item2.points,
-      purchaseCost: prev.purchaseCost + (item2.source === "market" ? item2.price : 0),
-      materialValue: prev.materialValue + (item2.source === "inventory" ? item2.price ?? 0 : 0),
-      unknownValue: prev.unknownValue + Number(item2.source === "inventory" && item2.price == null),
-      storagePenalty: prev.storagePenalty + Number(policy.storageFirst && item2.pile !== "storage"),
-      count: prev.count + 1,
-      prev,
-      item: item2
-    });
-    const remember = (state) => {
-      if (state.score >= target) {
-        if (!best || rank3(state, best) < 0) best = state;
-      } else if (state.score > partial.score || state.score === partial.score && rank3(state, partial) < 0) partial = state;
-    };
-    for (const order2 of [candidates, candidates.slice().sort((a, b) => Number(a.source === "market") - Number(b.source === "market") || (a.price ?? Infinity) - (b.price ?? Infinity) || b.points - a.points)]) {
-      let seed = empty2;
-      for (const item2 of order2) {
-        seed = append(seed, item2);
-        remember(seed);
-        if (seed.score >= target) break;
-      }
-    }
-    const states5 = /* @__PURE__ */ new Map([[0, empty2]]);
-    outer: for (const item2 of candidates) {
-      const before = [...states5.values()];
-      for (const state of before) {
-        if (nodes >= maxNodes) {
-          budget = "nodes";
-          break outer;
-        }
-        const candidate = append(state, item2);
-        nodes++;
-        remember(candidate);
-        if (candidate.score < target) {
-          const previous = states5.get(candidate.score);
-          if (!previous || rank3(candidate, previous) < 0) states5.set(candidate.score, candidate);
-        }
-        if (nodes % 256 === 0) {
-          const cancelled = yield {
-            phase: "search",
-            nodes,
-            maxNodes,
-            processed,
-            candidates: candidates.length,
-            elapsedMs: now() - started,
-            bestScore: best?.score ?? partial.score,
-            bestPurchaseCost: best?.purchaseCost ?? null
-          };
-          if (cancelled) {
-            budget = "cancelled";
-            break outer;
-          }
-          if (now() - started >= maxMs) {
-            budget = "time";
-            break outer;
-          }
-        }
-        if (states5.size > maxStates) {
-          budget = "states";
-          break outer;
-        }
-      }
-      processed++;
-    }
-    const chosen = best ?? partial, items = [];
-    for (let state = chosen; state.item; state = state.prev) items.push(state.item);
-    items.reverse();
-    const batches = splitStreamlinedBatches(items, challenge.selectionLimit);
-    const reached = !!best, searchComplete = budget === null;
-    return {
-      status: budget === "cancelled" ? "cancelled" : reached ? "ready" : allowPartial && items.length ? "partial" : "unavailable",
-      reason: budget ? `FC27_STREAMLINED_SEARCH_${budget.toUpperCase()}` : reached ? "FC27_STREAMLINED_LOCAL_PLAN" : "FC27_STREAMLINED_POOL_SHORTAGE",
-      items: batches.flat(),
-      batches,
-      score: chosen.score,
-      purchaseCost: chosen.purchaseCost,
-      materialValue: chosen.unknownValue ? null : chosen.materialValue,
-      unknownValueCount: chosen.unknownValue,
-      progress: streamlinedProgress(challenge, chosen.score),
-      nodes,
-      maxNodes,
-      elapsedMs: now() - started,
-      searchComplete,
-      optimalWithinPricedPool: searchComplete && !chosen.unknownValue,
-      poolComplete: inventoryComplete && (mode === "inventory" || marketComplete),
-      candidateCount: candidates.length,
-      excluded,
-      liveExecutionEnabled: false
-    };
-  }
-  async function runStreamlinedPlan(input, {
-    onProgress = () => {
-    },
-    stopped = () => false,
-    schedule,
-    metricsNow
-  } = {}) {
-    return runStreamlinedSteps(planStreamlinedSteps(input), { onProgress, stopped, schedule, metricsNow });
-  }
-
   // src/streamlined/quotes.js
   var STREAMLINED_QUOTE_BUDGET_MS = 9e4;
   var fatalStreamlinedQuoteFailure = (reason) => /(?:CONTEXT_CHANGED|CANCELLED|PRICE_POLICY_CHANGED|_DISABLED|INPUT_INVALID)$/.test(reason ?? "");
@@ -49646,84 +49774,12 @@ ${detail.join(" \xB7 ")}`;
     return failure;
   }
 
-  // src/streamlined/external-selection.js
-  var external = (item2) => ["transfer", "unassigned"].includes(item2.pile);
-  var blocked11 = (code2) => ({ status: "blocked", reason: `FC27_STREAMLINED_${code2}`, liveExecutionEnabled: false });
-  function readStreamlinedExternalRows({ inventory, policy, eligibility, challenge, reservedIds = [] }) {
-    const filtered = filterStreamlinedItems(inventory, { policy, eligibility });
-    if (filtered.status !== "observed") return filtered;
-    const reserved = new Set(reservedIds), reasons2 = new Map(filtered.excludedRows.map((row) => [row.key, row.reason]));
-    const clubs = /* @__PURE__ */ new Map();
-    for (const item2 of inventory) {
-      if (item2.source !== "inventory") return blocked11("IDENTITY_CONFLICT");
-      if (item2.pile === "club") {
-        const copies = clubs.get(item2.definitionId) ?? [];
-        copies.push(item2);
-        clubs.set(item2.definitionId, copies);
-      }
-      if (reserved.has(item2.id)) reasons2.set(item2.key, "history-reserved");
-    }
-    const rows = inventory.filter(external).map((item2) => {
-      const copies = clubs.get(item2.definitionId) ?? [], prerequisite = copies.length === 1 ? copies[0] : null;
-      let reason = reasons2.get(item2.key) ?? null;
-      if (!reason && (copies.length > 1 || item2.duplicateId != null && (!prerequisite || item2.duplicateId !== prerequisite.id))) reason = "duplicate-unverified";
-      if (!reason && prerequisite && reasons2.has(prerequisite.key)) reason = `prerequisite-${reasons2.get(prerequisite.key)}`;
-      return { item: item2, prerequisite, selectable: !reason, reason };
-    });
-    return deepFreeze(structuredClone({ status: "observed", rows, challenge, policy }));
-  }
-  function planStreamlinedExternalSelection(snapshot, keys2) {
-    if (snapshot?.status !== "observed" || !Array.isArray(keys2) || !keys2.length || keys2.length > 2e4 || new Set(keys2).size !== keys2.length) return blocked11("EXTERNAL_SELECTION_INVALID");
-    const { challenge } = snapshot;
-    if (!integer7(challenge?.selectionLimit, 1, 1e3)) return blocked11("BATCH_LIMIT_UNKNOWN");
-    if (!challenge.remainingScore || challenge.status === "COMPLETED") return { status: "completed", items: [], batches: [] };
-    const byKey = new Map(snapshot.rows.map((row) => [row.item.key, row]));
-    const selected = keys2.map((key2) => byKey.get(key2));
-    if (selected.some((row) => !row?.selectable)) return blocked11("EXTERNAL_SELECTION_INVALID");
-    const all = /* @__PURE__ */ new Map();
-    for (const row of selected) if (row.prerequisite) all.set(row.prerequisite.key, row.prerequisite);
-    const prerequisiteKeys = new Set(all.keys());
-    for (const row of selected) all.set(row.item.key, row.item);
-    const batches = [];
-    let score2 = 0;
-    for (const batch of splitStreamlinedBatches([...all.values()], challenge.selectionLimit)) {
-      const next = [];
-      for (const item2 of batch) {
-        if (score2 >= challenge.remainingScore) break;
-        next.push(item2);
-        score2 += item2.points;
-      }
-      if (next.length) batches.push(next);
-      if (score2 >= challenge.remainingScore) break;
-    }
-    const items = batches.flat(), progress = streamlinedProgress(challenge, score2);
-    const unknownValueCount = items.filter((item2) => item2.price == null).length;
-    return {
-      status: progress.reached ? "ready" : "partial",
-      reason: "FC27_STREAMLINED_EXTERNAL_SELECTION",
-      items,
-      batches,
-      score: score2,
-      progress,
-      purchaseCost: 0,
-      materialValue: unknownValueCount ? null : items.reduce((sum2, item2) => sum2 + item2.price, 0),
-      unknownValueCount,
-      searchComplete: true,
-      poolComplete: false,
-      optimalWithinPricedPool: false,
-      externalSelection: true,
-      selectedCount: selected.length,
-      prerequisiteCount: items.filter((item2) => prerequisiteKeys.has(item2.key)).length,
-      omittedExternalCount: selected.length - items.filter(external).length,
-      liveExecutionEnabled: false
-    };
-  }
-
   // src/adapters/browser/fc27-streamlined-session.js
   function createFc27StreamlinedSession({
     inspect,
     readInputs,
     refreshSquad = null,
+    readClubForReplan,
     readMarketCandidates = null,
     get,
     set,
@@ -49849,7 +49905,7 @@ ${detail.join(" \xB7 ")}`;
         let contribution, warning, purchaseRecovery;
         let purchase = typeof activeExecution.recoverPurchase === "function" ? await activeExecution.recoverPurchase(origin.challenge) : { status: "absent" };
         if (purchase.historyAction?.canArchive === true && typeof activeExecution.archivePurchaseHistory === "function") {
-          history = { origin, execution: activeExecution };
+          history = { origin, execution: activeExecution, kind: purchase.historyAction.kind };
         }
         if (["recovery-required", "blocked", "replan-required"].includes(purchase.status)) {
           if (purchase.reason === "FC27_STREAMLINED_OTHER_TARGET_PURCHASE_RECOVERY_REQUIRED") {
@@ -49959,16 +50015,30 @@ ${detail.join(" \xB7 ")}`;
         const record = result.record;
         if (record && !["recovery-required", "replan-required", "blocked"].includes(result.status)) {
           if (!same6(current2.context, record.context) || current2.challenge.id !== record.plan.challenge.id || current2.challenge.setId !== record.plan.challenge.setId) fail11("CONTEXT_CHANGED");
-          const completed = record.submittedScore >= record.plan.challenge.targetScore;
-          const externalSelection = record.plan.objective === "inventory-first" && !record.plan.route && record.plan.items.some((item2) => ["transfer", "unassigned"].includes(item2.pile));
-          const input = await withRosterRefresh(current2, () => {
-            if (!completed) activeExecution.prepare(record.plan);
-            return readInputs({
-              maxRating: record.plan.policy.maxRating,
-              marketMaxRating: record.plan.policy.marketMaxRating ?? record.plan.policy.maxRating,
-              ...externalSelection ? { sources: ["club", "transfer", "unassigned"] } : {}
+          const needsReplacement = record.batches?.some((batch) => pendingStreamlinedReplacement(record, batch));
+          const completed = record.submittedScore >= record.plan.challenge.targetScore && !needsReplacement;
+          const externalSelection = record.plan.objective === "inventory-first" && !record.plan.route && record.plan.items.some((item2) => item2.replaceWith || ["transfer", "unassigned"].includes(item2.pile));
+          if (externalSelection && !record.plan.execution && !record.plan.items.some((item2) => item2.replaceWith)) {
+            const clubs = new Set(record.plan.items.filter((item2) => item2.pile === "club").map((item2) => item2.definitionId));
+            if (record.batches.some((batch) => batch.state === "waiting" && batch.refs.some((ref) => ["transfer", "unassigned"].includes(ref.pile) && clubs.has(ref.definitionId)))) {
+              return { ...result, status: "blocked", reason: "FC27_STREAMLINED_EXTERNAL_SELECTION_LEGACY" };
+            }
+          }
+          let input;
+          try {
+            input = await withRosterRefresh(current2, () => {
+              if (!completed) activeExecution.prepare(record.plan);
+              return readInputs({
+                maxRating: record.plan.policy.maxRating,
+                marketMaxRating: record.plan.policy.marketMaxRating ?? record.plan.policy.maxRating,
+                ...externalSelection ? { sources: ["club", "transfer", "unassigned"] } : {}
+              });
             });
-          });
+          } catch (error2) {
+            unchanged(current2);
+            if (result.historyAction?.kind !== "restart" || stopRequested) throw error2;
+            return { ...result, status: "blocked", reason: safeReason11(error2) };
+          }
           unchanged(current2);
           preview = completed ? null : { origin: current2, input, items: record.plan.items, plan: record.plan, execution: activeExecution, externalSelection };
           return { ...result, preview: {
@@ -50150,11 +50220,11 @@ ${detail.join(" \xB7 ")}`;
           const config2 = normalizeStreamlinedSettings(value), origin = capture();
           const saved = await purchaseJournal.read(origin.context);
           unchanged(origin);
-          const activePurchase = saved && saved.challenge.setId === origin.challenge.setId && saved.challenge.id === origin.challenge.id && saved.challenge.targetScore === origin.challenge.targetScore && streamlinedPurchaseNeedsRecovery(saved);
-          const retired = activePurchase ? await purchaseJournal.isRetired(saved) : false;
+          const sameTarget3 = saved && saved.challenge.setId === origin.challenge.setId && saved.challenge.id === origin.challenge.id && saved.challenge.targetScore === origin.challenge.targetScore;
+          const retired = sameTarget3 ? await purchaseJournal.retirementReason(saved) : null;
           unchanged(origin);
           if (stopRequested || run !== planningRun) fail11("CANCELLED");
-          if (activePurchase && !retired) {
+          if (sameTarget3 && streamlinedPurchaseNeedsRecovery(saved) && !retired) {
             const recovered2 = await recoverCurrent();
             if (stopRequested || run !== planningRun) {
               preview = null;
@@ -50162,7 +50232,17 @@ ${detail.join(" \xB7 ")}`;
             }
             return { ...recovered2.preview, ...recovered2, recoveryAttempted: true, resumedPurchase: !!recovered2.preview };
           }
-          const rawInput = await withRosterRefresh(origin, () => readInputs(config2));
+          let freshClub;
+          if (retired === "user-replanned" && config2.sources.includes("club") && config2.mode !== "market") {
+            const check2 = () => {
+              unchanged(origin);
+              if (stopRequested || run !== planningRun) fail11("CANCELLED");
+            };
+            progress({ phase: "replan-club", completed: 0, total: 0 });
+            freshClub = await readClubForReplan(check2, (completed, total) => progress({ phase: "replan-club", completed, total }));
+            check2();
+          }
+          const rawInput = await withRosterRefresh(origin, () => readInputs(config2, freshClub));
           rawInput.assertCurrent();
           await purchaseJournal.assertAvailable(origin.context, origin.challenge);
           const reserved = new Set(await purchaseJournal.reservedIds(origin.context));
@@ -50474,6 +50554,7 @@ ${detail.join(" \xB7 ")}`;
             execution: {
               purchaseAttempts,
               partialWaitMs: config2.partialWaitMs,
+              ...retired === "user-replanned" ? { replannedAfter: saved.operationId } : {},
               ...purchaseScope ? { purchaseScope } : {},
               ...quoteCoverage.limited ? { quoteLimited: true } : {}
             }
@@ -51393,7 +51474,7 @@ ${detail.join(" \xB7 ")}`;
       source: "inventory"
     });
   }
-  function readFc27StreamlinedInputs(root, settings = {}) {
+  function readFc27StreamlinedInputs(root, settings = {}, freshClub) {
     const page = locateFc27StreamlinedPage(root);
     if (!page) fail11("PAGE_UNAVAILABLE");
     const context = readFc27Context(root);
@@ -51413,7 +51494,7 @@ ${detail.join(" \xB7 ")}`;
       let raw;
       try {
         const getter = pile === "unassigned" ? repository?.getUnassignedItems : pile === "transfer" ? repository?.getTransferItems : null;
-        raw = typeof getter === "function" ? getter.call(repository) : ownData(repo, "items") ?? repo;
+        raw = pile === "club" && freshClub !== void 0 ? freshClub : typeof getter === "function" ? getter.call(repository) : ownData(repo, "items") ?? repo;
       } catch {
         fail11("PILE_UNAVAILABLE");
       }
@@ -51570,8 +51651,16 @@ ${detail.join(" \xB7 ")}`;
         };
         check();
         const entities = /* @__PURE__ */ new Map();
+        let repeatedEntityIds = null;
+        let repeatedEntitySeen = null;
         const onEntity = (entity) => {
-          if (entities.has(entity.id)) fail11("IDENTITY_CONFLICT");
+          if (entities.has(entity.id)) {
+            if (repeatedEntityIds?.has(entity.id) && !repeatedEntitySeen.has(entity.id) && entities.get(entity.id)?.definitionId === entity.definitionId) {
+              repeatedEntitySeen.add(entity.id);
+              return;
+            }
+            fail11("IDENTITY_CONFLICT");
+          }
           entities.set(entity.id, entity);
         };
         const effectivePile = (ref) => ref.executionPile ?? ref.pile;
@@ -51580,30 +51669,78 @@ ${detail.join(" \xB7 ")}`;
         const transport = clubRefs.length ? await createTransport(root, { nativeReauth, onEntity }) : null;
         const ids2 = [...new Set(clubRefs.map((ref) => ref.definitionId))];
         let requests = 0;
+        const validateRows = (rows, definitionIds) => {
+          if (!Array.isArray(rows) || rows.length > 250) fail11("FRESH_ENTITY_UNVERIFIED");
+          const wrongSelectedPile = (row) => selectedById.has(row?.id) && (row.pile !== "club" || effectivePile(selectedById.get(row.id)) !== "club");
+          if (rows.some((row) => !row || !integer7(row.id, 1) || !integer7(row.definitionId, 1) || selectedById.has(row.id) && selectedById.get(row.id).definitionId !== row.definitionId || wrongSelectedPile(row) || entities.get(row.id)?.definitionId !== row.definitionId)) {
+            const error2 = Error("FC27_STREAMLINED_FRESH_ENTITY_UNVERIFIED");
+            error2.evidence = {
+              phase: "selected-club-read",
+              rows: rows.length,
+              unexpectedVersion: rows.filter((row) => !definitionIds.includes(row?.definitionId)).length,
+              wrongPile: rows.filter(wrongSelectedPile).length,
+              identityMismatch: rows.filter((row) => !row || !integer7(row.id, 1) || !integer7(row.definitionId, 1) || selectedById.has(row.id) && selectedById.get(row.id).definitionId !== row.definitionId).length,
+              factoryMismatch: rows.filter((row) => entities.get(row?.id)?.definitionId !== row?.definitionId).length
+            };
+            throw error2;
+          }
+        };
+        const purchasedIds = new Set(plan.batches[batch.index].filter((item2) => item2.purchaseReceipt).map((item2) => item2.id));
+        const missingEvidence = (missing, rows, selectedCount, exactFallback = false, phase = "selected-club-read") => {
+          const error2 = Error("FC27_STREAMLINED_MATERIAL_MISSING");
+          error2.evidence = {
+            phase,
+            rows: rows.length,
+            definitionId: missing[0].definitionId,
+            selectedCount,
+            missingCount: missing.length,
+            stockMissingCount: missing.filter((ref) => !purchasedIds.has(ref.id)).length,
+            purchasedMissingCount: missing.filter((ref) => purchasedIds.has(ref.id)).length,
+            ...exactFallback ? { exactFallback: true } : {}
+          };
+          throw error2;
+        };
         for (let offset = 0; offset < ids2.length; offset += 50) {
           const definitionIds = ids2.slice(offset, offset + 50);
+          const selected = clubRefs.filter((ref) => definitionIds.includes(ref.definitionId));
+          let missing = [];
           for (let start = 0; ; start += 250) {
             check();
             if (start >= 2e4) fail11("INVENTORY_LIMIT");
             const rows = await transport.readPage({ start, count: 250, definitionIds });
             check();
-            if (!Array.isArray(rows) || rows.length > 250) fail11("FRESH_ENTITY_UNVERIFIED");
-            const wrongSelectedPile = (row) => selectedById.has(row?.id) && (row.pile !== "club" || effectivePile(selectedById.get(row.id)) !== "club");
-            if (rows.some((row) => !row || !integer7(row.id, 1) || !integer7(row.definitionId, 1) || selectedById.has(row.id) && selectedById.get(row.id).definitionId !== row.definitionId || wrongSelectedPile(row) || entities.get(row.id)?.definitionId !== row.definitionId)) {
-              const error2 = Error("FC27_STREAMLINED_FRESH_ENTITY_UNVERIFIED");
-              error2.evidence = {
-                phase: "selected-club-read",
-                rows: rows.length,
-                unexpectedVersion: rows.filter((row) => !definitionIds.includes(row?.definitionId)).length,
-                wrongPile: rows.filter(wrongSelectedPile).length,
-                identityMismatch: rows.filter((row) => !row || !integer7(row.id, 1) || !integer7(row.definitionId, 1) || selectedById.has(row.id) && selectedById.get(row.id).definitionId !== row.definitionId).length,
-                factoryMismatch: rows.filter((row) => entities.get(row?.id)?.definitionId !== row?.definitionId).length
-              };
-              throw error2;
+            validateRows(rows, definitionIds);
+            missing = selected.filter((ref) => entities.get(ref.id)?.definitionId !== ref.definitionId);
+            if (!missing.length) break;
+            if (rows.length < 250) break;
+          }
+          if (missing.length) {
+            for (const ref of missing) {
+              repeatedEntityIds = new Set(entities.keys());
+              repeatedEntitySeen = /* @__PURE__ */ new Set();
+              let found = false, fallbackRows = [];
+              try {
+                for (let start = 0; ; start += 250) {
+                  check();
+                  if (start >= 2e4) fail11("INVENTORY_LIMIT");
+                  const rows = await transport.readPage({ start, count: 250, definitionIds: [ref.definitionId] });
+                  fallbackRows = rows;
+                  check();
+                  validateRows(rows, [ref.definitionId]);
+                  if (entities.get(ref.id)?.definitionId === ref.definitionId) {
+                    found = true;
+                    break;
+                  }
+                  if (rows.length < 250) break;
+                }
+              } finally {
+                repeatedEntityIds = null;
+                repeatedEntitySeen = null;
+              }
+              if (!found) missingEvidence([ref], fallbackRows, selected.length, true);
             }
-            const selected = clubRefs.filter((ref) => definitionIds.includes(ref.definitionId));
-            if (selected.every((ref) => entities.get(ref.id)?.definitionId === ref.definitionId)) break;
-            if (rows.length < 250) fail11("MATERIAL_MISSING");
+            missing = clubRefs.filter((ref) => definitionIds.includes(ref.definitionId) && entities.get(ref.id)?.definitionId !== ref.definitionId);
+            if (missing.length) missingEvidence(missing, [], selected.length, true);
           }
           try {
             onProgress({ phase: "validation", completed: Math.min(offset + 50, ids2.length), total: ids2.length });
@@ -51619,7 +51756,8 @@ ${detail.join(" \xB7 ")}`;
           const rows = await storage.read();
           check();
           if (!Array.isArray(rows) || rows.length > 2e4 || new Set(rows.map((row) => row?.id)).size !== rows.length || rows.some((row) => !row || !integer7(row.id, 1) || !integer7(row.definitionId, 1) || row.pile !== "storage" || entities.get(row.id)?.definitionId !== row.definitionId || batch.refs.some((ref) => ref.id === row.id && (ref.definitionId !== row.definitionId || effectivePile(ref) !== "storage")))) fail11("FRESH_ENTITY_UNVERIFIED");
-          if (storageRefs.some((ref) => !rows.some((row) => row.id === ref.id && row.definitionId === ref.definitionId))) fail11("MATERIAL_MISSING");
+          const missing = storageRefs.filter((ref) => !rows.some((row) => row.id === ref.id && row.definitionId === ref.definitionId));
+          if (missing.length) missingEvidence(missing, rows, storageRefs.length, false, "selected-storage-read");
           requests += storage.getRequestCount();
           try {
             onProgress({ phase: "validation", completed: batch.refs.length, total: batch.refs.length });
@@ -52268,8 +52406,13 @@ ${detail.join(" \xB7 ")}`;
       }
     });
     const freshClub = (ref) => readMaterializationClub(root, ref, createTransport, assert);
+    const frozenItems = /* @__PURE__ */ new Map();
+    for (const item2 of plan.items) {
+      frozenItems.set(item2.id, item2);
+      if (item2.replaceWith) frozenItems.set(item2.replaceWith.id, item2.replaceWith);
+    }
     const checkSource = (ref, source) => {
-      const selected = plan.items.find((item2) => item2.id === ref.id && item2.definitionId === ref.definitionId && item2.pile === ref.pile);
+      const selected = frozenItems.get(ref.id);
       const projected2 = projectFc27StreamlinedItem(source, root, ref.pile);
       const eligibility = createFc27StreamlinedMatcher(root, plan.challenge, /* @__PURE__ */ new Map([[ref.id, source]]));
       const checked = filterStreamlinedItems([projected2], { policy: plan.policy, eligibility });
@@ -52290,9 +52433,20 @@ ${detail.join(" \xB7 ")}`;
         "limitedUse",
         "protected"
       ];
-      if (!selected || checked.status !== "observed" || checked.items.length !== 1 || fields5.some((field) => !same6(projected2?.[field], selected[field]))) fail11("MATERIALIZE_MATERIAL_CHANGED");
+      if (!selected || selected.pile !== ref.pile || selected.definitionId !== ref.definitionId || checked.status !== "observed" || checked.items.length !== 1 || fields5.some((field) => !same6(projected2?.[field], selected[field]))) fail11("MATERIALIZE_MATERIAL_CHANGED");
+    };
+    const sourceFor = (ref) => {
+      const source = adapter.readPile(ref.pile).find((item2) => Number(item2?.id) === ref.id && Number(item2?.definitionId) === ref.definitionId);
+      if (!source) fail11("MATERIALIZE_SOURCE_MISSING");
+      if (adapter.snapshotItem(source, ref.pile).activeTrade === true) fail11("MATERIALIZE_ACTIVE_TRADE");
+      checkSource(ref, source);
+      return source;
     };
     return Object.freeze({
+      checkSources(refs3) {
+        assert();
+        for (const ref of refs3) sourceFor(ref);
+      },
       async prepare(refs3 = []) {
         if (busy) fail11("MATERIALIZE_BUSY");
         if (!Array.isArray(refs3) || refs3.some((ref) => !integer7(ref?.id, 1) || !integer7(ref?.definitionId, 1) || !["club", "storage", "unassigned", "transfer"].includes(ref?.pile) || ["unassigned", "transfer"].includes(ref.pile) && ref.executionPile !== "club") || new Set(refs3.map((ref) => ref.id)).size !== refs3.length) fail11("MATERIALIZE_INPUT_INVALID");
@@ -52326,12 +52480,8 @@ ${detail.join(" \xB7 ")}`;
             if (entry && entry.state !== "rejected") throw Object.assign(Error("FC27_STREAMLINED_MATERIALIZE_RECOVERY_REQUIRED"), {
               recovery: streamlinedMaterializationRecovery(record)
             });
-            const source = adapter.readPile(ref.pile).find((item2) => Number(item2?.id) === ref.id && Number(item2?.definitionId) === ref.definitionId);
-            if (!source) fail11("MATERIALIZE_SOURCE_MISSING");
-            const snapshot = adapter.snapshotItem(source, ref.pile);
-            if (snapshot.activeTrade === true) fail11("MATERIALIZE_ACTIVE_TRADE");
             if (before.length) fail11("MATERIALIZE_DUPLICATE_BLOCKED");
-            checkSource(ref, source);
+            const source = sourceFor(ref);
             assert();
             if (clearStaleDuplicate(source)) diagnose("duplicate-refresh", "verified", ref, index);
             entry ??= {
@@ -52419,6 +52569,23 @@ ${detail.join(" \xB7 ")}`;
       assertFc27StreamlinedPolicy(root, plan.policy, plan.items);
       if (plan.challenge.endTime > 0 && plan.challenge.endTime * 1e3 <= now()) fail11("CHALLENGE_EXPIRED");
     };
+    const replacements = (plan, batch) => plan.batches[batch.index].flatMap((item2) => item2.replaceWith ? [item2.replaceWith] : []);
+    const materializerFor = (origin, plan, refs3, stopped, onProgress) => createMaterializer(root, {
+      canWrite,
+      plan,
+      ...materializationStorage,
+      onDiagnostic,
+      onProgress,
+      assertCurrent() {
+        unchanged(origin, plan);
+        if (refs3.length) assertFc27StreamlinedPolicy(root, plan.policy, refs3);
+        if (stopped()) fail11("CANCELLED");
+      }
+    });
+    const checkReservations = (plan, batch, next) => checkOtherTransactions(
+      plan,
+      next.length ? { ...batch, refs: [...batch.refs, ...next] } : batch
+    );
     return Object.freeze({
       capabilities: Object.freeze({ get contributionVerified() {
         return canWrite() === true;
@@ -52474,27 +52641,19 @@ ${detail.join(" \xB7 ")}`;
             });
             unchanged(origin, plan);
           }
-          await checkOtherTransactions(plan, batch);
+          const next = replacements(plan, batch);
+          await checkReservations(plan, batch, next);
           unchanged(origin, plan);
           await maintenance?.prepare?.(batch.refs);
-          if (batch.refs.some((ref) => ["unassigned", "transfer"].includes(ref.pile))) {
+          if (next.length || batch.refs.some((ref) => ["unassigned", "transfer"].includes(ref.pile))) {
             if (canWrite() !== true) fail11("WRITE_CONTRACT_UNVERIFIED");
-            const materializer = await createMaterializer(root, {
-              canWrite,
-              plan,
-              ...materializationStorage,
-              onDiagnostic,
-              assertCurrent: () => {
-                unchanged(origin, plan);
-                if (stopped()) fail11("CANCELLED");
-              },
-              onProgress: (progressEvent) => {
-                try {
-                  onProgress({ ...progressEvent, submittedScore });
-                } catch {
-                }
+            const materializer = await materializerFor(origin, plan, next, stopped, (progressEvent) => {
+              try {
+                onProgress({ ...progressEvent, submittedScore });
+              } catch {
               }
             });
+            if (next.length) materializer.checkSources(next);
             await materializer.prepare(batch.refs);
             unchanged(origin, plan);
           }
@@ -52511,6 +52670,7 @@ ${detail.join(" \xB7 ")}`;
             refs: structuredClone(batch.refs),
             submittedScore,
             at: evidence.observedAt,
+            next,
             timesCompleted: integer7(evidence.timesCompleted) ? evidence.timesCompleted : null
           };
           return true;
@@ -52540,13 +52700,19 @@ ${detail.join(" \xB7 ")}`;
             itemIds: batch.refs.map((ref) => ref.id)
           }, async () => {
             assert();
-            await checkOtherTransactions(plan, batch);
+            await checkReservations(plan, batch, approved.next);
             assert();
             const record = validateStreamlinedJournal(await journal.read(plan.context), plan.context);
             if (record.plan.fingerprint !== plan.fingerprint || record.submittedScore !== approved.submittedScore || !same6(record.batches[batch.index], batch) || batch.state !== "pending" || batch.receipt) fail11("JOURNAL_CHANGED");
             assert();
             await maintenance?.dirty?.();
             assert();
+            if (approved.next.length) {
+              const materializer = await materializerFor(approved.origin, plan, approved.next, stopped, () => {
+              });
+              materializer.checkSources(approved.next);
+              assert();
+            }
             sent = true;
           });
           return normalizeStreamlinedContributionReply(reply, {
@@ -52562,6 +52728,15 @@ ${detail.join(" \xB7 ")}`;
         } finally {
           busy = false;
         }
+      },
+      async replaceConsumed(record, batch, { stopped, onProgress }) {
+        const { plan } = record, origin = binding(), next = replacements(plan, batch);
+        if (canWrite() !== true || !same6(origin.context, plan.context) || origin.challenge.id !== plan.challenge.id || origin.challenge.setId !== plan.challenge.setId || origin.challenge.targetScore !== plan.challenge.targetScore) fail11("CONTEXT_CHANGED");
+        await checkReservations(plan, batch, next);
+        const durable = await journal.read(plan.context);
+        if (durable?.revision !== record.revision || durable.plan.fingerprint !== plan.fingerprint || !same6(durable.batches[batch.index], batch) || !pendingStreamlinedReplacement(durable, batch) || batch.receipt?.status !== "accepted") fail11("JOURNAL_CHANGED");
+        const materializer = await materializerFor(origin, plan, next, stopped, onProgress);
+        await materializer.prepare(next);
       },
       reconcile(record, batch) {
         lease = null;
@@ -52760,6 +52935,25 @@ ${detail.join(" \xB7 ")}`;
         };
         Object.assign(page.challenge, progress);
         methods.notify.call(page.challenge.onDataChange, progress);
+        try {
+          const visible = locateFc27StreamlinedPage(root);
+          if (visible?.controller === page.controller && visible.challenge === page.challenge && visible.vm === page.vm) {
+            const work = visible.controller.workAreaController;
+            for (const ref of batch.refs) visible.vm.deselectItem?.(ref);
+            if (typeof work._refreshSelectionControls === "function") work._refreshSelectionControls();
+            else work.getView()?.setProgressBar?.(fresh.submittedScore, visible.vm.getSelectedScore(), fresh.targetScore);
+            const requirements = visible.controller.requirementsController;
+            if (completed && requirements?.hasRendered && requirements.viewModel?.getChallenge() === visible.challenge) {
+              const vm = requirements.viewModel, view = requirements.getView();
+              view.render(visible.challenge, vm.getSetAwards(), true, vm.isSingleChallenge());
+              if (fresh.status !== "COMPLETED") {
+                view.setConfirmText(root.services.Localization.localize("sbc.oneclick.workarea.reviewselection"));
+                view.setConfirmEnabled(requirements.reviewEnabled);
+              }
+            }
+          }
+        } catch {
+        }
         return true;
       }
     });
@@ -52802,6 +52996,19 @@ ${detail.join(" \xB7 ")}`;
         ]) {
           if (integer7(error2.evidence[source], 0, 250)) detail[target] = error2.evidence[source];
         }
+      }
+      if (detail.reason === "FC27_STREAMLINED_MATERIAL_MISSING" && ["selected-club-read", "selected-storage-read"].includes(error2?.evidence?.phase)) {
+        detail.mismatch = error2.evidence.phase;
+        if (integer7(error2.evidence.definitionId, 1)) detail.definitionId = error2.evidence.definitionId;
+        for (const [source, target] of [
+          ["selectedCount", "selectedCount"],
+          ["missingCount", "missingCount"],
+          ["stockMissingCount", "stockMissingCount"],
+          ["purchasedMissingCount", "purchasedMissingCount"]
+        ]) {
+          if (integer7(error2.evidence[source], 0, 250)) detail[target] = error2.evidence[source];
+        }
+        if (error2.evidence.exactFallback === true) detail.exactFallback = true;
       }
       return detail;
     };
@@ -52889,7 +53096,7 @@ ${detail.join(" \xB7 ")}`;
           record = await journal.begin(plan, { replaceRejected: true, expectedRevision: record.revision });
         }
         const replaceRemainder = record?.plan.fingerprint !== plan.fingerprint && canReplaceStreamlinedRemainder(record, plan);
-        if (!record || record.plan.fingerprint !== plan.fingerprint && (isUnsentStreamlinedJournal(record) || record.batches.every((b) => ["confirmed", "rejected"].includes(b.state)) || replaceRemainder)) {
+        if (!record || record.plan.fingerprint !== plan.fingerprint && (isUnsentStreamlinedJournal(record) || !hasStreamlinedRemainder(record) && record.batches.every((b) => ["confirmed", "rejected"].includes(b.state)) || replaceRemainder)) {
           record = await journal.begin(plan, { replaceRemainder });
         }
         if (record.plan.fingerprint !== plan.fingerprint) {
@@ -52901,10 +53108,27 @@ ${detail.join(" \xB7 ")}`;
         }
         if (record.batches.some((b) => ["pending", "unknown"].includes(b.state))) fail11("RECOVERY_REQUIRED");
         if (record.batches.some((b) => b.progressChanged) && record.submittedScore < plan.challenge.targetScore) fail11("PROGRESS_CHANGED");
+        const finishReplacements = async (index) => {
+          const batch = record.batches[index];
+          if (shouldStop() || !pendingStreamlinedReplacement(record, batch)) return;
+          phase = "replacement";
+          await adapter.replaceConsumed(record, batch, { stopped: shouldStop, onProgress: (row) => onProgress({
+            ...row,
+            index,
+            total: approval.batchIndices.length,
+            submittedScore: record.submittedScore,
+            targetScore: plan.challenge.targetScore
+          }) });
+          batch.replacementsConfirmed = true;
+          record = await journal.write(plan.context, record, record.revision);
+        };
         for (const index of approval.batchIndices) {
           let batch = record.batches[index];
           activeBatch = batch;
-          if (batch.state === "confirmed") continue;
+          if (batch.state === "confirmed") {
+            await finishReplacements(index);
+            continue;
+          }
           if (batch.state !== "waiting") fail11("REPLAN_REQUIRED");
           if (shouldStop() || record.submittedScore >= plan.challenge.targetScore) break;
           phase = "validation";
@@ -53000,6 +53224,7 @@ ${detail.join(" \xB7 ")}`;
           phase = "checkpoint";
           record = await journal.write(plan.context, record, record.revision);
           report("confirmed", index);
+          await finishReplacements(index);
           if (record.batches[index].progressChanged && record.submittedScore < plan.challenge.targetScore) {
             return { status: "replan-required", reason: "FC27_STREAMLINED_PROGRESS_CHANGED", record };
           }
@@ -53015,7 +53240,8 @@ ${detail.join(" \xB7 ")}`;
           status: "blocked",
           ...failureDetail(error2),
           ...error2.recovery ? { recovery: error2.recovery } : {},
-          ...phase === "validation" && record?.plan?.fingerprint === plan.fingerprint ? { record } : {}
+          ...phase === "replacement" ? { replacementPending: true } : {},
+          ...["validation", "replacement"].includes(phase) && record?.plan?.fingerprint === plan.fingerprint ? { record } : {}
         };
       } finally {
         try {
@@ -53035,7 +53261,7 @@ ${detail.join(" \xB7 ")}`;
         record = await journal.read(context);
         if (!record) return { status: "absent" };
         if (target && (record.plan.challenge.setId !== target.setId || record.plan.challenge.id !== target.challengeId || target.targetScore !== void 0 && record.plan.challenge.targetScore !== target.targetScore)) {
-          if (isUnsentStreamlinedJournal(record) || record.batches.every((b) => ["confirmed", "rejected"].includes(b.state))) {
+          if (isUnsentStreamlinedJournal(record) || !hasStreamlinedRemainder(record) && record.batches.every((b) => ["confirmed", "rejected"].includes(b.state))) {
             return { status: "absent" };
           }
           return {
@@ -53071,6 +53297,106 @@ ${detail.join(" \xB7 ")}`;
     return Object.freeze({ execute, recover, stop: () => {
       stopping = true;
     } });
+  }
+
+  // src/streamlined/recovery-isolation.js
+  var isStreamlinedStockPlan = (plan) => Array.isArray(plan?.items) && plan.items.length > 0 && !plan.execution?.purchaseScope && (!plan.route || Array.isArray(plan.route.groups) && plan.route.groups.every((group) => group.source !== "market")) && plan.items.every((item2) => item2.source === "inventory" && ["club", "storage"].includes(item2.pile) && !item2.purchaseReceipt);
+  function streamlinedPurchaseContributionPlan(purchase) {
+    if (!purchase?.contribution) return null;
+    const { batchPlan, material } = purchase.contribution;
+    try {
+      assertStreamlinedPlan(batchPlan);
+    } catch {
+      fail11("FOREIGN_PURCHASE_SCOPE_UNVERIFIED");
+    }
+    if (!same6(batchPlan.context, purchase.context) || batchPlan.challenge.setId !== purchase.challenge.setId || batchPlan.challenge.id !== purchase.challenge.id || batchPlan.challenge.targetScore !== purchase.challenge.targetScore || batchPlan.challenge.submittedScore !== purchase.submittedScore || !same6(batchPlan.items, material.map((row) => row.item))) fail11("FOREIGN_PURCHASE_SCOPE_UNVERIFIED");
+    return batchPlan;
+  }
+  function assertStreamlinedRecoveryIsolation(plan, refs3, purchase) {
+    assertStreamlinedPlan(plan);
+    if (!purchase) return true;
+    validateStreamlinedPurchase(purchase, plan.context);
+    if (!streamlinedPurchaseNeedsRecovery(purchase)) return true;
+    if (!isStreamlinedStockPlan(plan)) {
+      fail11("FOREIGN_PURCHASE_SCOPE_BLOCKED");
+    }
+    const planned2 = new Map(plan.items.map((item2) => [item2.id, item2]));
+    if (!Array.isArray(refs3) || !refs3.length || refs3.length > 2e4 || refs3.some((ref) => {
+      const item2 = planned2.get(ref.id);
+      return !item2 || item2.definitionId !== ref.definitionId || item2.points !== ref.points || item2.pile !== ref.pile || ref.executionPile;
+    })) fail11("PLAN_CHANGED");
+    const reserved = /* @__PURE__ */ new Set();
+    for (const entry of purchase.entries) {
+      if (!["ready", "buy-pending", "bought", "move-pending", "club"].includes(entry.state)) continue;
+      if (!integer7(entry.itemId, 1)) fail11("FOREIGN_PURCHASE_SCOPE_UNVERIFIED");
+      reserved.add(entry.itemId);
+    }
+    if (purchase.contribution) {
+      const batchPlan = streamlinedPurchaseContributionPlan(purchase);
+      if (batchPlan.fingerprint === plan.fingerprint) fail11("FOREIGN_PURCHASE_SCOPE_BLOCKED");
+      for (const item2 of batchPlan.items) reserved.add(item2.id);
+    }
+    if (refs3.some((ref) => reserved.has(ref.id))) fail11("FOREIGN_PURCHASE_MATERIAL_RESERVED");
+    return true;
+  }
+
+  // src/streamlined/purchase-handoff.js
+  function projectStreamlinedPurchaseHandoff(purchase, previous) {
+    if (!purchase?.contribution || !previous) return null;
+    validateStreamlinedPurchase(purchase, previous.context);
+    validateStreamlinedJournal(previous, previous.context);
+    const marker = purchase.contribution, old = previous.plan.challenge;
+    if (old.setId !== purchase.challenge.setId || old.id !== purchase.challenge.id) return null;
+    const bound = streamlinedPurchaseContributionPlan(purchase);
+    if (isUnsentStreamlinedJournal(previous) && bound.fingerprint !== previous.plan.fingerprint) return null;
+    if (bound.fingerprint !== previous.plan.fingerprint) {
+      const reserved = /* @__PURE__ */ new Set([...bound.items.map((item2) => item2.id), ...purchase.entries.filter((entry) => ["ready", "buy-pending", "bought", "move-pending", "club"].includes(entry.state)).map((entry) => entry.itemId)]);
+      const waiting = new Set(previous.batches.filter((batch2) => batch2.state === "waiting").flatMap((batch2) => batch2.refs.map((ref) => ref.id)));
+      const overlap = previous.plan.items.filter((item2) => reserved.has(item2.id));
+      const replaceableRemainder = overlap.length && previous.batches.some((batch2) => batch2.state === "waiting") && overlap.every((item2) => waiting.has(item2.id)) && previous.batches.every((batch2) => ["confirmed", "waiting", "rejected"].includes(batch2.state));
+      if (overlap.length && !replaceableRemainder) {
+        const error2 = Error("FC27_STREAMLINED_PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED");
+        error2.mismatch = "purchase-history-overlap";
+        throw error2;
+      }
+      if (replaceableRemainder) return null;
+      return null;
+    }
+    if (previous.batches.length !== 1 || !same6(previous.plan.items, marker.material.map((row) => row.item)) || old.submittedScore !== purchase.submittedScore || old.targetScore !== purchase.challenge.targetScore) {
+      fail11("PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED");
+    }
+    const next = structuredClone(purchase), batch = previous.batches[0];
+    if (isUnsentStreamlinedJournal(previous) || batch.state === "rejected") {
+      next.contribution = null;
+      return validateStreamlinedPurchase(next, previous.context);
+    }
+    if (["pending", "unknown"].includes(batch.state)) return null;
+    const maximum = purchase.submittedScore + marker.material.reduce((sum2, row) => sum2 + row.item.points, 0);
+    if (batch.state !== "confirmed" || batch.receipt?.status !== "accepted" || batch.receipt.submittedScore !== previous.submittedScore || !integer7(previous.submittedScore, purchase.submittedScore + 1, maximum)) fail11("PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED");
+    for (const row of marker.material) {
+      const entry = next.entries.find((item2) => item2.itemId === row.item.id && item2.definitionId === row.item.definitionId);
+      if (!entry || !["ready", "club"].includes(entry.state) || next.consumedIds.includes(entry.itemId)) fail11("PURCHASE_IDENTITY_CONFLICT");
+      entry.state = "consumed";
+      next.consumedIds.push(entry.itemId);
+      next.fulfilled[row.groupIndex]++;
+    }
+    next.submittedScore = previous.submittedScore;
+    next.contribution = null;
+    next.completed = next.submittedScore >= next.challenge.targetScore;
+    next.confirmedBatches = (next.confirmedBatches ?? 0) + 1;
+    next.progressChanged = next.submittedScore !== maximum && !next.completed;
+    return validateStreamlinedPurchase(next, previous.context);
+  }
+  function canReplaceStreamlinedWaitingRemainder(purchase, previous) {
+    if (!purchase?.contribution || !previous || previous.plan.fingerprint === purchase.contribution.batchPlan?.fingerprint) return false;
+    if (isUnsentStreamlinedJournal(previous)) return true;
+    if (previous.batches.some((batch) => !["confirmed", "waiting", "rejected"].includes(batch.state))) return false;
+    const bound = streamlinedPurchaseContributionPlan(purchase);
+    const waiting = new Set(previous.batches.filter((batch) => batch.state === "waiting").flatMap((batch) => batch.refs.map((ref) => ref.id)));
+    if (!waiting.size) return false;
+    const reserved = /* @__PURE__ */ new Set([...bound.items.map((item2) => item2.id), ...purchase.entries.filter((entry) => ["ready", "buy-pending", "bought", "move-pending", "club"].includes(entry.state)).map((entry) => entry.itemId)]);
+    const overlap = previous.plan.items.filter((item2) => reserved.has(item2.id));
+    return overlap.length > 0 && overlap.every((item2) => waiting.has(item2.id));
   }
 
   // src/adapters/ea/fc27-streamlined-purchase.js
@@ -53358,6 +53684,11 @@ ${detail.join(" \xB7 ")}`;
             remainingScore: Math.max(0, challenge.targetScore - currentRecord.submittedScore)
           },
           policy: plan.policy,
+          ...plan.execution?.replannedAfter ? { execution: {
+            purchaseAttempts: plan.execution.purchaseAttempts,
+            partialWaitMs: plan.execution.partialWaitMs,
+            replannedAfter: plan.execution.replannedAfter
+          } } : {},
           result: {
             status: progress.reached ? "ready" : "partial",
             items,
@@ -53376,7 +53707,14 @@ ${detail.join(" \xB7 ")}`;
       async recoverContribution(saved) {
         assertTarget();
         const previous = await contributionAdapter.journal.read(origin);
-        if (!previous || previous.plan.fingerprint !== saved.batchPlan.fingerprint && previous.batches.every((batch) => ["confirmed", "rejected"].includes(batch.state))) return { notDispatched: true };
+        const markerPurchase = {
+          context: origin,
+          challenge: saved.batchPlan.challenge,
+          submittedScore: saved.batchPlan.challenge.submittedScore,
+          contribution: saved,
+          entries: []
+        };
+        if (!previous || previous.plan.fingerprint !== saved.batchPlan.fingerprint && (previous.batches.every((batch) => ["confirmed", "rejected"].includes(batch.state)) || isUnsentStreamlinedJournal(previous) || canReplaceStreamlinedWaitingRemainder(markerPurchase, previous))) return { notDispatched: true };
         if (previous.plan.fingerprint !== saved.batchPlan.fingerprint) fail11("PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED");
         if (previous.batches.every((batch) => ["waiting", "rejected"].includes(batch.state))) return { notDispatched: true };
         const result = await createStreamlinedTransaction({
@@ -53543,6 +53881,7 @@ ${detail.join(" \xB7 ")}`;
         if (!reconcileOnly && (approval?.approved !== true || approval.fingerprint !== (plan.fingerprint ?? JSON.stringify(plan)) || !integer7(approval.budget) || !integer7(approval.attempts, 1) || !integer7(approval.expiresAt) || !plan?.route?.groups?.length || !integer7(plan.challenge?.selectionLimit, 1, 1e3))) fail11("PURCHASE_APPROVAL_REQUIRED");
         release = await lock.acquire(plan.context);
         if (typeof release !== "function") fail11("BUSY");
+        if (!reconcileOnly) await journal.assertPlanAvailable?.(plan);
         record = await journal.read(plan.context);
         const fingerprint = plan.fingerprint ?? JSON.stringify(plan);
         if (reconcileOnly && !record) return { status: "absent" };
@@ -53931,90 +54270,6 @@ ${detail.join(" \xB7 ")}`;
     } });
   }
 
-  // src/streamlined/recovery-isolation.js
-  var isStreamlinedStockPlan = (plan) => Array.isArray(plan?.items) && plan.items.length > 0 && !plan.execution?.purchaseScope && (!plan.route || Array.isArray(plan.route.groups) && plan.route.groups.every((group) => group.source !== "market")) && plan.items.every((item2) => item2.source === "inventory" && ["club", "storage"].includes(item2.pile) && !item2.purchaseReceipt);
-  function streamlinedPurchaseContributionPlan(purchase) {
-    if (!purchase?.contribution) return null;
-    const { batchPlan, material } = purchase.contribution;
-    try {
-      assertStreamlinedPlan(batchPlan);
-    } catch {
-      fail11("FOREIGN_PURCHASE_SCOPE_UNVERIFIED");
-    }
-    if (!same6(batchPlan.context, purchase.context) || batchPlan.challenge.setId !== purchase.challenge.setId || batchPlan.challenge.id !== purchase.challenge.id || batchPlan.challenge.targetScore !== purchase.challenge.targetScore || batchPlan.challenge.submittedScore !== purchase.submittedScore || !same6(batchPlan.items, material.map((row) => row.item))) fail11("FOREIGN_PURCHASE_SCOPE_UNVERIFIED");
-    return batchPlan;
-  }
-  function assertStreamlinedRecoveryIsolation(plan, refs3, purchase) {
-    assertStreamlinedPlan(plan);
-    if (!purchase) return true;
-    validateStreamlinedPurchase(purchase, plan.context);
-    if (!streamlinedPurchaseNeedsRecovery(purchase)) return true;
-    if (!isStreamlinedStockPlan(plan)) {
-      fail11("FOREIGN_PURCHASE_SCOPE_BLOCKED");
-    }
-    const planned2 = new Map(plan.items.map((item2) => [item2.id, item2]));
-    if (!Array.isArray(refs3) || !refs3.length || refs3.length > 2e4 || refs3.some((ref) => {
-      const item2 = planned2.get(ref.id);
-      return !item2 || item2.definitionId !== ref.definitionId || item2.points !== ref.points || item2.pile !== ref.pile || ref.executionPile;
-    })) fail11("PLAN_CHANGED");
-    const reserved = /* @__PURE__ */ new Set();
-    for (const entry of purchase.entries) {
-      if (!["ready", "buy-pending", "bought", "move-pending", "club"].includes(entry.state)) continue;
-      if (!integer7(entry.itemId, 1)) fail11("FOREIGN_PURCHASE_SCOPE_UNVERIFIED");
-      reserved.add(entry.itemId);
-    }
-    if (purchase.contribution) {
-      const batchPlan = streamlinedPurchaseContributionPlan(purchase);
-      if (batchPlan.fingerprint === plan.fingerprint) fail11("FOREIGN_PURCHASE_SCOPE_BLOCKED");
-      for (const item2 of batchPlan.items) reserved.add(item2.id);
-    }
-    if (refs3.some((ref) => reserved.has(ref.id))) fail11("FOREIGN_PURCHASE_MATERIAL_RESERVED");
-    return true;
-  }
-
-  // src/streamlined/purchase-handoff.js
-  function projectStreamlinedPurchaseHandoff(purchase, previous) {
-    if (!purchase?.contribution || !previous) return null;
-    validateStreamlinedPurchase(purchase, previous.context);
-    validateStreamlinedJournal(previous, previous.context);
-    const marker = purchase.contribution, old = previous.plan.challenge;
-    if (old.setId !== purchase.challenge.setId || old.id !== purchase.challenge.id) return null;
-    const bound = streamlinedPurchaseContributionPlan(purchase);
-    if (bound.fingerprint !== previous.plan.fingerprint) {
-      const reserved = /* @__PURE__ */ new Set([...bound.items.map((item2) => item2.id), ...purchase.entries.filter((entry) => ["ready", "buy-pending", "bought", "move-pending", "club"].includes(entry.state)).map((entry) => entry.itemId)]);
-      if (previous.plan.items.some((item2) => reserved.has(item2.id))) {
-        const error2 = Error("FC27_STREAMLINED_PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED");
-        error2.mismatch = "purchase-history-overlap";
-        throw error2;
-      }
-      return null;
-    }
-    if (previous.batches.length !== 1 || !same6(previous.plan.items, marker.material.map((row) => row.item)) || old.submittedScore !== purchase.submittedScore || old.targetScore !== purchase.challenge.targetScore) {
-      fail11("PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED");
-    }
-    const next = structuredClone(purchase), batch = previous.batches[0];
-    if (isUnsentStreamlinedJournal(previous) || batch.state === "rejected") {
-      next.contribution = null;
-      return validateStreamlinedPurchase(next, previous.context);
-    }
-    if (["pending", "unknown"].includes(batch.state)) return null;
-    const maximum = purchase.submittedScore + marker.material.reduce((sum2, row) => sum2 + row.item.points, 0);
-    if (batch.state !== "confirmed" || batch.receipt?.status !== "accepted" || batch.receipt.submittedScore !== previous.submittedScore || !integer7(previous.submittedScore, purchase.submittedScore + 1, maximum)) fail11("PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED");
-    for (const row of marker.material) {
-      const entry = next.entries.find((item2) => item2.itemId === row.item.id && item2.definitionId === row.item.definitionId);
-      if (!entry || !["ready", "club"].includes(entry.state) || next.consumedIds.includes(entry.itemId)) fail11("PURCHASE_IDENTITY_CONFLICT");
-      entry.state = "consumed";
-      next.consumedIds.push(entry.itemId);
-      next.fulfilled[row.groupIndex]++;
-    }
-    next.submittedScore = previous.submittedScore;
-    next.contribution = null;
-    next.completed = next.submittedScore >= next.challenge.targetScore;
-    next.confirmedBatches = (next.confirmedBatches ?? 0) + 1;
-    next.progressChanged = next.submittedScore !== maximum && !next.completed;
-    return validateStreamlinedPurchase(next, previous.context);
-  }
-
   // src/adapters/browser/fc27-streamlined-execution.js
   async function assertStreamlinedOtherTransactions(get, context) {
     const scope2 = traditionalJournalScope(context), raw = await get(scope2, null);
@@ -54127,6 +54382,11 @@ ${detail.join(" \xB7 ")}`;
           wrongPileCount: row.wrongPileCount,
           identityMismatchCount: row.identityMismatchCount,
           factoryMismatchCount: row.factoryMismatchCount,
+          selectedCount: row.selectedCount,
+          missingCount: row.missingCount,
+          stockMissingCount: row.stockMissingCount,
+          purchasedMissingCount: row.purchasedMissingCount,
+          exactFallback: row.exactFallback,
           httpStatus: row.httpStatus,
           count: row.count,
           currentScore: row.currentScore,
@@ -54183,6 +54443,11 @@ ${detail.join(" \xB7 ")}`;
               unknownCount: row.unknownCount,
               offset: row.offset,
               reason: row.reason,
+              selectedCount: row.selectedCount,
+              missingCount: row.missingCount,
+              stockMissingCount: row.stockMissingCount,
+              purchasedMissingCount: row.purchasedMissingCount,
+              exactFallback: row.exactFallback,
               localReason: row.localReason ?? (Number.isSafeInteger(row.errorCode) ? `FC27_NATIVE_ERROR_${row.errorCode}` : void 0),
               httpStatus: row.httpStatus,
               count: row.count,
@@ -54197,7 +54462,7 @@ ${detail.join(" \xB7 ")}`;
         const current2 = await persistence.journal.read(context);
         if (current2 && current2.plan.fingerprint !== streamlinedPurchaseContributionPlan(record)?.fingerprint && !isUnsentStreamlinedJournal(current2)) {
           if (current2.batches.some((batch) => ["pending", "unknown"].includes(batch.state))) fail11("RECOVERY_REQUIRED");
-          if (current2.batches.some((batch) => batch.state === "waiting")) fail11("PURCHASE_REMAINDER_RECOVERY_REQUIRED");
+          if (hasStreamlinedRemainder(current2)) fail11("PURCHASE_REMAINDER_RECOVERY_REQUIRED");
         }
         await native.assertCurrent(record);
       } });
@@ -54208,7 +54473,7 @@ ${detail.join(" \xB7 ")}`;
       async inspectContributionHistory() {
         contributionToArchive = null;
         const record = await persistence.journal.read(context);
-        if (!record || isUnsentStreamlinedJournal(record) || !record.batches.some((batch) => batch.state === "waiting")) return null;
+        if (!record || isUnsentStreamlinedJournal(record) || !hasStreamlinedRemainder(record)) return null;
         const recovery = streamlinedContributionRecovery(record);
         const unavailable = (reason2) => ({ recovery, historyAction: { canArchive: false, kind: "contribution", reason: reason2 } });
         const reason = streamlinedContributionRetirementReason(record);
@@ -54315,7 +54580,13 @@ ${detail.join(" \xB7 ")}`;
         const driver = createStreamlinedProcurement({ journal: marketJournal, lock: persistence.lock, adapter: marketPurchase, now });
         activeProcurement = driver;
         try {
-          return await driver.execute(saved.plan, null, { reconcileOnly: true });
+          const result = await driver.execute(saved.plan, null, { reconcileOnly: true });
+          const inner = await persistence.journal.read(context);
+          if (result.status === "recovered" && canRestartStreamlinedPurchase(result.record, inner)) {
+            historyToArchive = { saved: structuredClone(result.record), current: inner, restart: true };
+            return { ...result, historyAction: { canArchive: true, kind: "restart" } };
+          }
+          return result;
         } finally {
           activeProcurement = null;
         }
@@ -54327,8 +54598,16 @@ ${detail.join(" \xB7 ")}`;
         try {
           await assertStreamlinedOtherTransactions(get, context);
           await materializationJournal.assertSettled();
-          const current2 = await persistence.journal.read(context), { saved, current: expected } = historyToArchive;
+          const current2 = await persistence.journal.read(context), { saved, current: expected, restart } = historyToArchive;
           if (!same6(current2, expected)) fail11("JOURNAL_CHANGED");
+          if (restart) {
+            if (saved.challenge.id !== challenge.id || saved.challenge.setId !== challenge.setId || saved.challenge.targetScore !== challenge.targetScore || !canRestartStreamlinedPurchase(saved, current2)) fail11("RECOVERY_REQUIRED");
+            const progress = await createFc27StreamlinedProgressReader(root, { now }).read(challenge);
+            if (!progress.fresh || !same6(progress.challenge, challenge)) fail11("PROGRESS_CHANGED");
+            await marketJournal.retire(saved, current2, "user-replanned");
+            historyToArchive = null;
+            return { status: "archived", reason: "FC27_STREAMLINED_PURCHASE_RESTARTED" };
+          }
           if (saved.challenge.id === challenge.id && saved.challenge.setId === challenge.setId || !canRetireStreamlinedPurchase(saved, current2)) fail11("RECOVERY_REQUIRED");
           const ownInner = current2?.plan.challenge.id === saved.challenge.id && current2?.plan.challenge.setId === saved.challenge.setId;
           await marketJournal.retire(saved, ownInner ? current2 : null);
@@ -54429,7 +54708,7 @@ ${detail.join(" \xB7 ")}`;
     lockManager: unsafeWindow.navigator.locks,
     liveEnabled: true
   };
-  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.128" });
+  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.129" });
   var bootFailures = [];
   var safeBoot = (label, action, fallback = null) => {
     try {
@@ -54844,8 +55123,8 @@ ${detail.join(" \xB7 ")}`;
   var acceptancePanel = safeBoot("acceptance-panel", () => mountFc27AcceptancePanel({
     document: unsafeWindow.document,
     hostId: "fcat-fc27-production",
-    title: `FC Automation Tool ${"27.0.128"}`,
-    version: "27.0.128",
+    title: `FC Automation Tool ${"27.0.129"}`,
+    version: "27.0.129",
     liveEnabled: dependencies.liveEnabled,
     galleryCatalog,
     galleryAccountScope: galleryProgress.scope,
@@ -54958,7 +55237,12 @@ ${detail.join(" \xB7 ")}`;
       const context = readFc27Context(unsafeWindow);
       return { context, challenge: projectFc27StreamlinedChallenge(page, context) };
     },
-    readInputs: (settings) => readFc27StreamlinedInputs(unsafeWindow, settings),
+    readInputs: (settings, club) => readFc27StreamlinedInputs(unsafeWindow, settings, club),
+    readClubForReplan: async (assertCurrent, onProgress) => {
+      const inventory = createFc27GalleryListingInventory(unsafeWindow, { assertCurrent });
+      await inventory.scanPlayers({ onProgress });
+      return inventory.clubItems();
+    },
     refreshSquad: (check) => refreshFc27StreamlinedSquad(unsafeWindow, check),
     readMarketCandidates: createFc27StreamlinedMarket(unsafeWindow, {
       catalog: createFc27StreamlinedCatalog({ gmRequest: GM_xmlhttpRequest }),

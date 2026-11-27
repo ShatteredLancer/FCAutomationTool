@@ -41,12 +41,16 @@ export function planStreamlinedExternalSelection(snapshot, keys) {
   const byKey = new Map(snapshot.rows.map(row => [row.item.key, row]));
   const selected = keys.map(key => byKey.get(key));
   if (selected.some(row => !row?.selectable)) return blocked('EXTERNAL_SELECTION_INVALID');
-  const all = new Map();
-  for (const row of selected) if (row.prerequisite) all.set(row.prerequisite.key, row.prerequisite);
-  const prerequisiteKeys = new Set(all.keys());
-  for (const row of selected) all.set(row.item.key, row.item);
+  const donors = [], nextClub = new Map(), prerequisiteKeys = new Set();
+  for (const { item, prerequisite } of selected) {
+    if (!prerequisite) { donors.push(item); continue; }
+    prerequisiteKeys.add(prerequisite.key);
+    const donor = nextClub.get(item.definitionId) ?? prerequisite;
+    donors.push({ ...donor, replaceWith: item });
+    nextClub.set(item.definitionId, item);
+  }
   const batches = []; let score = 0;
-  for (const batch of splitStreamlinedBatches([...all.values()], challenge.selectionLimit)) {
+  for (const batch of splitStreamlinedBatches(donors, challenge.selectionLimit)) {
     const next = [];
     for (const item of batch) { if (score >= challenge.remainingScore) break; next.push(item); score += item.points; }
     if (next.length) batches.push(next);
@@ -60,5 +64,5 @@ export function planStreamlinedExternalSelection(snapshot, keys) {
     unknownValueCount, searchComplete: true, poolComplete: false, optimalWithinPricedPool: false,
     externalSelection: true, selectedCount: selected.length,
     prerequisiteCount: items.filter(item => prerequisiteKeys.has(item.key)).length,
-    omittedExternalCount: selected.length - items.filter(external).length, liveExecutionEnabled: false };
+    omittedExternalCount: selected.length - items.length, liveExecutionEnabled: false };
 }

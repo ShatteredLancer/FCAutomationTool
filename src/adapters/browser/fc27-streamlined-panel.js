@@ -2,6 +2,7 @@ import { normalizeStreamlinedProtectionFailure } from '../../streamlined/protect
 import { marketTrafficMessages } from '../../trading/market-traffic-messages.js';
 import { renderStreamlinedExternalSelection } from './fc27-streamlined-external-view.js';
 import { streamlinedPurchaseAudit } from '../../streamlined/purchase-journal.js';
+import { pendingStreamlinedReplacement } from '../../streamlined/plan.js';
 
 const number = value => Number.isSafeInteger(value) ? value.toLocaleString('en-US') : '未知';
 const safeReason = error => /^FC27_[A-Z0-9_]+$/.test(error?.message) ? error.message : 'FC27_STREAMLINED_UNAVAILABLE';
@@ -137,6 +138,7 @@ export function streamlinedExecutionMessage(reason, recovery = null, protection 
   const messages = {
     FC27_STREAMLINED_EXTERNAL_SELECTION_CHANGED: '所选卡、Club 前置卡或材料设置已变化，请刷新列表后重新选择；未移动或贡献。',
     FC27_STREAMLINED_EXTERNAL_SELECTION_INVALID: '请选择当前列表中可用的外部卡。',
+    FC27_STREAMLINED_EXTERNAL_SELECTION_LEGACY: '旧预览会多消耗同版本的卡。请结束旧贡献余批（如有），再回到 Transfer / Unassigned 重新选卡。',
     FC27_STREAMLINED_EXTERNAL_BATCH_ORDER: '外部卡须按完整批次顺序执行，先确认 Club 前置卡消耗；已确认批次会自动跳过。',
     FC27_STREAMLINED_STOPPED: '已停止；已确认成交保留。有未决回执时先核对，否则可直接继续。',
     FC27_STREAMLINED_NO_AFFORDABLE_CARDS: '当前方案没有可执行的限价内候选，已暂停。已确认购入的材料保留。',
@@ -167,6 +169,8 @@ export function streamlinedExecutionMessage(reason, recovery = null, protection 
     FC27_STREAMLINED_PROTECTION_UNVERIFIED: '锁卡或当前主阵容信息尚未核验，请先打开 EA 主阵容，再返回生成方案；未投入新材料。',
     FC27_STREAMLINED_POLICY_CHANGED: '选材设置已变化，旧方案未继续投入。请生成新方案并确认执行；已确认积分保留，旧记录会先归档，未完成的纯库存批次可重新规划。',
     FC27_STREAMLINED_MATERIAL_CHANGED: '选中材料已变化或受到锁卡/主阵容保护，已停止；请核对记录后重新生成方案。',
+    FC27_STREAMLINED_MATERIAL_MISSING: 'EA 库存中缺少本批选定的卡片。此次贡献尚未发出。购卡方案请点“核对并恢复”，再选“结束本方案”以当前库存重新规划。',
+    FC27_STREAMLINED_PURCHASE_RESTARTED: '本方案已结束。EA 积分和已花金币已保留，已入库的卡回到库存选卡范围。请点“生成方案”规划剩余积分，并核对新预算。',
     FC27_STREAMLINED_MATERIALIZE_MOVE_REJECTED: '外部卡移入 Club 被原生接口拒绝，本批尚未贡献。此前已确认的贡献保留；请点击“核对并恢复”检查剩余批次。',
     FC27_STREAMLINED_MATERIALIZE_DUPLICATE_METADATA_UNVERIFIED: '外部卡的重复标记无法安全更新，本次未移动该卡。此前已确认的贡献保留；请刷新原生 Transfer / Unassigned 列表后核对并恢复。',
     FC27_BUY_JOURNAL_READ_FAILED: 'Puzzle 购买记录读取失败，请重新读取或导出诊断；未清除记录、未投入材料。',
@@ -505,7 +509,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       const quoteLabel = inventoryFirst && !marketRun ? '库存优先 · 未查询市场报价' : String(result.quoteSource).toUpperCase();
       add(output, 'small', `总材料价值 ${number(total)} 金币 · 待购 ${number(result.purchaseCost)} 金币 · 已有材料估值 ${number(result.materialValue)} · ${quoteLabel} · ${number(result.items.length)} 张 / ${number(result.batches.length)} 批`);
       if (orderedExternal) {
-        add(output, 'small', '按下方顺序执行整份选卡计划：先贡献 Club 同版本并确认消耗，再将外部卡逐批移入 Club 后贡献；已确认批次自动跳过。');
+        add(output, 'small', '每选一张最多贡献一张。有 Club 同版本时先贡献 Club 卡，再移入所选外部卡。同版本最后移入的一张留在 Club。Club 原来没有同版本时，移入并贡献所选卡。');
         if (result.selectedCount !== undefined) add(output, 'small', `选中外部卡 ${number(result.selectedCount)} 张 · Club 前置 ${number(result.prerequisiteCount)} 张${result.omittedExternalCount ? ` · 达标后不再投入的外部卡 ${number(result.omittedExternalCount)} 张` : ''}`);
       } else if (inventoryFirst) add(output, 'small', '先用合规 SBC Storage，再用 Club 材料；库存不足才补卡，原材料保护不变。');
       if (result.policy) {
@@ -524,12 +528,14 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       if (result.quoteReadError) add(output, 'small', `报价读取未完成：${result.quoteReadError}`);
       if (result.marketError) add(output, 'small', `补卡候选读取未完成：${result.marketError}`);
       if (result.unknownValueCount) add(output, 'small', `${result.unknownValueCount} 张材料估值未知，不能视作零价。`);
-      const settled = index => !!result.record && (result.record.submittedScore >= p.target
+      const needsMove = index => orderedExternal && pendingStreamlinedReplacement(result.record, result.record?.batches?.[index]);
+      const settled = index => !!result.record && !needsMove(index) && (result.record.submittedScore >= p.target
         || (marketRun ? result.record.completed === true : result.record.batches?.[index]?.state !== 'waiting'));
+      const consumedIds = new Set(result.items.map(item => item.id));
       selected = new Set(result.batches.map((_, index) => index).filter(index => !settled(index)));
       const selection = add(output, 'output'); selection.dataset.selection = '';
       const updateSelection = () => {
-        const items = [...selected].flatMap(index => result.batches[index]);
+        const items = [...selected].flatMap(index => needsMove(index) ? [] : result.batches[index]);
         const points = items.reduce((sum, item) => sum + item.points, 0);
         selection.textContent = marketRun ? '点击执行将授权此目标、总预算、市场替代池/每卡上限及所选库存卡；下方批次仅为预估。'
           : `已选 ${selected.size} 批 · ${items.length} 张 · ${number(points)} 分 · 还差 ${number(Math.max(0, p.target - (result.record?.submittedScore ?? p.submitted) - points))}`;
@@ -565,6 +571,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
             renderCard(row, item, generation);
             const text = add(row, 'div'); text.className = 'player-text';
             add(text, 'strong', item.name ?? `版本 ${item.definitionId}`);
+            if (item.replaceWith) add(text, 'span', `确认后从 ${item.replaceWith.pile === 'transfer' ? 'Transfer' : 'Unassigned'} 移入同版本 #${item.replaceWith.id} · ${consumedIds.has(item.replaceWith.id) ? '下批贡献' : '留在 Club'}`);
             add(text, 'span', `${number(item.rating)} OVR · ${number(item.points)} 分`);
             add(text, 'span', item.source === 'market'
               ? '待购 · 市场概念卡'
@@ -614,7 +621,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       }
       add(output, 'small', streamlinedConfirmedContribution(result)?.message ?? (result.liveExecutionEnabled ? (marketRun
         ? '点击后按当前路线逐批搜卡、买断、入 Club 并贡献；实际成交不超过每张卡的冻结上限。'
-        : orderedExternal ? '点击后按顺序永久消耗 Club 前置及所选外部卡；独立确认前批后才移入下一批。达到目标即停止，停止按钮会等待当前批次核对完成。'
+        : orderedExternal ? '点击后将永久消耗上方贡献清单中的卡。标明“留在 Club”的副本仅移入。'
         : '点击贡献将永久消耗所选批次的卡片；可以分批贡献，停止会等待当前批次核对完成。')
         : `当前不能贡献：${streamlinedExecutionMessage(result.executionReason, result.executionRecovery)}`)); node('contribute').hidden = false;
   };
@@ -640,7 +647,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
         if (serial !== opened) return;
         const bar = shadow.querySelector('progress');
         const stage = p.phase === 'market-quotes' && p.refresh ? '刷新过期补卡报价'
-          : { quotes: '库存报价', catalog: '候选分组', 'market-validation': '核对候选积分', 'market-quotes': '补卡报价' }[p.phase];
+          : { quotes: '库存报价', 'replan-club': '重读 Club 库存', catalog: '候选分组', 'market-validation': '核对候选积分', 'market-quotes': '补卡报价' }[p.phase];
         bar.max = stage ? p.total || 1 : p.maxNodes || 1;
         bar.value = stage ? p.completed : p.nodes;
         node('status').textContent = stage ? `${stage} ${number(p.completed)} / ${number(p.total)}${p.source ? ` · ${String(p.source).toUpperCase()}` : ''}${Number.isFinite(p.elapsedMs) ? ` · 已等待 ${Math.floor(p.elapsedMs / 1000)} 秒` : ''}`
@@ -684,6 +691,11 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       node('history-note').textContent = contribution
         ? `旧 SBC（Set ${old?.setId ?? '?'} / Challenge ${old?.challengeId ?? '?'}）已确认 ${number(old?.confirmedBatches)} 批、未发送 ${number(old?.waitingBatches)} 批，没有未知请求。确认不再继续旧任务时，可结束余批；完整回执保留，不移动或消耗任何卡。`
         : `确认不再执行历史任务${name}（Set ${old?.setId ?? '?'} / Challenge ${old?.challengeId ?? '?'}）时，可退出活动队列。完整记录仍保留，不会把未知请求算作成功；其材料继续隔离。此操作不买卡、不移动、不贡献。`;
+      if (result.historyAction.kind === 'restart') {
+        node('archive-history').textContent = '结束本方案';
+        node('history-note').textContent = '要重新选卡，可结束本方案。已确认积分与购卡记录保留，已入库的卡可按当前库存规则重新选择。新方案的预算由你重新确认。';
+      }
+      if (contribution && old?.replacementPending) node('history-note').textContent += ' 此记录还有外部卡待移入 Club。结束余批会取消后续移卡，可在原生库存手动移入。';
     }
     const confirmed = streamlinedConfirmedContribution(result);
     const previousCycle = result.reason === 'FC27_STREAMLINED_PREVIOUS_CYCLE_COMPLETED';
@@ -714,6 +726,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     if (result.warning?.reason === 'FC27_STREAMLINED_FOREIGN_PURCHASE_ISOLATED') {
       node('status').textContent = streamlinedExecutionMessage(result.warning.reason, result.warning.recovery);
     }
+    if (result.replacementPending) node('status').textContent = `本批贡献已确认，外部卡移入 Club 待核对。请点击“核对并恢复”，再按顺序继续。原 SBC 已关闭时可在原生库存手动移入。\n${result.reason}`;
     if (result.reason === 'FC27_STREAMLINED_MATERIALIZE_MOVE_REJECTED') {
       const detail = [];
       if (['transfer', 'unassigned'].includes(result.source)) detail.push(result.source === 'transfer' ? 'Transfer' : 'Unassigned');

@@ -16,8 +16,8 @@ import { nativeMoveHarness } from '../helpers/fc27-native-move.js';
 
 // Real selection -> splitter -> transaction -> provider -> materializer -> fresh
 // validator/reconciler. Only native network responses and the shared lock are synthetic.
-function fixture({ expired = false, reviewedNative = false } = {}) {
-  const f = streamlinedRuntime({ targetScore: 100 }), memory = new Map(), events = [];
+function fixture({ expired = false, reviewedNative = false, targetScore = 100, keys = ['item:901', 'item:902'] } = {}) {
+  const f = streamlinedRuntime({ targetScore }), memory = new Map(), events = [];
   Object.assign(f.root.AuctionTradeStateEnum, expiredTransfer.enums);
   let clock = 1000;
   const club = f.root.repositories.Item.club.items._collection;
@@ -66,7 +66,7 @@ function fixture({ expired = false, reviewedNative = false } = {}) {
     : digest(algorithm, bytes);
   const input = readFc27StreamlinedInputs(f.root, { sources: ['club', 'transfer', 'unassigned'] });
   const snapshot = readStreamlinedExternalRows(input);
-  const result = planStreamlinedExternalSelection(snapshot, ['item:901', 'item:902']);
+  const result = planStreamlinedExternalSelection(snapshot, keys);
   const plan = createStreamlinedPlan({ context: input.context, challenge: input.challenge, policy: input.policy,
     result, objective: 'inventory-first' });
   f.replies.rows[0].submittedScore = 0;
@@ -90,35 +90,54 @@ function fixture({ expired = false, reviewedNative = false } = {}) {
       } }) }) });
   const createTransaction = () => createStreamlinedTransaction({ adapter: provider, journal,
     lock: { acquire: async () => () => {} }, now: () => clock });
-  const approval = { approved: true, fingerprint: plan.fingerprint, batchIndices: [0, 1, 2], allowPartial: true };
+  const approval = { approved: true, fingerprint: plan.fingerprint, batchIndices: plan.batches.map((_, index) => index), allowPartial: true };
   const onProgress = event => { if (event.phase === 'confirmed') { events.push(`confirmed:${event.index}`); clock += 4000; } };
   return { ...f, state, events, move, request, plan, journal, createTransaction, approval, consume, onProgress, native };
 }
 
-it('runs Club prerequisite then both external copies through the captured EA move body', async () => {
+it('moves the last selected duplicate through the captured EA move body and leaves it in Club', async () => {
   const f = fixture({ expired: true, reviewedNative: true });
   const tx = f.createTransaction();
-  expect(await tx.execute(f.plan, f.approval, { onProgress: f.onProgress })).toMatchObject({ status: 'partial', record: { submittedScore: 60 } });
+  expect(await tx.execute(f.plan, f.approval, { onProgress: f.onProgress })).toMatchObject({ status: 'partial', record: { submittedScore: 40 } });
   expect(f.events).toEqual(['contribute:1', 'confirmed:0', 'move:901', 'contribute:901', 'confirmed:1',
-    'move:902', 'contribute:902', 'confirmed:2']);
+    'move:902']);
   expect(f.native.service.requestItemsById).not.toHaveBeenCalled();
   await tx.execute(f.plan, f.approval);
   expect(f.native.service.itemDao.move).toHaveBeenCalledTimes(2);
-  expect(f.request).toHaveBeenCalledTimes(3);
+  expect(f.request).toHaveBeenCalledTimes(2);
+});
+
+it.each([100, 20])('selecting one Transfer bronze awards exactly 20 and retains that physical card (target %i)', async targetScore => {
+  const f = fixture({ keys: ['item:901'], targetScore });
+  const tx = f.createTransaction();
+  const result = await tx.execute(f.plan, f.approval, { onProgress: f.onProgress });
+  expect(result).toMatchObject({ status: targetScore === 20 ? 'completed' : 'partial', record: { submittedScore: 20 } });
+  expect(f.events).toEqual(['contribute:1', 'confirmed:0', 'move:901']);
+  expect(f.root.repositories.Item.club.items._collection[901]).toBeDefined();
+  await f.createTransaction().execute(f.plan, f.approval);
+  expect(f.request).toHaveBeenCalledTimes(1); expect(f.move).toHaveBeenCalledTimes(1);
+});
+
+it('does not consume the Club copy if the selected replacement disappears before dispatch', async () => {
+  const f = fixture({ keys: ['item:901'] });
+  f.root.repositories.Item.getTransferItems = () => [];
+  const result = await f.createTransaction().execute(f.plan, f.approval);
+  expect(result.reason).toBe('FC27_STREAMLINED_MATERIALIZE_SOURCE_MISSING');
+  expect(f.request).not.toHaveBeenCalled(); expect(f.move).not.toHaveBeenCalled();
 });
 
 it.each([false, true])('independently confirms Club before each external duplicate (expired Transfer: %s)', async expired => {
   const f = fixture({ expired });
-  expect(f.plan.batches.map(batch => batch.map(item => item.id))).toEqual([[1], [901], [902]]);
+  expect(f.plan.batches.map(batch => batch.map(item => item.id))).toEqual([[1], [901]]);
   expect(f.events).toEqual([]);
   const tx = f.createTransaction();
   const result = await tx.execute(f.plan, f.approval, { onProgress: f.onProgress });
-  expect(result, JSON.stringify({result, events:f.events})).toMatchObject({ status: 'partial', record: { submittedScore: 60 } });
-  expect(result.record.batches.map(row => row.state)).toEqual(['confirmed', 'confirmed', 'confirmed']);
+  expect(result, JSON.stringify({result, events:f.events})).toMatchObject({ status: 'partial', record: { submittedScore: 40 } });
+  expect(result.record.batches.map(row => row.state)).toEqual(['confirmed', 'confirmed']);
   expect(f.events).toEqual(['contribute:1', 'confirmed:0', 'move:901', 'contribute:901', 'confirmed:1',
-    'move:902', 'contribute:902', 'confirmed:2']);
+    'move:902']);
   await tx.execute(f.plan, f.approval);
-  expect(f.move).toHaveBeenCalledTimes(2); expect(f.request).toHaveBeenCalledTimes(3);
+  expect(f.move).toHaveBeenCalledTimes(2); expect(f.request).toHaveBeenCalledTimes(2);
 });
 
 it.each(['club', 'storage', 'transfer', 'unassigned'])('after explicit old %s retirement still confirms Club before Transfer and Unassigned, without replaying old work', async pile => {
@@ -142,7 +161,7 @@ it.each(['club', 'storage', 'transfer', 'unassigned'])('after explicit old %s re
   await f.journal.retire(saved);
   expect((await tx.execute(f.plan, f.approval, { onProgress: f.onProgress })).status).toBe('partial');
   expect(f.events).toEqual(['contribute:1', 'confirmed:0', 'move:901', 'contribute:901', 'confirmed:1',
-    'move:902', 'contribute:902', 'confirmed:2']);
+    'move:902']);
 });
 
 it('stops after the confirmed prerequisite and resumes without replaying it or moving ahead of readback', async () => {
@@ -154,7 +173,7 @@ it('stops after the confirmed prerequisite and resumes without replaying it or m
   const resumed = f.createTransaction();
   expect((await resumed.recover(f.plan.context)).status).toBe('observed');
   expect(f.request).toHaveBeenCalledTimes(1); expect(f.move).not.toHaveBeenCalled();
-  expect(await resumed.execute(f.plan, f.approval, { onProgress: f.onProgress })).toMatchObject({ status: 'partial', record: { submittedScore: 60 } });
+  expect(await resumed.execute(f.plan, f.approval, { onProgress: f.onProgress })).toMatchObject({ status: 'partial', record: { submittedScore: 40 } });
   expect(f.events.filter(event => event === 'contribute:1')).toHaveLength(1);
 });
 
@@ -169,8 +188,8 @@ it('retains an unverified prerequisite receipt and never moves its duplicate unt
   f.consume([1]); f.state.retainConsumed = false;
   expect((await tx.recover(f.plan.context)).status).toBe('recovered');
   expect(f.move).not.toHaveBeenCalled(); expect(f.request).toHaveBeenCalledTimes(1);
-  expect(await tx.execute(f.plan, f.approval, { onProgress: f.onProgress })).toMatchObject({ status: 'partial', record: { submittedScore: 60 } });
-  expect(f.request).toHaveBeenCalledTimes(3);
+  expect(await tx.execute(f.plan, f.approval, { onProgress: f.onProgress })).toMatchObject({ status: 'partial', record: { submittedScore: 40 } });
+  expect(f.request).toHaveBeenCalledTimes(2);
 });
 
 it('returns confirmed progress after a later move rejection and resumes without replaying the prerequisite', async () => {
@@ -182,10 +201,10 @@ it('returns confirmed progress after a later move rejection and resumes without 
   const result = await tx.execute(f.plan, f.approval, { onProgress: f.onProgress });
   expect(result).toMatchObject({ status: 'blocked', reason: 'FC27_STREAMLINED_MATERIALIZE_MOVE_REJECTED',
     httpStatus: 409, localReason: 'FC27_NATIVE_ERROR_461', record: { submittedScore: 20 } });
-  expect(result.record.batches.map(row => row.state)).toEqual(['confirmed', 'waiting', 'waiting']);
+  expect(result.record.batches.map(row => row.state)).toEqual(['confirmed', 'waiting']);
   expect(f.request).toHaveBeenCalledTimes(1);
   expect(await tx.recover(f.plan.context)).toMatchObject({ status: 'observed', record: { submittedScore: 20 } });
   expect(f.move).toHaveBeenCalledTimes(1);
-  expect(await tx.execute(f.plan, f.approval, { onProgress: f.onProgress })).toMatchObject({ status: 'partial', record: { submittedScore: 60 } });
+  expect(await tx.execute(f.plan, f.approval, { onProgress: f.onProgress })).toMatchObject({ status: 'partial', record: { submittedScore: 40 } });
   expect(f.events.filter(row => row === 'contribute:1')).toHaveLength(1);
 });

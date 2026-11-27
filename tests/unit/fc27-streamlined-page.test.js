@@ -70,6 +70,35 @@ it('updates partial progress and native caches once without reading the hub or c
   expect(f.calls.filter(row => row.kind === 'notify')).toHaveLength(2);
 });
 
+it('repaints the visible work area on each confirmed batch, including completion on the Storage tab', async () => {
+  const f = await fixture(14000), bar = [];
+  const maintenance = await createFc27StreamlinedPageMaintenance(f.root, { createCache: () => ({
+    assert() {}, prepare() {}, apply() {},
+  }) });
+  const work = f.controller.workAreaController;
+  work.viewModel.getSelectedScore = () => 0;
+  const details = [];
+  f.controller.requirementsController = { hasRendered: true,
+    viewModel: { getChallenge: () => f.challenge, getSetAwards: () => [], isSingleChallenge: () => true },
+    getView: () => ({ render: challenge => details.push(challenge.status) }) };
+  const view = work.getView();
+  work.getView = () => view;
+  view.setProgressBar = (...args) => bar.push(args);
+  f.challenge.submittedScore = f.set.totalSubmittedScore = f.record.submittedScore = 6530;
+  f.batch.startingScore = 6530;
+  f.evidence.challenge = { ...f.plan.challenge, submittedScore: 11510, remainingScore: 2490 };
+  f.evidence.submittedScore = 11510;
+  await maintenance.apply(f.record, f.batch, f.evidence);
+  f.batch.receipt.challengeCompleted = true;
+  f.evidence.challenge = { ...f.plan.challenge, submittedScore: 14000, remainingScore: 0, status: 'COMPLETED' };
+  f.evidence.submittedScore = 14000;
+  f.evidence.timesCompleted = 1;
+  f.replies.set = { ...f.set, totalSubmittedScore: 14000, challengesCompletedCount: 1, timesCompleted: 1 };
+  await maintenance.apply(f.record, f.batch, f.evidence);
+  expect(bar).toEqual([[11510, 0, 14000], [14000, 0, 14000]]);
+  expect(details).toEqual(['COMPLETED']);
+});
+
 it('uses a fresh completed-cycle set snapshot and can repeat local maintenance after reset', async () => {
   const f = await fixture(100);
   f.record.batches[0].receipt.challengeCompleted = true;

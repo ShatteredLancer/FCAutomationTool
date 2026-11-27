@@ -6,6 +6,7 @@ import { finishNativeIo } from '../helpers/native-io-timers.js';
 import { safeItem, eligibility } from '../helpers/streamlined.js';
 import { readFc27StreamlinedInputs, projectFc27StreamlinedItem } from '../../src/adapters/ea/fc27-streamlined-read.js';
 import { createFc27StreamlinedExecution } from '../../src/adapters/browser/fc27-streamlined-execution.js';
+import { createFc27StreamlinedSession } from '../../src/adapters/browser/fc27-streamlined-session.js';
 import { createFc27StreamlinedProvider } from '../../src/adapters/ea/fc27-streamlined-provider.js';
 import { createFc27StreamlinedPurchaseAdapter } from '../../src/adapters/ea/fc27-streamlined-purchase.js';
 import { createStreamlinedPurchaseJournal, streamlinedPurchaseKey } from '../../src/streamlined/purchase-journal.js';
@@ -167,10 +168,74 @@ async function fixture({ fault = null, innerState = 'rejected', reloadDelta = nu
       } }) }) };
   const execution = () => createFc27StreamlinedExecution(f.root, options);
   if (reloadDelta !== null) { f.set.endTime += reloadDelta; f.replies.set.endTime = f.set.endTime; }
-  return { f, context, memory, outer, inner, plan, execution, buys, moves, contributions, allAttempts, fault, events,
+  return { f, context, memory, get, set, outer, inner, plan, execution, buys, moves, contributions, allAttempts, fault, events,
     report: () => ({ score: f.replies.rows[0].submittedScore, buys: buys.length, spentNew: buys.reduce((sum, row) => sum + row.price, 0),
       moves: moves.length, contributedIds: contributions.flat(), held }) };
 }
+
+it('ends a checked plan for this SBC, releases its two Club purchases and fences the old approval across reload', async () => {
+  const f = await fixture();
+  const previous = await f.outer.read(f.context);
+  const stock = previous.entries.find(row => row.source === 'inventory');
+  stock.state = 'ready';
+  previous.consumedIds = previous.consumedIds.filter(id => id !== stock.itemId);
+  previous.fulfilled[stock.groupIndex]--;
+  previous.budget = previous.spent;
+  await f.outer.write(previous);
+  const before = f.report();
+  const club = f.f.root.repositories.Item.club.items._collection;
+  club[stock.itemId] = f.f.root.factories.Item.createItem({ id: stock.itemId, resourceId: stock.definitionId });
+  const readClubForReplan = vi.fn(async check => {
+    check(); return f.f.state.players.map(raw => f.f.root.factories.Item.createItem(raw));
+  });
+  const session = () => createFc27StreamlinedSession({
+    get: f.get, set: f.set, createExecution: f.execution, readClubForReplan,
+    inspect: () => ({ context: f.context, challenge: readFc27StreamlinedInputs(f.f.root).challenge }),
+    readInputs: (config, freshClub) => readFc27StreamlinedInputs(f.f.root, config, freshClub),
+  });
+  const originalSession = session();
+  const missing = await finishNativeIo((await f.execution()).purchase(f.plan, {
+    approved: true, fingerprint: f.plan.fingerprint, budget: previous.budget,
+  }));
+  expect(missing).toMatchObject({ reason: 'FC27_STREAMLINED_MATERIAL_MISSING' });
+  expect(f.report()).toEqual(before);
+  const recovery = await finishNativeIo(originalSession.recover());
+  expect(recovery).toMatchObject({ status: 'recovered', historyAction: { canArchive: true, kind: 'restart' } });
+  const challenge = readFc27StreamlinedInputs(f.f.root).challenge;
+  expect(await finishNativeIo(originalSession.archiveHistory())).toMatchObject({ status: 'archived' });
+  const reloaded = await f.execution();
+  expect(await reloaded.recoverPurchase(challenge)).toMatchObject({ status: 'absent' });
+  expect(await reloaded.journal.read(f.context)).toBeNull();
+  const [archived] = await f.outer.readRetired(f.context);
+  expect(archived.record).toEqual(recovery.record);
+  expect(await f.outer.reservedIds(f.context)).toEqual(previous.consumedIds);
+  expect(await finishNativeIo(reloaded.purchase(f.plan, { approved: true, fingerprint: f.plan.fingerprint, budget: 8568 })))
+    .toMatchObject({ reason: 'FC27_STREAMLINED_PURCHASE_HISTORY_RETIRED' });
+  expect(f.report()).toEqual(before);
+  const newSession = session();
+  const next = await finishNativeIo(newSession.plan({ mode: 'inventory', sources: ['club'] }));
+  expect(next).toMatchObject({ status: 'partial', plan: { challenge: { submittedScore: 10550 }, purchaseCost: 0 } });
+  expect(next.plan.items.map(item => item.id).sort()).toEqual([101, 102]);
+  expect(readClubForReplan).toHaveBeenCalledOnce();
+  expect(f.report()).toEqual(before);
+  const approval = { fingerprint: next.plan.fingerprint, batchIndices: [0], allowPartial: true };
+  expect(await finishNativeIo(newSession.contribute(approval))).toMatchObject({ status: 'partial', record: { submittedScore: 12210 } });
+  expect(f.buys).toHaveLength(0); expect(f.contributions.flat().sort()).toEqual([101, 102]);
+});
+
+it('rejects restarting after a concurrent journal change and keeps unknown contributions recoverable', async () => {
+  const f = await fixture(), execution = await f.execution();
+  const challenge = readFc27StreamlinedInputs(f.f.root).challenge;
+  expect(await finishNativeIo(execution.recoverPurchase(challenge))).toMatchObject({ historyAction: { kind: 'restart' } });
+  const inner = await f.inner.read(f.context);
+  inner.batches[0].state = 'unknown';
+  await f.inner.write(f.context, inner, inner.revision);
+  await expect(execution.archivePurchaseHistory(challenge)).rejects.toThrow('JOURNAL_CHANGED');
+  const outcome = await finishNativeIo((await f.execution()).recoverPurchase(challenge));
+  expect(outcome.historyAction).toBeUndefined();
+  expect(await f.outer.readRetired(f.context)).toEqual([]);
+  expect(f.allAttempts).toHaveLength(0); expect(f.buys).toHaveLength(0);
+});
 
 it.each([[null, false], [-1, false], [1, false], [null, true]])(
   'replays recovery through completion without repeating writes (deadline delta=%s, build 11502 rarity=%s)', async (reloadDelta, useNativeRarity) => {

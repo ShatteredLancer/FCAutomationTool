@@ -13,9 +13,9 @@ it('retains exact selected external copies and adds one Club predecessor in sepa
   expect(rows.rows).toHaveLength(3);
   expect(rows.rows[0]).toMatchObject({ selectable: true, prerequisite: club });
   const result = planStreamlinedExternalSelection(rows, ['item:2', 'item:3']);
-  expect(result.items.map(i => i.id)).toEqual([1, 2, 3]);
-  expect(result.batches.map(b => b.map(i => i.id))).toEqual([[1], [2], [3]]);
-  expect(result).toMatchObject({ status: 'partial', purchaseCost: 0, score: 60, selectedCount: 2, prerequisiteCount: 1 });
+  expect(result.items.map(i => [i.id, i.replaceWith.id])).toEqual([[1, 2], [2, 3]]);
+  expect(result.batches.map(b => b.map(i => i.id))).toEqual([[1], [2]]);
+  expect(result).toMatchObject({ status: 'partial', purchaseCost: 0, score: 40, selectedCount: 2, prerequisiteCount: 1 });
   expect(assertStreamlinedPlan(createStreamlinedPlan({ context: data.challenge.context, challenge: data.challenge,
     policy, result, objective: 'inventory-first' })).items).toEqual(result.items);
 });
@@ -57,7 +57,8 @@ it('trims later batches once the target is covered without promising to empty ex
     challenge: challenge({ scoreRequirement: 100 }) };
   const result = planStreamlinedExternalSelection(readStreamlinedExternalRows(data), ['item:2', 'item:3']);
   expect(result.items.map(i => i.id)).toEqual([1]);
-  expect(result).toMatchObject({ status: 'ready', omittedExternalCount: 2, selectedCount: 2, score: 100 });
+  expect(result.items[0].replaceWith.id).toBe(2);
+  expect(result).toMatchObject({ status: 'ready', omittedExternalCount: 1, selectedCount: 2, score: 100 });
 });
 
 it('freezes its own snapshot without freezing caller inventory, policy or challenge', () => {

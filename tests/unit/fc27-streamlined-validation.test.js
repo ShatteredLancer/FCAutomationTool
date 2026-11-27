@@ -89,6 +89,15 @@ function purchasedSetup({ receipt = true, maxRating = 82, marketMaxRating = 99 }
   return f;
 }
 
+it.each([[1, 1], [2, 0]])('classifies missing entity %i using the selected plan receipt', async (id, bought) => {
+  const f = purchasedSetup();
+  f.selected = f.selected.filter(item => item.id !== id);
+  await expect(createFc27StreamlinedValidator(f.root, { createTransport: transportFor(f) })
+    .verify(f.plan, f.batch, 0)).rejects.toMatchObject({ evidence: {
+      purchasedMissingCount: bought, stockMissingCount: 1 - bought, exactFallback: true,
+    } });
+});
+
 it('allows an exact verified purchased 84 above stock range 82 without changing its real rating', async () => {
   const f = purchasedSetup(), purchaseVerifier = vi.fn(async () => true);
   await expect(createFc27StreamlinedValidator(f.root, { createTransport: transportFor(f), purchaseVerifier })
@@ -137,6 +146,29 @@ it('performs one targeted fresh Club read and never mutates the repository', asy
   expect(f.calls).toEqual([expect.objectContaining({ method: 'POST',
     url: 'https://utas.test.ea.com/ut/game/fc27/club',
     body: { type: 'player', start: 0, count: 250, defId: '101,102,103,104,105' }, retry: false, reauth: false })]);
+});
+
+it('falls back to exact definition reads when a multi-definition Club response omits a selected copy', async () => {
+  const f = setup(), calls = [];
+  const createTransport = async (_root, { onEntity }) => ({
+    getRequestCount: () => calls.length,
+    readPage: async query => {
+      calls.push(query);
+      const selected = f.selected.filter(item => query.definitionIds.includes(item.definitionId));
+      const visible = query.definitionIds.length > 1 ? selected.slice(0, -1) : selected;
+      return visible.map(item => {
+        const raw = structuredClone(f.root.repositories.Item.club.items._collection[item.id]);
+        onEntity(raw);
+        return { id: raw.id, definitionId: raw.definitionId, pile: 'club' };
+      });
+    },
+  });
+  await expect(createFc27StreamlinedValidator(f.root, { createTransport }).verify(f.plan, f.batch, 0))
+    .resolves.toMatchObject({ fresh: true, count: 5, requests: 2 });
+  expect(calls).toEqual([
+    { start: 0, count: 250, definitionIds: [101, 102, 103, 104, 105] },
+    { start: 0, count: 250, definitionIds: [105] },
+  ]);
 });
 
 it('fails closed for missing, wrong-pile, identity and changed-score evidence', async () => {

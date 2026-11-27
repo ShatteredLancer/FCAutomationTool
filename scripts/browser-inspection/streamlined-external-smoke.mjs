@@ -46,7 +46,7 @@ export async function exerciseStreamlinedExternal(page) {
         if (evidence.rejectExternal) {
           const submittedScore = plan.challenge.submittedScore + plan.batches[0].reduce((sum, item) => sum + item.points, 0);
           callbacks.onProgress({ phase: 'confirmed', index: 0, submittedScore, targetScore: plan.challenge.targetScore });
-          return { status: 'blocked', reason: 'FC27_STREAMLINED_MATERIALIZE_MOVE_REJECTED',
+          return { status: 'blocked', replacementPending: true, reason: 'FC27_STREAMLINED_MATERIALIZE_MOVE_REJECTED',
             source: 'transfer', definitionId: 100, offset: 0, httpStatus: 409, localReason: 'FC27_NATIVE_ERROR_461',
             record: { context: plan.context, plan, submittedScore,
               batches: plan.batches.map((refs, index) => ({ index, refs, state: index === 0 ? 'confirmed' : 'waiting' })) } };
@@ -112,13 +112,13 @@ export async function exerciseStreamlinedExternal(page) {
   const contribute = page.getByRole('button', { name: '按顺序贡献', exact: true }); await contribute.waitFor();
   assert.equal(await page.getByRole('checkbox', { name: /选择第/ }).count(), 0);
   const batches = await page.evaluate(() => globalThis.externalSmoke.plan.batches.map(batch => batch.map(item => item.id)));
-  assert.deepEqual(batches, [[1, 26], [2], [3]]);
-  assert.match(await page.locator('[data-result]').innerText(), /Club 前置及所选外部卡/);
+  assert.deepEqual(batches, [[1, 26], [2]]);
+  assert.match(await page.locator('[data-result]').innerText(), /留在 Club/);
   await contribute.evaluate(button => button.click());
   assert.equal(await page.evaluate(() => globalThis.externalSmoke.executed), 0);
   await contribute.click();
   await page.waitForFunction(() => globalThis.externalSmoke.executed === 1);
-  assert.deepEqual(await page.evaluate(() => globalThis.externalSmoke.approval.batchIndices), [0, 1, 2]);
+  assert.deepEqual(await page.evaluate(() => globalThis.externalSmoke.approval.batchIndices), [0, 1]);
   await page.getByRole('button', { name: '关闭', exact: true }).click();
   await page.waitForFunction(() => globalThis.externalSmoke.rendered === globalThis.externalSmoke.disposed);
   await entry.click(); await page.locator('[data-external-list] .external-row').first().waitFor();
@@ -188,8 +188,8 @@ export async function exerciseStreamlinedExternal(page) {
       remaining: (plan.challenge.targetScore - score).toLocaleString('en-US') };
   });
   assert.ok((await page.locator('[data-target]').innerText()).includes(`${expected.score} / ${expected.target} · 剩余 ${expected.remaining}`));
-  assert.ok((await page.locator('[data-result]').innerText()).includes(`已确认 ${expected.score} 分 · 待贡献 1 张`));
-  assert.match(await page.locator('[data-status]').innerText(), /本批尚未贡献.*此前已确认的贡献保留/s);
+  assert.ok((await page.locator('[data-result]').innerText()).includes(`已确认 ${expected.score} 分 · 待贡献 0 张`));
+  assert.match(await page.locator('[data-status]').innerText(), /本批贡献已确认，外部卡移入 Club 待核对/);
   assert.match(await page.locator('[data-status]').innerText(), /Transfer.*第 1 张.*版本 100.*HTTP 409.*EA 461/s);
   assert.equal(await page.getByRole('button', { name: '按顺序贡献', exact: true }).isDisabled(), true);
   assert.ok((await page.locator('[data-final-progress]').innerText()).includes(`已确认 ${expected.score} / ${expected.target}`));
