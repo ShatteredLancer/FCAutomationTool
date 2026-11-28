@@ -360,13 +360,26 @@ export function planFc27PuzzleRepairQueries(input, seed) {
     && !input.policy.excludedLeagueIds.includes(weakest.item.leagueId)
     ? { start: 0, count: 20,
       level: ({ 1: 'bronze', 2: 'silver', 3: 'gold' })[otherTier.candidate], league: weakest.item.leagueId } : null;
+  // A nationality can link cards across leagues when filling another slot
+  // from the dominant league would exceed its cap. Use one of the same pages.
+  const parsed = parseFc27SbcRequirements(input.challenge.rawRequirements, players.length);
+  const leagueCap = parsed.rules.find(rule => rule.kind === 'same-league' && rule.mode === 'max');
+  const nationCap = parsed.rules.find(rule => rule.kind === 'distinct-nations' && rule.mode === 'max');
+  const ratingFloor = parsed.rules.find(rule => rule.kind === 'min-team-rating')?.value;
+  const nation = leagueCap && nationCap && leagues[0]?.[1] >= leagueCap.value && nationCap.value < players.length
+    ? count(item => item.nationId).find(([id, size]) => positive(id) && size >= 2)?.[0] : null;
+  const nationalLevel = ratingFloor >= 75 && allowedFc27MarketTiers(parsed.rules, input.policy).some(t => t.level === 'gold')
+    ? 'gold' : secondary?.level ?? level;
   const queries = [];
   if (positive(clubs[0]?.[0]) && clubs[0][1] >= 2) queries.push({ start: 0, count: 20, level, team: clubs[0][0] });
   for (const [league] of leagues) {
     if (queries.length >= (secondary ? 2 : 3)) break;
     if (positive(league) && !input.policy.excludedLeagueIds.includes(league)) queries.push({ start: 0, count: 20, level, league });
   }
-  if (secondary) queries.push(secondary);
+  if (nation) {
+    if (queries.length === 3) queries.pop();
+    queries.push({ start: 0, count: 20, level: nationalLevel, nation });
+  } else if (secondary) queries.push(secondary);
   return { status: 'ready', executable: false, queries, complete: false };
 }
 

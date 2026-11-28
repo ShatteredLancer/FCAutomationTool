@@ -129,6 +129,44 @@ function publicPrices(x, priceOf) {
       }])) }])) }));
 }
 
+it('176/247 uses a national catalog page and can rebuild a capped league across Club and market', async () => {
+  const x = fixture(), { input } = x;
+  input.challenge.setId = 176; input.challenge.id = 247;
+  input.policy.maxRating = 82;
+  input.challenge.rawRequirements = [marketRow(5, 4, -1, 1), marketRow(6, 2), marketRow(7, 5, -1, 1),
+    marketRow(9, 3), marketRow(19, 76), marketRow(35, 28)];
+  const positions = [25, 25, 18, 16, 14, 14, 12, 5, 5, 5, 0];
+  input.challenge.formation.positions = positions;
+  const base = input.inventory.items[0];
+  input.inventory.items = positions.map((position, i) => ({ ...base, id: i + 1, definitionId: 101 + i,
+    rating: i < 6 ? 73 : 80, leagueId: i < 4 ? 31 : i < 8 ? 30 : 29, nationId: 10,
+    teamId: i < 2 ? 101 : i === 9 ? 108 : 100 + i, positions: [i === 6 || i === 10 ? 7 : position] }));
+  const seed = procurement.findFc27PuzzleRepairSeed(input);
+  expect(seed).toMatchObject({ status: 'ready', teamFacts: { chemistry: 27 } });
+  // This Club striker can replace a starter from league 31, making room for
+  // its keeper. Neither the striker alone nor the keeper alone can repair the seed.
+  input.inventory.items.push({ ...base, id: 91, definitionId: 191, rating: 80,
+    leagueId: 29, nationId: 10, teamId: 301, positions: [25] });
+  const keeper = { definitionId: 901, rating: 79, rarity: 0, nationId: 10, leagueId: 31, teamId: 405,
+    positions: [0], groups: [], special: false, evolution: false, cosmetic: false };
+  const fixed = procurement.findFc27PuzzleRepairSeed(input);
+  expect(procurement.suggestFc27PuzzlePurchases(input, fixed, [keeper]).plans).toEqual([]);
+  x.transport.readCatalogPage.mockImplementation(async query => ({ status: 'observed', season: '27',
+    source: 'ea-defid', query, observedAt: x.now, entries: query.nation === 10 && query.level === 'gold' ? [keeper] : [] }));
+  const session = createFc27PuzzleProcurementSession({ ...x.options, loadPublicPrices: publicPrices(x, () => 650) });
+  const run = () => session.plan(input, { optimizeMaterialValue: true, adaptiveSearch: true });
+  for (const result of [await run(), await run()]) {
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe('suggested');
+    expect(result.diagnostics.route).toBe('joint');
+    expect(result.plans[0].purchases.map(card => card.definitionId)).toEqual([901]);
+    expect(result.plans[0].teamFacts.chemistry).toBeGreaterThanOrEqual(28);
+    expect(result.plans[0].teamFacts.teamRating).toBeGreaterThanOrEqual(76);
+    expect(result.plans[0].selectedOwned.map(card => card.id)).toContain(91);
+    expect(result.diagnostics.nodes).toBeLessThanOrEqual(20000);
+  }
+  expect(x.transport.readCatalogPage.mock.calls).toHaveLength(3);
+});
+
 it.each([false, true])('163/266 prices lower-rated combinations before keeping a high-rated first-page solution (float=%s)', async float => {
   const x = fixture();
   x.input.challenge.rawRequirements = [marketRow(18, 3, 1), marketRow(19, 81)];

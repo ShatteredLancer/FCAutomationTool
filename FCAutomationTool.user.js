@@ -8497,13 +8497,22 @@
       level: { 1: "bronze", 2: "silver", 3: "gold" }[otherTier.candidate],
       league: weakest.item.leagueId
     } : null;
+    const parsed = parseFc27SbcRequirements(input.challenge.rawRequirements, players.length);
+    const leagueCap = parsed.rules.find((rule) => rule.kind === "same-league" && rule.mode === "max");
+    const nationCap = parsed.rules.find((rule) => rule.kind === "distinct-nations" && rule.mode === "max");
+    const ratingFloor = parsed.rules.find((rule) => rule.kind === "min-team-rating")?.value;
+    const nation = leagueCap && nationCap && leagues[0]?.[1] >= leagueCap.value && nationCap.value < players.length ? count3((item2) => item2.nationId).find(([id16, size]) => positive7(id16) && size >= 2)?.[0] : null;
+    const nationalLevel = ratingFloor >= 75 && allowedFc27MarketTiers(parsed.rules, input.policy).some((t) => t.level === "gold") ? "gold" : secondary?.level ?? level2;
     const queries = [];
     if (positive7(clubs[0]?.[0]) && clubs[0][1] >= 2) queries.push({ start: 0, count: 20, level: level2, team: clubs[0][0] });
     for (const [league] of leagues) {
       if (queries.length >= (secondary ? 2 : 3)) break;
       if (positive7(league) && !input.policy.excludedLeagueIds.includes(league)) queries.push({ start: 0, count: 20, level: level2, league });
     }
-    if (secondary) queries.push(secondary);
+    if (nation) {
+      if (queries.length === 3) queries.pop();
+      queries.push({ start: 0, count: 20, level: nationalLevel, nation });
+    } else if (secondary) queries.push(secondary);
     return { status: "ready", executable: false, queries, complete: false };
   }
   var suggestFc27PuzzlePurchasesCooperatively = (input, seed, entries2, options) => finishPuzzleSearchCooperatively(iteratePurchases(input, seed, entries2, options), options);
@@ -11098,7 +11107,8 @@
                 diagnostics.localReason = "FC27_PUZZLE_SEARCH_LIMIT";
                 break;
               }
-              const remainingLanes = Math.max(1, 4 - usedQueries.length) + (focusedIds ? 1 : 0);
+              const lastRepairPage = loadPublicPrices && !jointSearch && !incumbent && prices.size > 0 && (usedQueries.length === 3 || pendingQueries.length === 0);
+              const remainingLanes = (lastRepairPage ? 2 : Math.max(1, 4 - usedQueries.length)) + (focusedIds ? 1 : 0);
               const adaptivePass = Boolean(adaptiveBudget && !incumbent && jointSearch);
               const passBudget = Math.max(1, Math.min(
                 adaptiveBudget && !adaptivePass ? 5e4 : Infinity,
@@ -11271,6 +11281,11 @@
               if (focusedIds && baseSearchRemaining() > 0) {
                 focusedIds = null;
                 await priceCandidates(deferredPrices);
+                continue;
+              }
+              if (lastRepairPage && !removed && baseSearchRemaining() > 0) {
+                jointSearch = true;
+                diagnostics.route = "joint";
                 continue;
               }
               if (!removed) break;

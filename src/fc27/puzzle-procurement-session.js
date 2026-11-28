@@ -1052,7 +1052,11 @@ export function createFc27PuzzleProcurementSession({ createTransport, get, set, 
           // chemistry-heavy joint search could stop at 50k nodes before the
           // league/nation lanes were ever read. Every unresolved lane receives
           // a deterministic share; the final lane gets the remainder.
-          const remainingLanes = Math.max(1, 4 - usedQueries.length) + (focusedIds ? 1 : 0);
+          // On the last repair page reserve a pass to rebuild from all priced
+          // Club + market cards when one/two changes to the seed cannot work.
+          const lastRepairPage = loadPublicPrices && !jointSearch && !incumbent && prices.size > 0
+            && (usedQueries.length === 3 || pendingQueries.length === 0);
+          const remainingLanes = (lastRepairPage ? 2 : Math.max(1, 4 - usedQueries.length)) + (focusedIds ? 1 : 0);
           const adaptivePass = Boolean(adaptiveBudget && !incumbent && jointSearch);
           const passBudget = Math.max(1, Math.min(adaptiveBudget && !adaptivePass ? 50000 : Infinity,
             Math.floor(baseSearchRemaining() / remainingLanes)));
@@ -1226,6 +1230,11 @@ export function createFc27PuzzleProcurementSession({ createTransport, get, set, 
             // Restore the original pool under the same shared node ledger.
             focusedIds = null;
             await priceCandidates(deferredPrices);
+            continue;
+          }
+          if (lastRepairPage && !removed && baseSearchRemaining() > 0) {
+            jointSearch = true;
+            diagnostics.route = 'joint';
             continue;
           }
           if (!removed) break;
