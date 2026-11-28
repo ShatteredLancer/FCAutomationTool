@@ -4,7 +4,7 @@ const reservationTarget = value => Number.isSafeInteger(value) && value > 0;
 export const readPuzzleReservations = async (get, scope) => {
   const value = await get(puzzleReservationKey(scope), null);
   if (value === null) return { schema: 1, targets: [] };
-  if (!value || value.schema !== 1 || !Array.isArray(value.targets) || value.targets.length > 100) {
+  if (!value || value.schema !== 1 || !Array.isArray(value.targets)) {
     throw new Error('FC27_PUZZLE_RESERVATION_UNVERIFIED');
   }
   const targets = value.targets.map(entry => {

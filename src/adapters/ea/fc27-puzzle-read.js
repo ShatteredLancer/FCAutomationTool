@@ -188,7 +188,6 @@ export async function inspectFc27PuzzlePlan(root, { setId, challengeId, maxRatin
     // Custom bricks can contribute chemistry; their attributes need a separate contract.
     if (layout.customBrickIndices.length) return blocked('FC27_PUZZLE_CUSTOM_BRICKS_UNVERIFIED');
     if (!Array.isArray(excludedItemIds) || !Array.isArray(excludedDefinitionIds)
-        || excludedItemIds.length > 500 || excludedDefinitionIds.length > 500
         || excludedItemIds.some(value => !Number.isSafeInteger(value) || value <= 0)
         || excludedDefinitionIds.some(value => !Number.isSafeInteger(value) || value <= 0)) {
       return blocked('FC27_PUZZLE_RESERVATION_UNVERIFIED');

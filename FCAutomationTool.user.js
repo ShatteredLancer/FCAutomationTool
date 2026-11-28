@@ -1430,7 +1430,7 @@
   var readPuzzleReservations = async (get, scope2) => {
     const value = await get(puzzleReservationKey(scope2), null);
     if (value === null) return { schema: 1, targets: [] };
-    if (!value || value.schema !== 1 || !Array.isArray(value.targets) || value.targets.length > 100) {
+    if (!value || value.schema !== 1 || !Array.isArray(value.targets)) {
       throw new Error("FC27_PUZZLE_RESERVATION_UNVERIFIED");
     }
     const targets = value.targets.map((entry) => {
@@ -7015,7 +7015,7 @@
       if (layout.setId !== setId || layout.challengeId !== challengeId) return blocked3("FC27_PUZZLE_FILL_LAYOUT_UNVERIFIED");
       if (!unchanged()) return blocked3("FC27_RUNNER_INPUTS_CHANGED");
       if (layout.customBrickIndices.length) return blocked3("FC27_PUZZLE_CUSTOM_BRICKS_UNVERIFIED");
-      if (!Array.isArray(excludedItemIds) || !Array.isArray(excludedDefinitionIds) || excludedItemIds.length > 500 || excludedDefinitionIds.length > 500 || excludedItemIds.some((value) => !Number.isSafeInteger(value) || value <= 0) || excludedDefinitionIds.some((value) => !Number.isSafeInteger(value) || value <= 0)) {
+      if (!Array.isArray(excludedItemIds) || !Array.isArray(excludedDefinitionIds) || excludedItemIds.some((value) => !Number.isSafeInteger(value) || value <= 0) || excludedDefinitionIds.some((value) => !Number.isSafeInteger(value) || value <= 0)) {
         return blocked3("FC27_PUZZLE_RESERVATION_UNVERIFIED");
       }
       const excludedItems = new Set(excludedItemIds);

@@ -440,6 +440,40 @@ it('reports aggregate cross-Challenge reservations without exposing reserved ite
   expect(x.calls).toHaveLength(0);
 });
 
+it.each(['507 references', 'reserved tail', 'invalid tail'])('handles accumulated Puzzle reservations: %s', async scenario => {
+  const x = fixture();
+  const scope = traditionalJournalScope(readFc27Context(x.root));
+  const key = `fcat-fc27-puzzle-reservations:${scope}`;
+  const targets = Array.from({ length: 69 }, (_, index) => ({
+    setId: 999, challengeId: 1000 + index,
+    itemRefs: Array.from({ length: index < 24 ? 8 : 7 }, (_, slot) => {
+      const id = 10000 + index * 11 + slot;
+      return { id, definitionId: id };
+    }),
+  }));
+  if (scenario !== '507 references') {
+    for (let i = 0; i < 31; i++) targets.push({ setId: 888, challengeId: 2000 + i, itemRefs: [] });
+    const owned = Object.values(x.root.repositories.Item.club.items._collection);
+    const itemRefs = owned.map(({ id, definitionId }) => ({ id, definitionId }));
+    if (scenario === 'invalid tail') itemRefs.at(-1).id = 0;
+    targets.push({ setId: 777, challengeId: 3000, itemRefs });
+    x.root.UTHttpRequest = function unreviewedRequest() { throw new Error('must not run'); };
+  }
+  x.data.set(key, { schema: 1, targets: structuredClone(targets) });
+  const result = await x.fill();
+  if (scenario === '507 references') {
+    expect(result).toMatchObject({ status: 'filled', saved: true, submitted: false });
+    expect(x.data.get(key).targets.slice(0, targets.length)).toEqual(targets);
+  } else {
+    if (scenario === 'reserved tail') expect(result.plan).toMatchObject({
+      safeCandidates: 0, reservations: { excludedCachedItems: 11, references: 518 },
+    });
+    else expect(result.reason).toBe('FC27_PUZZLE_RESERVATION_UNVERIFIED');
+    expect(x.calls).toHaveLength(0);
+    expect(x.data.get(key).targets).toEqual(targets);
+  }
+});
+
 it.each(['throw', 'reject'])('keeps native fill behavior when optional diagnostics %s', async mode => {
   const diagnosticLog = { record: () => {
     if (mode === 'throw') throw new Error('log unavailable');
