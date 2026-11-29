@@ -28,7 +28,7 @@ export async function exerciseCacheCompression(context, out, root = process.cwd(
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await page.addScriptTag({ content: artifact.outputFiles[0].text });
     await page.addScriptTag({ content: fsu.slice(start, end) + '\nglobalThis.fsuCodec = createFsuClubCacheCodec();' });
-    const report = await page.evaluate(async () => {
+    const report = await page.evaluate(async fsuVersion => {
       const api = globalThis.cacheCompressionTest;
       const payload = Array.from({ length: 250 }, (_, id) => ({ id, resourceId: 123456 + id,
         rating: 84, untradeable: true, attributes: Array(200).fill(80), native: 'retain all fields'.repeat(30) }));
@@ -88,7 +88,7 @@ export async function exerciseCacheCompression(context, out, root = process.cwd(
       let corruptRejected = false;
       try { await globalThis.fsuCodec.decode('{"format":"fsu-club-gzip-v1","data":"corrupt"}'); }
       catch { corruptRejected = true; }
-      return { fsuVersion: '26.09.10', fsuBefore: JSON.stringify(payload).length, fsuAfter: encoded.length,
+      return { fsuVersion, fsuBefore: JSON.stringify(payload).length, fsuAfter: encoded.length,
         losslessFsu: JSON.stringify(decoded) === JSON.stringify(payload),
         losslessGallery: JSON.stringify(restored) === JSON.stringify(value),
         legacyPoolRetainedFields: JSON.stringify(copy.payload) === JSON.stringify(poolPayload),
@@ -97,7 +97,7 @@ export async function exerciseCacheCompression(context, out, root = process.cwd(
         busyRetained, busyMigration, nativeWebLocks: true,
         unknownStillBlocks, corruptJournalBlocked, lockUntouched: nativeStore.get('lock_26') === 'preserved',
         eaRequests: 0, syntheticOnly: true };
-    });
+    }, config.localVersion);
     for (const flag of ['losslessFsu', 'losslessGallery', 'legacyPoolRetainedFields', 'aggregateCleared', 'checkedUntouched', 'corruptRejected',
       'journalRoundtrip', 'unknownStillBlocks', 'corruptJournalBlocked', 'lockUntouched', 'busyRetained']) assert.equal(report[flag], true, flag);
     assert.equal(report.fsuMigration.compacted, 2); assert.equal(report.fsuMigration.failed, 0);

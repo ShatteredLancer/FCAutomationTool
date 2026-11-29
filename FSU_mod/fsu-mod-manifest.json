@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "upstreamVersion": "26.09",
-  "localVersion": "26.09.10",
+  "localVersion": "26.09.11",
   "upstreamSource": "https://update.greasyfork.org/scripts/431044/%E3%80%90FSU%E3%80%91EAFC%20FUT%20WEB%20%E5%A2%9E%E5%BC%BA%E5%99%A8.user.js",
   "upstreamLicense": "MIT",
   "originFile": "【FSU】EAFC FUT WEB 增强器-26.09_origin.user.js",
@@ -11,7 +11,7 @@
   "releaseUserFile": "FSU-Local.user.js",
   "releaseMetaFile": "FSU-Local.meta.js",
   "originSha256": "A2E0BEB018921CDD334D68BD4AF9BEE843F9F391A98E01E3B27D67E74D6B9634",
-  "modifiedSha256": "1CFCEE2F862E5B9852D8F8BB091467A0A1797A29E91FB8E69303C0A80EEE7112",
-  "patchSha256": "0018B94625C3FEFAEFC4874FF79EEB5BCD8C49C80B65C5F407DA563C1BD46070",
+  "modifiedSha256": "40EFEC07A1D9713FB8DBBBD59D8150A5C0CEB83AC54DEC6004045E9509684EA9",
+  "patchSha256": "97F8EA475154EE4C58D4AF824D85BC0EBC472B6B7CFD881A5E6F63A13D1259FB",
   "generator": "scripts/generate-fsu-patch.mjs"
 }

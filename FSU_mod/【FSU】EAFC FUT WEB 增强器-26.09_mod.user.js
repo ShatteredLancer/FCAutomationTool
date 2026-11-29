@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【FSU】EAFC FUT WEB 增强器
 // @namespace    https://futcd.com/
-// @version      26.09.10
+// @version      26.09.11
 // @description  Local maintained FSU 26.09 build with validated Club cache and scoped payload optimizations.
 // @author       Futcd_kcka
 // @contributor  ShatteredLancer
@@ -4920,12 +4920,14 @@
         //26.02 进化：进行排序按照到期时间
         const UTAcademyHubViewController_onRequestHubDataComplete = UTAcademyHubViewController.prototype.onRequestHubDataComplete;
         UTAcademyHubViewController.prototype.onRequestHubDataComplete = function(e, t) {
-            t.data.slots = _.orderBy(t.data.slots, [
-                item => info.evolutions.new.includes(item.id) ? 0 : 1,
-                item => item.endTimePurchaseVisibility === 0 ? Infinity : item.endTimePurchaseVisibility,
-                item => item.endTime === 0 ? Infinity : item.endTime
-            ], ['asc', 'asc', 'asc']);
-            UTAcademyHubViewController_onRequestHubDataComplete.call(this, e, t);
+            if(t.success && Array.isArray(t.data?.slots)){
+                t.data.slots = _.orderBy(t.data.slots, [
+                    item => info.evolutions.new.includes(item.id) ? 0 : 1,
+                    item => item.endTimePurchaseVisibility === 0 ? Infinity : item.endTimePurchaseVisibility,
+                    item => item.endTime === 0 ? Infinity : item.endTime
+                ], ['asc', 'asc', 'asc']);
+            }
+            return UTAcademyHubViewController_onRequestHubDataComplete.call(this, e, t);
         }
         //26.02 进化：分类选项添加新任务数量
         const UTAcademyHubView_setupTabs = UTAcademyHubView.prototype.setupTabs;
@@ -4955,8 +4957,8 @@
         }
         //26.02 进化：任务添加到期和新标识
         const UTAcademyHubView_generateSlot = UTAcademyHubView.prototype.generateSlot;
-        UTAcademyHubView.prototype.generateSlot = function(e) {
-            const tileView = UTAcademyHubView_generateSlot.call(this, e);
+        UTAcademyHubView.prototype.generateSlot = function(e, ...args) {
+            const tileView = UTAcademyHubView_generateSlot.call(this, e, ...args);
             const tileViewRoot = tileView.getRootElement();
             tileView._fsu ??= {};
             let isChange = false;
