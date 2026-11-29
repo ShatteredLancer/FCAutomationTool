@@ -259,6 +259,8 @@ export function createStreamlinedTransaction({ adapter, journal, lock, now = () 
       diagnose(phase, 'blocked', record, activeBatch, () => ({ ...failureDetail(error),
         ...(error.recovery ? error.recovery : {}) }));
       return { status: 'blocked', ...failureDetail(error), ...(error.recovery ? { recovery: error.recovery } : {}),
+        ...(phase === 'validation' && error.message === 'FC27_STREAMLINED_MATERIAL_MISSING'
+          && Array.isArray(error.missingStockIds) ? { missingStockIds: error.missingStockIds } : {}),
         ...(phase === 'replacement' ? { replacementPending: true } : {}),
         ...(['validation', 'replacement'].includes(phase) && record?.plan?.fingerprint === plan.fingerprint
           ? { record } : {}) };

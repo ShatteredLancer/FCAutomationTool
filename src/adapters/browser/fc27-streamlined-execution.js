@@ -188,6 +188,7 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
       const sameTarget = saved.challenge.setId === challenge.setId && saved.challenge.id === challenge.id;
       const independentStock = sameTarget && current && current.plan.challenge.setId === challenge.setId
         && current.plan.challenge.id === challenge.id && isStreamlinedStockPlan(current.plan)
+        && current.plan.execution?.purchaseOperationId !== saved.operationId
         && streamlinedPurchaseContributionPlan(saved)?.fingerprint !== current.plan.fingerprint;
       if (!sameTarget || saved.challenge.targetScore !== challenge.targetScore || independentStock) {
         // Completion is not the settlement predicate: a stopped, fully settled

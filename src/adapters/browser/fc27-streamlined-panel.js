@@ -57,11 +57,12 @@ export function streamlinedInventoryPreview(plan, indices = null, record = null)
   const selected = new Set((market || indices === null ? plan?.items ?? []
     : indices.flatMap(index => plan?.batches?.[index] ?? [])).map(item => item.id));
   const consumed = new Set(record?.consumedIds ?? []);
+  const missing = new Set(record?.entries?.filter(entry => entry.state === 'missing').map(entry => entry.itemId));
   record?.batches?.forEach((batch, index) => {
     if (batch.state === 'confirmed') for (const item of plan?.batches?.[index] ?? []) consumed.add(item.id);
   });
   return (plan?.items ?? []).filter(item => item.source === 'inventory' && (selected.has(item.id) || consumed.has(item.id)))
-    .map(item => ({ ...item, consumed: consumed.has(item.id) }));
+    .map(item => ({ ...item, consumed: consumed.has(item.id), ...(missing.has(item.id) ? { missing: true } : {}) }));
 }
 
 export function streamlinedExecutionProgress(p = {}) {
@@ -73,7 +74,7 @@ export function streamlinedExecutionProgress(p = {}) {
       buying: '买入中', moving: '移入 Club', 'partial-ready': '等待部分批次收批', validation: '复核材料',
       contribution: '贡献中', reconciliation: '核对回执', confirmed: '贡献已确认', recovery: '核对已有执行记录',
       'batch-cooldown': '已确认上一批，批次间冷却', 'progress-backoff': '读取进度暂未成功，退避后重试',
-      replanning: '按已确认积分在原授权内重算剩余方案', 'search-result': '本次搜索完成',
+      'stock-missing': '已跳过缺失库存，重新核对剩余材料', replanning: '按已确认积分在原授权内重算剩余方案', 'search-result': '本次搜索完成',
       'checking-holdings': '核对 Club 版本持有', 'purchase-rejected': 'EA 拒绝了买入请求' }[p.phase] ?? '执行中';
   let text = `${Number.isSafeInteger(p.batchNumber) ? `第 ${number(p.batchNumber)} 批 · ` : ''}${label}`;
   if (p.phase === 'checking-holdings') text += `\n版本核对 ${number(p.holdingsBatch)} / ${number(p.holdingsBatchTotal)} 组 · 第 ${number(Math.floor((p.offset ?? 0) / 250) + 1)} 页`;
@@ -83,6 +84,7 @@ export function streamlinedExecutionProgress(p = {}) {
   if (p.readyCount !== undefined) text += `\n本批就绪 ${number(p.readyCount)} / ${number(p.selectionLimit)} 张 · ${number(p.readyPoints)} 分`;
   if (p.phase === 'materialize') text += `\n外部卡 ${number(p.completed)} / ${number(p.materialTotal)} 张`;
   if (p.phase === 'replanning' && p.excludedUnavailable > 0) text += `\n已跳过 ${number(p.excludedUnavailable)} 个限价内无货的版本`;
+  if (p.missingStock > 0) text += `\n已跳过缺失库存 ${number(p.missingStock)} 张`;
   if (p.phase === 'progress-backoff') text += `\n准备第 ${number(p.attempt + 1)} / ${number(p.attemptLimit)} 次读取 · 等待 ${number(Math.ceil(p.waitMs / 1000))} 秒`;
   return text;
 }
@@ -136,6 +138,8 @@ export function streamlinedExecutionMessage(reason, recovery = null, protection 
     return `当前账号有待核对的 Puzzle 购卡记录${target}${phase ? `: ${phase}` : ''}. ${counts.length ? `记录状态：${counts.join(', ')}. ` : ''}请先回对应 SBC 的批量购买窗口核对并恢复；若该 SBC 已下架，请保留记录并导出诊断。本次未投入材料。`;
   }
   const messages = {
+    FC27_STREAMLINED_IDENTITY_CONFLICT: '库存中有重复的卡片物品编号或无法识别的卡片。请在 FSU 使用 Reload Data 后重新生成方案。',
+    FC27_STREAMLINED_INVENTORY_RELOAD_FAILED: 'FSU 库存重载未成功。请在 FSU 点击 Reload Data，等待加载完成后重新生成方案。',
     FC27_STREAMLINED_EXTERNAL_SELECTION_CHANGED: '所选卡、Club 前置卡或材料设置已变化，请刷新列表后重新选择；未移动或贡献。',
     FC27_STREAMLINED_EXTERNAL_SELECTION_INVALID: '请选择当前列表中可用的外部卡。',
     FC27_STREAMLINED_EXTERNAL_SELECTION_LEGACY: '旧预览会多消耗同版本的卡。请结束旧贡献余批（如有），再回到 Transfer / Unassigned 重新选卡。',
@@ -169,7 +173,7 @@ export function streamlinedExecutionMessage(reason, recovery = null, protection 
     FC27_STREAMLINED_PROTECTION_UNVERIFIED: '锁卡或当前主阵容信息尚未核验，请先打开 EA 主阵容，再返回生成方案；未投入新材料。',
     FC27_STREAMLINED_POLICY_CHANGED: '选材设置已变化，旧方案未继续投入。请生成新方案并确认执行；已确认积分保留，旧记录会先归档，未完成的纯库存批次可重新规划。',
     FC27_STREAMLINED_MATERIAL_CHANGED: '选中材料已变化或受到锁卡/主阵容保护，已停止；请核对记录后重新生成方案。',
-    FC27_STREAMLINED_MATERIAL_MISSING: 'EA 库存中缺少本批选定的卡片。此次贡献尚未发出。购卡方案请点“核对并恢复”，再选“结束本方案”以当前库存重新规划。',
+    FC27_STREAMLINED_MATERIAL_MISSING: 'EA 库存中缺少本批选定的卡片，本批尚未贡献。请点“核对并恢复”检查已购卡和移卡记录；仅库存方案可重新生成。',
     FC27_STREAMLINED_PURCHASE_RESTARTED: '本方案已结束。EA 积分和已花金币已保留，已入库的卡回到库存选卡范围。请点“生成方案”规划剩余积分，并核对新预算。',
     FC27_STREAMLINED_MATERIALIZE_MOVE_REJECTED: '外部卡移入 Club 被原生接口拒绝，本批尚未贡献。此前已确认的贡献保留；请点击“核对并恢复”检查剩余批次。',
     FC27_STREAMLINED_MATERIALIZE_DUPLICATE_METADATA_UNVERIFIED: '外部卡的重复标记无法安全更新，本次未移动该卡。此前已确认的贡献保留；请刷新原生 Transfer / Unassigned 列表后核对并恢复。',
@@ -413,8 +417,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
           add(output, 'div', streamlinedMarketMessage(result)).className = 'result-summary';
           if (result.marketError) add(output, 'small', `补卡候选读取失败：${result.marketError}`);
         } else if (result.reason) {
-          add(output, 'div', `未生成方案：${['FC27_STREAMLINED_PROTECTION_UNVERIFIED', 'FC27_STREAMLINED_FSU_NOT_READY'].includes(result.reason)
-            ? streamlinedExecutionMessage(result.reason, null, result.protectionFailure) : result.reason}`).className = 'result-summary';
+          add(output, 'div', `未生成方案：${streamlinedExecutionMessage(result.reason, null, result.protectionFailure)}`).className = 'result-summary';
           if (['FC27_STREAMLINED_PROTECTION_UNVERIFIED', 'FC27_STREAMLINED_FSU_NOT_READY'].includes(result.reason)) add(output, 'small', `${result.reason}${result.protectionFailure?.phase ? ` · ${result.protectionFailure.phase}` : ''}`);
         }
         return;
@@ -439,8 +442,9 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       const updateInventoryReview = () => {
         inventoryList.replaceChildren();
         const rows = streamlinedInventoryPreview(result.plan, [...selected], result.record);
-        const remaining = rows.filter(item => !item.consumed).length, consumed = rows.length - remaining;
-        inventorySummary.textContent = `本方案将消耗的现有库存卡：${number(remaining)} 张${consumed ? ` · 已消耗 ${number(consumed)} 张` : ''}`;
+        const consumed = rows.filter(item => item.consumed).length, missing = rows.filter(item => item.missing).length;
+        const remaining = rows.length - consumed - missing;
+        inventorySummary.textContent = `本方案将消耗的现有库存卡：${number(remaining)} 张${consumed ? ` · 已消耗 ${number(consumed)} 张` : ''}${missing ? ` · 库存缺失，已跳过 ${number(missing)} 张` : ''}`;
         node('review-stock').textContent = `库存 ${number(remaining)} 张（查看）`; node('review-stock').hidden = false;
         if (!rows.length) { add(inventoryList, 'small', '当前路线/已选批次不消耗现有库存卡。'); return; }
         if (result.plan.policy?.protectFsuLockedPlayers !== true || result.plan.policy?.protectActiveSquad !== true) {
@@ -452,7 +456,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
           add(row, 'strong', number(item.rating));
           const text = add(row, 'div'); add(text, 'strong', item.name ?? `版本 ${item.definitionId}（姓名未取得）`);
           const pile = { club: 'Club', storage: 'SBC 仓库', unassigned: '未分配 → Club', transfer: '转会列表 → Club' }[item.pile] ?? '来源未核验';
-          add(text, 'small', `${pile} · ${number(item.points)} 分 · ${item.price == null ? '估值未知' : `估值 ${number(item.price)} 金币`} · ${item.consumed ? '已消耗' : '将消耗'}`);
+          add(text, 'small', `${pile} · ${number(item.points)} 分 · ${item.price == null ? '估值未知' : `估值 ${number(item.price)} 金币`} · ${item.missing ? '库存缺失，已跳过' : item.consumed ? '已消耗' : '将消耗'}`);
         }
         if (rows.length > 50) {
           add(inventoryList, 'small', `显示 ${inventoryPage * 50 + 1}–${Math.min((inventoryPage + 1) * 50, rows.length)} / ${rows.length} 张`);
@@ -477,7 +481,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
         if (scope) {
           const pool = add(output, 'details'), rows = scope.groups.flatMap(group => group.items);
           add(pool, 'summary', `授权市场替代池：${number(rows.length)} 个版本`);
-          add(pool, 'small', '同评分、同积分有至少三个版本报价时，低于第三低报价的版本各按一张估算。买不到时按已授权预算和单卡上限换卡，同批可一起贡献。库存仅使用清单中选定的卡。');
+          add(pool, 'small', '同评分、同积分有至少三个版本报价时，低于第三低报价的版本各按一张估算。买不到时按已授权预算和单卡上限换卡，同批可一起贡献。库存仅使用清单中选定的卡。直接贡献的 Club 或 SBC 仓库卡确认缺失时，先贡献其余已就绪材料，再用本池补分。');
           for (const item of rows) add(pool, 'small', `${item.name ?? `版本 ${item.definitionId}`} · ${item.rating} OVR · ${number(item.points)} 分 · 估价 ${number(item.price)} · 上限 ${number(item.purchaseMaxBuy)} 金币`);
         }
       }
@@ -646,6 +650,11 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       const result = await session.plan(config(), { onProgress: p => {
         if (serial !== opened) return;
         const bar = shadow.querySelector('progress');
+        if (p.phase === 'inventory-reload') {
+          bar.removeAttribute('value');
+          node('status').textContent = '发现库存卡片标识冲突，正在通过 FSU 重新加载 Club 和 SBC 仓库…';
+          return;
+        }
         const stage = p.phase === 'market-quotes' && p.refresh ? '刷新过期补卡报价'
           : { quotes: '库存报价', 'replan-club': '重读 Club 库存', catalog: '候选分组', 'market-validation': '核对候选积分', 'market-quotes': '补卡报价' }[p.phase];
         bar.max = stage ? p.total || 1 : p.maxNodes || 1;

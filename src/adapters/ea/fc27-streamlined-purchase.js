@@ -141,6 +141,10 @@ export async function createFc27StreamlinedPurchaseAdapter(root, { plan, persist
       lock: { acquire: async () => () => {} }, now, onDiagnostic: contributionDiagnostic }).execute(batchPlan,
       { approved: true, fingerprint: batchPlan.fingerprint, batchIndices: [0], allowPartial: true },
       { ...callbacks, stopped: () => callbacks.stopped?.() === true || expired(), restartRejected: true });
+    if (plan.execution?.purchaseScope && result.status === 'blocked' && result.missingStockIds?.length
+        && result.record?.plan.fingerprint === batchPlan.fingerprint && isUnsentStreamlinedJournal(result.record)) {
+      return { confirmed: false, notDispatched: true, reason: result.reason, missingStockIds: result.missingStockIds };
+    }
     if (result.status === 'stopped' && result.record?.plan.fingerprint === batchPlan.fingerprint) {
       if (isUnsentStreamlinedJournal(result.record)) return { confirmed: false, notDispatched: true, stopped: true };
       // A STOP after dispatch is deferred through durable receipt/readback.
@@ -208,13 +212,17 @@ export async function createFc27StreamlinedPurchaseAdapter(root, { plan, persist
       assertLiveTarget();
       const page = locateFc27StreamlinedPage(root), challenge = projectFc27StreamlinedChallenge(page, origin);
       const items = material.map(row => row.item), score = items.reduce((sum, item) => sum + item.points, 0);
+      // On reload, distinguish this run's stock-only wave from an independent
+      // inventory plan even after its unsent outer marker has been cleared.
+      const stockRun = plan.execution?.purchaseScope && items.every(item => !item.purchaseReceipt) ? currentRecord.operationId : null;
       const progress = { target: challenge.targetScore, submitted: currentRecord.submittedScore, added: score,
         total: currentRecord.submittedScore + score, remaining: Math.max(0, challenge.targetScore - currentRecord.submittedScore - score),
         excess: Math.max(0, currentRecord.submittedScore + score - challenge.targetScore), reached: currentRecord.submittedScore + score >= challenge.targetScore };
       return createStreamlinedPlan({ context: origin, challenge: { ...challenge, submittedScore: currentRecord.submittedScore,
         remainingScore: Math.max(0, challenge.targetScore - currentRecord.submittedScore) }, policy: plan.policy,
-        ...(plan.execution?.replannedAfter ? { execution: { purchaseAttempts: plan.execution.purchaseAttempts,
-          partialWaitMs: plan.execution.partialWaitMs, replannedAfter: plan.execution.replannedAfter } } : {}),
+        ...(stockRun || plan.execution?.replannedAfter ? { execution: { purchaseAttempts: plan.execution.purchaseAttempts,
+          partialWaitMs: plan.execution.partialWaitMs, ...(stockRun ? { purchaseOperationId: stockRun } : {}),
+          ...(plan.execution.replannedAfter ? { replannedAfter: plan.execution.replannedAfter } : {}) } } : {}),
         result: { status: progress.reached ? 'ready' : 'partial', items, batches: [items], score, progress,
           purchaseCost: 0, materialValue: items.every(item => integer(item.price, 1, 15000000))
             ? items.reduce((sum, item) => sum + item.price, 0) : null, searchComplete: true } });

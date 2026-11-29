@@ -148,6 +148,9 @@ it('lists each physical stock copy, binds market previews to the frozen route an
   const before = structuredClone(plan);
   expect(streamlinedInventoryPreview(plan, [])).toEqual([{ ...stock, consumed: false }, { ...second, consumed: false }]);
   expect(streamlinedInventoryPreview(plan, [], { consumedIds: [11] }).map(item => item.consumed)).toEqual([true, false]);
+  expect(streamlinedInventoryPreview(plan, [], { entries: [{ itemId: 11, state: 'missing' }] })[0])
+    .toMatchObject({ missing: true, consumed: false });
+  expect(streamlinedExecutionProgress({ phase: 'stock-missing', missingStock: 1 })).toContain('已跳过缺失库存 1 张');
   expect(plan).toEqual(before);
 });
 

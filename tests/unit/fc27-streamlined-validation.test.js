@@ -92,10 +92,10 @@ function purchasedSetup({ receipt = true, maxRating = 82, marketMaxRating = 99 }
 it.each([[1, 1], [2, 0]])('classifies missing entity %i using the selected plan receipt', async (id, bought) => {
   const f = purchasedSetup();
   f.selected = f.selected.filter(item => item.id !== id);
-  await expect(createFc27StreamlinedValidator(f.root, { createTransport: transportFor(f) })
-    .verify(f.plan, f.batch, 0)).rejects.toMatchObject({ evidence: {
-      purchasedMissingCount: bought, stockMissingCount: 1 - bought, exactFallback: true,
-    } });
+  const error = await createFc27StreamlinedValidator(f.root, { createTransport: transportFor(f) })
+    .verify(f.plan, f.batch, 0).catch(error => error);
+  expect(error.evidence).toMatchObject({ purchasedMissingCount: bought, stockMissingCount: 1 - bought, exactFallback: true });
+  expect(error.missingStockIds).toEqual(bought ? undefined : [id]);
 });
 
 it('allows an exact verified purchased 84 above stock range 82 without changing its real rating', async () => {

@@ -129,6 +129,25 @@ export function projectFc27StreamlinedItem(item, root, pile, protection = readFc
     duplicateId: ownData(item, 'duplicateId'), name, price: null, source: 'inventory' });
 }
 
+export async function reloadFc27StreamlinedInventory(root, check) {
+  check();
+  const events = root.events, base = root.info?.base;
+  if (typeof events?.reloadPlayers !== 'function' || base?.initialized !== true) fail('INVENTORY_RELOAD_FAILED');
+  // FSU coalesces concurrent loads. Let startup finish before requesting a
+  // forced refresh, or a provisional startup result could stand in for it.
+  try {
+    if (base.reloadPlayersPromise) await base.reloadPlayersPromise;
+    check();
+    if (root.events !== events || root.info?.base !== base) fail('INVENTORY_RELOAD_FAILED');
+    const ok = await events.reloadPlayers({ reason: 'streamlined-identity-conflict', forceReset: true, showLoader: false });
+    if (ok !== true) fail('INVENTORY_RELOAD_FAILED');
+  } catch {
+    check();
+    fail('INVENTORY_RELOAD_FAILED');
+  }
+  check();
+}
+
 export function readFc27StreamlinedInputs(root, settings = {}, freshClub) {
   const page = locateFc27StreamlinedPage(root);
   if (!page) fail('PAGE_UNAVAILABLE');
@@ -159,10 +178,15 @@ export function readFc27StreamlinedInputs(root, settings = {}, freshClub) {
     for (const item of values(raw, 20000)) {
       rawByPile[pile]++;
       if (!isFc27PlayerItem(item)) { skippedNonPlayerByPile[pile]++; continue; }
-      if (entities.has(item.id)) fail('IDENTITY_CONFLICT');
-      entities.set(item.id, item);
+      const duplicate = entities.has(item.id);
+      if (duplicate || !integer(ownData(item, 'id'), 1) || !integer(ownData(item, 'definitionId'), 1)) {
+        const previous = duplicate ? inventory.find(row => row.id === item.id)?.pile : undefined;
+        throw Object.assign(Error('FC27_STREAMLINED_IDENTITY_CONFLICT'), { inventoryConflict: {
+          source: pile, phase: previous ?? pile, mismatch: duplicate ? 'duplicate-item' : 'invalid-identity' } });
+      }
       const projected = projectFc27StreamlinedItem(item, root, pile, policy);
       if (!projected) fail('IDENTITY_CONFLICT');
+      entities.set(item.id, item);
       inventory.push(projected);
       inventoryByPile[pile]++;
       if (projected.tradeable === true) inventoryTradeability.tradeable++;

@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { executionRuntime } from '../helpers/fc27-execution-runtime.js';
-import { locateFc27StreamlinedPage, readFc27StreamlinedInputs, inspectFc27Streamlined, createFc27StreamlinedMatcher,
+import { locateFc27StreamlinedPage, readFc27StreamlinedInputs, reloadFc27StreamlinedInventory, inspectFc27Streamlined, createFc27StreamlinedMatcher,
   readFc27StreamlinedProtection, assertFc27StreamlinedPolicy } from '../../src/adapters/ea/fc27-streamlined-read.js';
 import { challenge as fixtureChallenge } from '../helpers/streamlined.js';
 import { inspectStreamlined } from '../../scripts/browser-inspection/streamlined-inspection.mjs';
@@ -135,6 +135,58 @@ function zeroSquadRuntime() {
   f.root.info.lock = [4];
   return { ...f, squad };
 }
+
+it.each(['resolved', 'same version', 'persistent', 'failed', 'cancelled', 'changed', 'invalid identity'])(
+  'plans from verified local piles after a Club/Storage identity conflict: %s', async scenario => {
+    const { root, challenge, calls } = runtime();
+    challenge.scoreRequirement = 20;
+    let origin = readFc27StreamlinedInputs(root);
+    const club = root.repositories.Item.club.items._collection;
+    const duplicate = { ...club[1], id: scenario === 'same version' ? 501 : 1 };
+    root.repositories.Item.storage = { _collection: { copy: duplicate } };
+    if (scenario === 'invalid identity') duplicate.id = 0;
+    const log = { record: vi.fn() }, onProgress = vi.fn();
+    const session = createFc27StreamlinedSession({ inspect: () => ({ context: origin.context, challenge: origin.challenge }),
+      readInputs: config => readFc27StreamlinedInputs(root, config),
+      reloadInventory: check => reloadFc27StreamlinedInventory(root, check), diagnosticLog: log,
+      get: async () => null, set: async () => { throw Error('Unexpected write'); } });
+    root.events = { reloadPlayers: vi.fn(async () => {
+      if (scenario === 'failed') return false;
+      if (scenario === 'cancelled') session.stop();
+      if (scenario === 'changed') origin = { ...origin, challenge: { ...origin.challenge, id: 99 } };
+      if (scenario !== 'persistent') root.repositories.Item.storage._collection = {};
+      return true;
+    }) };
+    const result = await session.plan({ objective: 'inventory-first', mode: 'inventory', sources: ['club','storage'] }, { onProgress });
+    expect(root.events.reloadPlayers).toHaveBeenCalledTimes(scenario === 'same version' ? 0 : 1);
+    if (scenario !== 'same version') {
+      expect(root.events.reloadPlayers).toHaveBeenCalledWith(expect.objectContaining({ forceReset: true }));
+      expect(onProgress).toHaveBeenCalledWith(expect.objectContaining({ phase: 'inventory-reload' }));
+    }
+    const reason = { persistent: 'IDENTITY_CONFLICT', failed: 'INVENTORY_RELOAD_FAILED',
+      cancelled: 'CANCELLED', changed: 'CONTEXT_CHANGED' }[scenario];
+    if (reason) expect(result.reason).toBe(`FC27_STREAMLINED_${reason}`);
+    else expect(result.plan.items.length).toBeGreaterThan(0);
+    expect(calls).toEqual([]);
+  });
+
+it('waits for an existing FSU load and rechecks cancellation before triggering the forced reload', async () => {
+  for (const cancel of [false, true]) {
+    const { root } = runtime();
+    let finish, stopped = false;
+    root.info.base.reloadPlayersPromise = new Promise(resolve => { finish = resolve; });
+    root.events = { reloadPlayers: vi.fn(async () => true) };
+    const pending = reloadFc27StreamlinedInventory(root, () => {
+      if (stopped) throw Error('FC27_STREAMLINED_CANCELLED');
+    });
+    expect(root.events.reloadPlayers).not.toHaveBeenCalled();
+    stopped = cancel;
+    finish(true);
+    if (cancel) await expect(pending).rejects.toThrow('FC27_STREAMLINED_CANCELLED');
+    else await pending;
+    expect(root.events.reloadPlayers).toHaveBeenCalledTimes(cancel ? 0 : 1);
+  }
+});
 
 function inactiveSquadSession() {
   const { root, squad } = zeroSquadRuntime();

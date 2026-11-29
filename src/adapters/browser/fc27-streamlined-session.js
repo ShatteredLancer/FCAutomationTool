@@ -13,7 +13,7 @@ import { readStreamlinedExternalRows, planStreamlinedExternalSelection } from '.
 // Execution is optional and only entered through the separate contribution action.
 // Public quotes are read only on Solve,
 // deduplicated by version, using the account's single purchase price source.
-export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad = null, readClubForReplan, readMarketCandidates = null, get, set, prices, diagnosticLog = null,
+export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad = null, reloadInventory, readClubForReplan, readMarketCandidates = null, get, set, prices, diagnosticLog = null,
   now = () => Date.now(), schedule, createExecution = null } = {}) {
   const settings = createStreamlinedSettings({ get, set });
   let busy = false, stopRequested = false, preview = null, activeExecution = null, routePreview = null, planningRun = 0;
@@ -330,14 +330,32 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
           if (stopRequested || run !== planningRun) { preview = null; fail('CANCELLED'); }
           return { ...recovered.preview, ...recovered, recoveryAttempted: true, resumedPurchase: !!recovered.preview };
         }
-        let freshClub;
-        if (retired === 'user-replanned' && config.sources.includes('club') && config.mode !== 'market') {
-          const check = () => { unchanged(origin); if (stopRequested || run !== planningRun) fail('CANCELLED'); };
-          progress({ phase: 'replan-club', completed: 0, total: 0 });
-          freshClub = await readClubForReplan(check, (completed, total) => progress({ phase: 'replan-club', completed, total }));
-          check();
+        const checkRun = () => { unchanged(origin); if (stopRequested || run !== planningRun) fail('CANCELLED'); };
+        const readInventory = async () => {
+          let freshClub;
+          if (retired === 'user-replanned' && config.sources.includes('club') && config.mode !== 'market') {
+            progress({ phase: 'replan-club', completed: 0, total: 0 });
+            freshClub = await readClubForReplan(checkRun, (completed, total) => progress({ phase: 'replan-club', completed, total }));
+            checkRun();
+          }
+          return withRosterRefresh(origin, () => readInputs(config, freshClub));
+        };
+        let rawInput;
+        try { rawInput = await readInventory(); }
+        catch (error) {
+          const conflict = error?.inventoryConflict;
+          if (error?.message !== 'FC27_STREAMLINED_IDENTITY_CONFLICT' || !conflict || !reloadInventory
+              || ![conflict.source, conflict.phase].every(pile => ['club', 'storage'].includes(pile))) throw error;
+          const target = { setId: origin.challenge.setId, challengeId: origin.challenge.id };
+          log({ event: 'inventory-reload', status: 'started', ...target, ...conflict });
+          progress({ phase: 'inventory-reload' });
+          checkRun();
+          await reloadInventory(checkRun);
+          checkRun();
+          rawInput = await readInventory();
+          log({ event: 'inventory-reload', status: 'verified', ...target });
         }
-        const rawInput = await withRosterRefresh(origin, () => readInputs(config, freshClub)); rawInput.assertCurrent();
+        rawInput.assertCurrent();
         await purchaseJournal.assertAvailable(origin.context, origin.challenge);
         const reserved = new Set(await purchaseJournal.reservedIds(origin.context));
         const input = { ...rawInput, inventory: rawInput.inventory.filter(item => !reserved.has(item.id)) };
@@ -603,7 +621,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         const reason = /^FC27_[A-Z0-9_]+$/.test(error?.message) ? error.message : 'FC27_STREAMLINED_PLAN_UNAVAILABLE';
         const protectionFailure = reason === 'FC27_STREAMLINED_PROTECTION_UNVERIFIED'
           ? normalizeStreamlinedProtectionFailure(error.evidence) : null;
-        log({ status: 'blocked', reason, ...protectionFailure });
+        log({ status: 'blocked', reason, ...protectionFailure, ...error?.inventoryConflict });
         return { status: stopRequested ? 'cancelled' : 'blocked', reason, liveExecutionEnabled: false,
           ...(protectionFailure ? { protectionFailure } : {}) };
       } finally { busy = false; }

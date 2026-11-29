@@ -68,7 +68,7 @@ export function canRestartStreamlinedPurchase(record, inner) {
 // Redacted audit only. Missing legacy/foreign fields stay unknown, not zero.
 export function streamlinedPurchaseAudit(record) {
   if (!Array.isArray(record?.entries) || !Array.isArray(record.consumedIds)
-      || record.entries.some(entry => !['ready', 'waiting', 'buy-pending', 'bought', 'move-pending', 'club', 'rejected', 'consumed'].includes(entry?.state))) return {};
+      || record.entries.some(entry => !['ready', 'waiting', 'buy-pending', 'bought', 'move-pending', 'club', 'rejected', 'consumed', 'missing'].includes(entry?.state))) return {};
   const pendingWriteCount = Number(!!record.contribution)
     + record.entries.filter(entry => ['buy-pending', 'move-pending'].includes(entry.state)).length;
   const unconsumedPurchaseCount = record.entries.filter(entry => entry.source === 'market'
@@ -123,15 +123,18 @@ export function validateStreamlinedPurchase(record, context) {
   for (const entry of record.entries) {
     const group = record.route.groups[entry.groupIndex];
     if (!group || typeof entry.key !== 'string' || keys.has(entry.key)
-        || !['ready', 'waiting', 'buy-pending', 'bought', 'move-pending', 'club', 'rejected', 'consumed'].includes(entry.state)
+        || !['ready', 'waiting', 'buy-pending', 'bought', 'move-pending', 'club', 'rejected', 'consumed', 'missing'].includes(entry.state)
         || !integer(entry.definitionId, 1) || !group.items.some(i => i.definitionId === entry.definitionId)
         || !integer(entry.groupIndex, 0, record.route.groups.length - 1)
         || entry.source !== group.source) fail('PURCHASE_JOURNAL_INVALID');
     keys.add(entry.key);
+    if (entry.state === 'missing' && (record.schema !== 2 || entry.source !== 'inventory')) fail('PURCHASE_JOURNAL_INVALID');
     if (entry.source === 'inventory') {
+      const selected = group.items.slice(0, group.quantity).find(item => item.id === entry.itemId && item.definitionId === entry.definitionId);
       if (!integer(entry.itemId, 1) || entry.price !== null || entry.cap !== null || entry.tradeId !== null
-          || !group.items.slice(0, group.quantity).some(item => item.id === entry.itemId && item.definitionId === entry.definitionId)
-          || !['ready', 'consumed'].includes(entry.state) || items.has(entry.itemId)) fail('PURCHASE_JOURNAL_INVALID');
+          || !selected || entry.state === 'missing' && (!['club', 'storage'].includes(selected.pile) || selected.replaceWith
+            || selected.executionPile && selected.executionPile !== selected.pile)
+          || !['ready', 'consumed', 'missing'].includes(entry.state) || items.has(entry.itemId)) fail('PURCHASE_JOURNAL_INVALID');
       items.add(entry.itemId); continue;
     }
     if (['buy-pending', 'bought', 'move-pending', 'club', 'consumed', 'rejected'].includes(entry.state)) {

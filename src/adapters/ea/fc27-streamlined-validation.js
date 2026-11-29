@@ -95,6 +95,13 @@ export function createFc27StreamlinedValidator(root, { now = () => Date.now(),
           stockMissingCount: missing.filter(ref => !purchasedIds.has(ref.id)).length,
           purchasedMissingCount: missing.filter(ref => purchasedIds.has(ref.id)).length,
           ...(exactFallback ? { exactFallback: true } : {}) };
+        // Keep physical identities out of diagnostics. Only a direct batch can
+        // be rebuilt here: external cards may already have a move in flight.
+        if ((exactFallback || phase === 'selected-storage-read') && !error.evidence.purchasedMissingCount
+            && plan.batches[batch.index].every(item => ['club', 'storage'].includes(item.pile)
+              && (!item.executionPile || item.executionPile === item.pile) && !item.replaceWith)) {
+          error.missingStockIds = missing.map(ref => ref.id);
+        }
         throw error;
       };
       for (let offset = 0; offset < ids.length; offset += 50) {

@@ -44166,7 +44166,15 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     return route.groups.map((group) => plan.route.groups.find((selected) => selected.key === group.key)?.quantity ?? 0);
   }
   function streamlinedDemandRoute(record) {
-    return record.demand ? { ...record.route, groups: record.route.groups.map((group, index) => ({ ...group, quantity: record.demand[index] })) } : record.route;
+    if (!record.demand) return record.route;
+    const missing = new Set(record.entries.filter((entry) => entry.state === "missing").map((entry) => entry.itemId));
+    return { ...record.route, groups: record.route.groups.map((group, index) => ({
+      ...group,
+      quantity: record.demand[index],
+      ...missing.size && group.source === "inventory" ? {
+        items: group.items.slice(0, group.quantity).filter((item2) => !missing.has(item2.id))
+      } : {}
+    })) };
   }
   async function replanStreamlinedPurchaseDemand(record, { heldDefinitions = [], blockedDefinitions = [], now, stopped } = {}) {
     const scope2 = record.plan.execution?.purchaseScope;
@@ -44560,7 +44568,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     });
   }
   function streamlinedPurchaseAudit(record) {
-    if (!Array.isArray(record?.entries) || !Array.isArray(record.consumedIds) || record.entries.some((entry) => !["ready", "waiting", "buy-pending", "bought", "move-pending", "club", "rejected", "consumed"].includes(entry?.state))) return {};
+    if (!Array.isArray(record?.entries) || !Array.isArray(record.consumedIds) || record.entries.some((entry) => !["ready", "waiting", "buy-pending", "bought", "move-pending", "club", "rejected", "consumed", "missing"].includes(entry?.state))) return {};
     const pendingWriteCount = Number(!!record.contribution) + record.entries.filter((entry) => ["buy-pending", "move-pending"].includes(entry.state)).length;
     const unconsumedPurchaseCount = record.entries.filter((entry) => entry.source === "market" && ["buy-pending", "bought", "move-pending", "club"].includes(entry.state)).length;
     return {
@@ -44589,10 +44597,12 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     let spent = 0;
     for (const entry of record.entries) {
       const group = record.route.groups[entry.groupIndex];
-      if (!group || typeof entry.key !== "string" || keys2.has(entry.key) || !["ready", "waiting", "buy-pending", "bought", "move-pending", "club", "rejected", "consumed"].includes(entry.state) || !integer7(entry.definitionId, 1) || !group.items.some((i) => i.definitionId === entry.definitionId) || !integer7(entry.groupIndex, 0, record.route.groups.length - 1) || entry.source !== group.source) fail11("PURCHASE_JOURNAL_INVALID");
+      if (!group || typeof entry.key !== "string" || keys2.has(entry.key) || !["ready", "waiting", "buy-pending", "bought", "move-pending", "club", "rejected", "consumed", "missing"].includes(entry.state) || !integer7(entry.definitionId, 1) || !group.items.some((i) => i.definitionId === entry.definitionId) || !integer7(entry.groupIndex, 0, record.route.groups.length - 1) || entry.source !== group.source) fail11("PURCHASE_JOURNAL_INVALID");
       keys2.add(entry.key);
+      if (entry.state === "missing" && (record.schema !== 2 || entry.source !== "inventory")) fail11("PURCHASE_JOURNAL_INVALID");
       if (entry.source === "inventory") {
-        if (!integer7(entry.itemId, 1) || entry.price !== null || entry.cap !== null || entry.tradeId !== null || !group.items.slice(0, group.quantity).some((item2) => item2.id === entry.itemId && item2.definitionId === entry.definitionId) || !["ready", "consumed"].includes(entry.state) || items.has(entry.itemId)) fail11("PURCHASE_JOURNAL_INVALID");
+        const selected = group.items.slice(0, group.quantity).find((item2) => item2.id === entry.itemId && item2.definitionId === entry.definitionId);
+        if (!integer7(entry.itemId, 1) || entry.price !== null || entry.cap !== null || entry.tradeId !== null || !selected || entry.state === "missing" && (!["club", "storage"].includes(selected.pile) || selected.replaceWith || selected.executionPile && selected.executionPile !== selected.pile) || !["ready", "consumed", "missing"].includes(entry.state) || items.has(entry.itemId)) fail11("PURCHASE_JOURNAL_INVALID");
         items.add(entry.itemId);
         continue;
       }
@@ -48661,10 +48671,11 @@ ${version ?? ""}`;
     const market = plan?.route?.groups?.some((group) => group.source === "market");
     const selected = new Set((market || indices === null ? plan?.items ?? [] : indices.flatMap((index) => plan?.batches?.[index] ?? [])).map((item2) => item2.id));
     const consumed = new Set(record?.consumedIds ?? []);
+    const missing = new Set(record?.entries?.filter((entry) => entry.state === "missing").map((entry) => entry.itemId));
     record?.batches?.forEach((batch, index) => {
       if (batch.state === "confirmed") for (const item2 of plan?.batches?.[index] ?? []) consumed.add(item2.id);
     });
-    return (plan?.items ?? []).filter((item2) => item2.source === "inventory" && (selected.has(item2.id) || consumed.has(item2.id))).map((item2) => ({ ...item2, consumed: consumed.has(item2.id) }));
+    return (plan?.items ?? []).filter((item2) => item2.source === "inventory" && (selected.has(item2.id) || consumed.has(item2.id))).map((item2) => ({ ...item2, consumed: consumed.has(item2.id), ...missing.has(item2.id) ? { missing: true } : {} }));
   }
   function streamlinedExecutionProgress(p = {}) {
     const stages = {
@@ -48690,6 +48701,7 @@ ${version ?? ""}`;
       recovery: "\u6838\u5BF9\u5DF2\u6709\u6267\u884C\u8BB0\u5F55",
       "batch-cooldown": "\u5DF2\u786E\u8BA4\u4E0A\u4E00\u6279\uFF0C\u6279\u6B21\u95F4\u51B7\u5374",
       "progress-backoff": "\u8BFB\u53D6\u8FDB\u5EA6\u6682\u672A\u6210\u529F\uFF0C\u9000\u907F\u540E\u91CD\u8BD5",
+      "stock-missing": "\u5DF2\u8DF3\u8FC7\u7F3A\u5931\u5E93\u5B58\uFF0C\u91CD\u65B0\u6838\u5BF9\u5269\u4F59\u6750\u6599",
       replanning: "\u6309\u5DF2\u786E\u8BA4\u79EF\u5206\u5728\u539F\u6388\u6743\u5185\u91CD\u7B97\u5269\u4F59\u65B9\u6848",
       "search-result": "\u672C\u6B21\u641C\u7D22\u5B8C\u6210",
       "checking-holdings": "\u6838\u5BF9 Club \u7248\u672C\u6301\u6709",
@@ -48710,6 +48722,8 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
 \u5916\u90E8\u5361 ${number4(p.completed)} / ${number4(p.materialTotal)} \u5F20`;
     if (p.phase === "replanning" && p.excludedUnavailable > 0) text7 += `
 \u5DF2\u8DF3\u8FC7 ${number4(p.excludedUnavailable)} \u4E2A\u9650\u4EF7\u5185\u65E0\u8D27\u7684\u7248\u672C`;
+    if (p.missingStock > 0) text7 += `
+\u5DF2\u8DF3\u8FC7\u7F3A\u5931\u5E93\u5B58 ${number4(p.missingStock)} \u5F20`;
     if (p.phase === "progress-backoff") text7 += `
 \u51C6\u5907\u7B2C ${number4(p.attempt + 1)} / ${number4(p.attemptLimit)} \u6B21\u8BFB\u53D6 \xB7 \u7B49\u5F85 ${number4(Math.ceil(p.waitMs / 1e3))} \u79D2`;
     return text7;
@@ -48767,6 +48781,8 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       return `\u5F53\u524D\u8D26\u53F7\u6709\u5F85\u6838\u5BF9\u7684 Puzzle \u8D2D\u5361\u8BB0\u5F55${target}${phase ? `: ${phase}` : ""}. ${counts.length ? `\u8BB0\u5F55\u72B6\u6001\uFF1A${counts.join(", ")}. ` : ""}\u8BF7\u5148\u56DE\u5BF9\u5E94 SBC \u7684\u6279\u91CF\u8D2D\u4E70\u7A97\u53E3\u6838\u5BF9\u5E76\u6062\u590D\uFF1B\u82E5\u8BE5 SBC \u5DF2\u4E0B\u67B6\uFF0C\u8BF7\u4FDD\u7559\u8BB0\u5F55\u5E76\u5BFC\u51FA\u8BCA\u65AD\u3002\u672C\u6B21\u672A\u6295\u5165\u6750\u6599\u3002`;
     }
     const messages2 = {
+      FC27_STREAMLINED_IDENTITY_CONFLICT: "\u5E93\u5B58\u4E2D\u6709\u91CD\u590D\u7684\u5361\u7247\u7269\u54C1\u7F16\u53F7\u6216\u65E0\u6CD5\u8BC6\u522B\u7684\u5361\u7247\u3002\u8BF7\u5728 FSU \u4F7F\u7528 Reload Data \u540E\u91CD\u65B0\u751F\u6210\u65B9\u6848\u3002",
+      FC27_STREAMLINED_INVENTORY_RELOAD_FAILED: "FSU \u5E93\u5B58\u91CD\u8F7D\u672A\u6210\u529F\u3002\u8BF7\u5728 FSU \u70B9\u51FB Reload Data\uFF0C\u7B49\u5F85\u52A0\u8F7D\u5B8C\u6210\u540E\u91CD\u65B0\u751F\u6210\u65B9\u6848\u3002",
       FC27_STREAMLINED_EXTERNAL_SELECTION_CHANGED: "\u6240\u9009\u5361\u3001Club \u524D\u7F6E\u5361\u6216\u6750\u6599\u8BBE\u7F6E\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u5217\u8868\u540E\u91CD\u65B0\u9009\u62E9\uFF1B\u672A\u79FB\u52A8\u6216\u8D21\u732E\u3002",
       FC27_STREAMLINED_EXTERNAL_SELECTION_INVALID: "\u8BF7\u9009\u62E9\u5F53\u524D\u5217\u8868\u4E2D\u53EF\u7528\u7684\u5916\u90E8\u5361\u3002",
       FC27_STREAMLINED_EXTERNAL_SELECTION_LEGACY: "\u65E7\u9884\u89C8\u4F1A\u591A\u6D88\u8017\u540C\u7248\u672C\u7684\u5361\u3002\u8BF7\u7ED3\u675F\u65E7\u8D21\u732E\u4F59\u6279\uFF08\u5982\u6709\uFF09\uFF0C\u518D\u56DE\u5230 Transfer / Unassigned \u91CD\u65B0\u9009\u5361\u3002",
@@ -48800,7 +48816,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       FC27_STREAMLINED_PROTECTION_UNVERIFIED: "\u9501\u5361\u6216\u5F53\u524D\u4E3B\u9635\u5BB9\u4FE1\u606F\u5C1A\u672A\u6838\u9A8C\uFF0C\u8BF7\u5148\u6253\u5F00 EA \u4E3B\u9635\u5BB9\uFF0C\u518D\u8FD4\u56DE\u751F\u6210\u65B9\u6848\uFF1B\u672A\u6295\u5165\u65B0\u6750\u6599\u3002",
       FC27_STREAMLINED_POLICY_CHANGED: "\u9009\u6750\u8BBE\u7F6E\u5DF2\u53D8\u5316\uFF0C\u65E7\u65B9\u6848\u672A\u7EE7\u7EED\u6295\u5165\u3002\u8BF7\u751F\u6210\u65B0\u65B9\u6848\u5E76\u786E\u8BA4\u6267\u884C\uFF1B\u5DF2\u786E\u8BA4\u79EF\u5206\u4FDD\u7559\uFF0C\u65E7\u8BB0\u5F55\u4F1A\u5148\u5F52\u6863\uFF0C\u672A\u5B8C\u6210\u7684\u7EAF\u5E93\u5B58\u6279\u6B21\u53EF\u91CD\u65B0\u89C4\u5212\u3002",
       FC27_STREAMLINED_MATERIAL_CHANGED: "\u9009\u4E2D\u6750\u6599\u5DF2\u53D8\u5316\u6216\u53D7\u5230\u9501\u5361/\u4E3B\u9635\u5BB9\u4FDD\u62A4\uFF0C\u5DF2\u505C\u6B62\uFF1B\u8BF7\u6838\u5BF9\u8BB0\u5F55\u540E\u91CD\u65B0\u751F\u6210\u65B9\u6848\u3002",
-      FC27_STREAMLINED_MATERIAL_MISSING: "EA \u5E93\u5B58\u4E2D\u7F3A\u5C11\u672C\u6279\u9009\u5B9A\u7684\u5361\u7247\u3002\u6B64\u6B21\u8D21\u732E\u5C1A\u672A\u53D1\u51FA\u3002\u8D2D\u5361\u65B9\u6848\u8BF7\u70B9\u201C\u6838\u5BF9\u5E76\u6062\u590D\u201D\uFF0C\u518D\u9009\u201C\u7ED3\u675F\u672C\u65B9\u6848\u201D\u4EE5\u5F53\u524D\u5E93\u5B58\u91CD\u65B0\u89C4\u5212\u3002",
+      FC27_STREAMLINED_MATERIAL_MISSING: "EA \u5E93\u5B58\u4E2D\u7F3A\u5C11\u672C\u6279\u9009\u5B9A\u7684\u5361\u7247\uFF0C\u672C\u6279\u5C1A\u672A\u8D21\u732E\u3002\u8BF7\u70B9\u201C\u6838\u5BF9\u5E76\u6062\u590D\u201D\u68C0\u67E5\u5DF2\u8D2D\u5361\u548C\u79FB\u5361\u8BB0\u5F55\uFF1B\u4EC5\u5E93\u5B58\u65B9\u6848\u53EF\u91CD\u65B0\u751F\u6210\u3002",
       FC27_STREAMLINED_PURCHASE_RESTARTED: "\u672C\u65B9\u6848\u5DF2\u7ED3\u675F\u3002EA \u79EF\u5206\u548C\u5DF2\u82B1\u91D1\u5E01\u5DF2\u4FDD\u7559\uFF0C\u5DF2\u5165\u5E93\u7684\u5361\u56DE\u5230\u5E93\u5B58\u9009\u5361\u8303\u56F4\u3002\u8BF7\u70B9\u201C\u751F\u6210\u65B9\u6848\u201D\u89C4\u5212\u5269\u4F59\u79EF\u5206\uFF0C\u5E76\u6838\u5BF9\u65B0\u9884\u7B97\u3002",
       FC27_STREAMLINED_MATERIALIZE_MOVE_REJECTED: "\u5916\u90E8\u5361\u79FB\u5165 Club \u88AB\u539F\u751F\u63A5\u53E3\u62D2\u7EDD\uFF0C\u672C\u6279\u5C1A\u672A\u8D21\u732E\u3002\u6B64\u524D\u5DF2\u786E\u8BA4\u7684\u8D21\u732E\u4FDD\u7559\uFF1B\u8BF7\u70B9\u51FB\u201C\u6838\u5BF9\u5E76\u6062\u590D\u201D\u68C0\u67E5\u5269\u4F59\u6279\u6B21\u3002",
       FC27_STREAMLINED_MATERIALIZE_DUPLICATE_METADATA_UNVERIFIED: "\u5916\u90E8\u5361\u7684\u91CD\u590D\u6807\u8BB0\u65E0\u6CD5\u5B89\u5168\u66F4\u65B0\uFF0C\u672C\u6B21\u672A\u79FB\u52A8\u8BE5\u5361\u3002\u6B64\u524D\u5DF2\u786E\u8BA4\u7684\u8D21\u732E\u4FDD\u7559\uFF1B\u8BF7\u5237\u65B0\u539F\u751F Transfer / Unassigned \u5217\u8868\u540E\u6838\u5BF9\u5E76\u6062\u590D\u3002",
@@ -49215,7 +49231,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
           add3(output2, "div", streamlinedMarketMessage(result)).className = "result-summary";
           if (result.marketError) add3(output2, "small", `\u8865\u5361\u5019\u9009\u8BFB\u53D6\u5931\u8D25\uFF1A${result.marketError}`);
         } else if (result.reason) {
-          add3(output2, "div", `\u672A\u751F\u6210\u65B9\u6848\uFF1A${["FC27_STREAMLINED_PROTECTION_UNVERIFIED", "FC27_STREAMLINED_FSU_NOT_READY"].includes(result.reason) ? streamlinedExecutionMessage(result.reason, null, result.protectionFailure) : result.reason}`).className = "result-summary";
+          add3(output2, "div", `\u672A\u751F\u6210\u65B9\u6848\uFF1A${streamlinedExecutionMessage(result.reason, null, result.protectionFailure)}`).className = "result-summary";
           if (["FC27_STREAMLINED_PROTECTION_UNVERIFIED", "FC27_STREAMLINED_FSU_NOT_READY"].includes(result.reason)) add3(output2, "small", `${result.reason}${result.protectionFailure?.phase ? ` \xB7 ${result.protectionFailure.phase}` : ""}`);
         }
         return;
@@ -49244,8 +49260,9 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       const updateInventoryReview = () => {
         inventoryList.replaceChildren();
         const rows = streamlinedInventoryPreview(result.plan, [...selected], result.record);
-        const remaining = rows.filter((item2) => !item2.consumed).length, consumed = rows.length - remaining;
-        inventorySummary.textContent = `\u672C\u65B9\u6848\u5C06\u6D88\u8017\u7684\u73B0\u6709\u5E93\u5B58\u5361\uFF1A${number4(remaining)} \u5F20${consumed ? ` \xB7 \u5DF2\u6D88\u8017 ${number4(consumed)} \u5F20` : ""}`;
+        const consumed = rows.filter((item2) => item2.consumed).length, missing = rows.filter((item2) => item2.missing).length;
+        const remaining = rows.length - consumed - missing;
+        inventorySummary.textContent = `\u672C\u65B9\u6848\u5C06\u6D88\u8017\u7684\u73B0\u6709\u5E93\u5B58\u5361\uFF1A${number4(remaining)} \u5F20${consumed ? ` \xB7 \u5DF2\u6D88\u8017 ${number4(consumed)} \u5F20` : ""}${missing ? ` \xB7 \u5E93\u5B58\u7F3A\u5931\uFF0C\u5DF2\u8DF3\u8FC7 ${number4(missing)} \u5F20` : ""}`;
         node("review-stock").textContent = `\u5E93\u5B58 ${number4(remaining)} \u5F20\uFF08\u67E5\u770B\uFF09`;
         node("review-stock").hidden = false;
         if (!rows.length) {
@@ -49263,7 +49280,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
           const text7 = add3(row, "div");
           add3(text7, "strong", item2.name ?? `\u7248\u672C ${item2.definitionId}\uFF08\u59D3\u540D\u672A\u53D6\u5F97\uFF09`);
           const pile = { club: "Club", storage: "SBC \u4ED3\u5E93", unassigned: "\u672A\u5206\u914D \u2192 Club", transfer: "\u8F6C\u4F1A\u5217\u8868 \u2192 Club" }[item2.pile] ?? "\u6765\u6E90\u672A\u6838\u9A8C";
-          add3(text7, "small", `${pile} \xB7 ${number4(item2.points)} \u5206 \xB7 ${item2.price == null ? "\u4F30\u503C\u672A\u77E5" : `\u4F30\u503C ${number4(item2.price)} \u91D1\u5E01`} \xB7 ${item2.consumed ? "\u5DF2\u6D88\u8017" : "\u5C06\u6D88\u8017"}`);
+          add3(text7, "small", `${pile} \xB7 ${number4(item2.points)} \u5206 \xB7 ${item2.price == null ? "\u4F30\u503C\u672A\u77E5" : `\u4F30\u503C ${number4(item2.price)} \u91D1\u5E01`} \xB7 ${item2.missing ? "\u5E93\u5B58\u7F3A\u5931\uFF0C\u5DF2\u8DF3\u8FC7" : item2.consumed ? "\u5DF2\u6D88\u8017" : "\u5C06\u6D88\u8017"}`);
         }
         if (rows.length > 50) {
           add3(inventoryList, "small", `\u663E\u793A ${inventoryPage * 50 + 1}\u2013${Math.min((inventoryPage + 1) * 50, rows.length)} / ${rows.length} \u5F20`);
@@ -49296,7 +49313,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         if (scope2) {
           const pool = add3(output, "details"), rows = scope2.groups.flatMap((group) => group.items);
           add3(pool, "summary", `\u6388\u6743\u5E02\u573A\u66FF\u4EE3\u6C60\uFF1A${number4(rows.length)} \u4E2A\u7248\u672C`);
-          add3(pool, "small", "\u540C\u8BC4\u5206\u3001\u540C\u79EF\u5206\u6709\u81F3\u5C11\u4E09\u4E2A\u7248\u672C\u62A5\u4EF7\u65F6\uFF0C\u4F4E\u4E8E\u7B2C\u4E09\u4F4E\u62A5\u4EF7\u7684\u7248\u672C\u5404\u6309\u4E00\u5F20\u4F30\u7B97\u3002\u4E70\u4E0D\u5230\u65F6\u6309\u5DF2\u6388\u6743\u9884\u7B97\u548C\u5355\u5361\u4E0A\u9650\u6362\u5361\uFF0C\u540C\u6279\u53EF\u4E00\u8D77\u8D21\u732E\u3002\u5E93\u5B58\u4EC5\u4F7F\u7528\u6E05\u5355\u4E2D\u9009\u5B9A\u7684\u5361\u3002");
+          add3(pool, "small", "\u540C\u8BC4\u5206\u3001\u540C\u79EF\u5206\u6709\u81F3\u5C11\u4E09\u4E2A\u7248\u672C\u62A5\u4EF7\u65F6\uFF0C\u4F4E\u4E8E\u7B2C\u4E09\u4F4E\u62A5\u4EF7\u7684\u7248\u672C\u5404\u6309\u4E00\u5F20\u4F30\u7B97\u3002\u4E70\u4E0D\u5230\u65F6\u6309\u5DF2\u6388\u6743\u9884\u7B97\u548C\u5355\u5361\u4E0A\u9650\u6362\u5361\uFF0C\u540C\u6279\u53EF\u4E00\u8D77\u8D21\u732E\u3002\u5E93\u5B58\u4EC5\u4F7F\u7528\u6E05\u5355\u4E2D\u9009\u5B9A\u7684\u5361\u3002\u76F4\u63A5\u8D21\u732E\u7684 Club \u6216 SBC \u4ED3\u5E93\u5361\u786E\u8BA4\u7F3A\u5931\u65F6\uFF0C\u5148\u8D21\u732E\u5176\u4F59\u5DF2\u5C31\u7EEA\u6750\u6599\uFF0C\u518D\u7528\u672C\u6C60\u8865\u5206\u3002");
           for (const item2 of rows) add3(pool, "small", `${item2.name ?? `\u7248\u672C ${item2.definitionId}`} \xB7 ${item2.rating} OVR \xB7 ${number4(item2.points)} \u5206 \xB7 \u4F30\u4EF7 ${number4(item2.price)} \xB7 \u4E0A\u9650 ${number4(item2.purchaseMaxBuy)} \u91D1\u5E01`);
         }
       }
@@ -49498,6 +49515,11 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         const result = await session2.plan(config2(), { onProgress: (p) => {
           if (serial !== opened) return;
           const bar = shadow.querySelector("progress");
+          if (p.phase === "inventory-reload") {
+            bar.removeAttribute("value");
+            node("status").textContent = "\u53D1\u73B0\u5E93\u5B58\u5361\u7247\u6807\u8BC6\u51B2\u7A81\uFF0C\u6B63\u5728\u901A\u8FC7 FSU \u91CD\u65B0\u52A0\u8F7D Club \u548C SBC \u4ED3\u5E93\u2026";
+            return;
+          }
           const stage = p.phase === "market-quotes" && p.refresh ? "\u5237\u65B0\u8FC7\u671F\u8865\u5361\u62A5\u4EF7" : { quotes: "\u5E93\u5B58\u62A5\u4EF7", "replan-club": "\u91CD\u8BFB Club \u5E93\u5B58", catalog: "\u5019\u9009\u5206\u7EC4", "market-validation": "\u6838\u5BF9\u5019\u9009\u79EF\u5206", "market-quotes": "\u8865\u5361\u62A5\u4EF7" }[p.phase];
           bar.max = stage ? p.total || 1 : p.maxNodes || 1;
           bar.value = stage ? p.completed : p.nodes;
@@ -49794,6 +49816,7 @@ ${detail.join(" \xB7 ")}`;
     inspect,
     readInputs,
     refreshSquad = null,
+    reloadInventory,
     readClubForReplan,
     readMarketCandidates = null,
     get,
@@ -50247,17 +50270,34 @@ ${detail.join(" \xB7 ")}`;
             }
             return { ...recovered2.preview, ...recovered2, recoveryAttempted: true, resumedPurchase: !!recovered2.preview };
           }
-          let freshClub;
-          if (retired === "user-replanned" && config2.sources.includes("club") && config2.mode !== "market") {
-            const check2 = () => {
-              unchanged(origin);
-              if (stopRequested || run !== planningRun) fail11("CANCELLED");
-            };
-            progress({ phase: "replan-club", completed: 0, total: 0 });
-            freshClub = await readClubForReplan(check2, (completed, total) => progress({ phase: "replan-club", completed, total }));
-            check2();
+          const checkRun = () => {
+            unchanged(origin);
+            if (stopRequested || run !== planningRun) fail11("CANCELLED");
+          };
+          const readInventory = async () => {
+            let freshClub;
+            if (retired === "user-replanned" && config2.sources.includes("club") && config2.mode !== "market") {
+              progress({ phase: "replan-club", completed: 0, total: 0 });
+              freshClub = await readClubForReplan(checkRun, (completed, total) => progress({ phase: "replan-club", completed, total }));
+              checkRun();
+            }
+            return withRosterRefresh(origin, () => readInputs(config2, freshClub));
+          };
+          let rawInput;
+          try {
+            rawInput = await readInventory();
+          } catch (error2) {
+            const conflict = error2?.inventoryConflict;
+            if (error2?.message !== "FC27_STREAMLINED_IDENTITY_CONFLICT" || !conflict || !reloadInventory || ![conflict.source, conflict.phase].every((pile) => ["club", "storage"].includes(pile))) throw error2;
+            const target = { setId: origin.challenge.setId, challengeId: origin.challenge.id };
+            log({ event: "inventory-reload", status: "started", ...target, ...conflict });
+            progress({ phase: "inventory-reload" });
+            checkRun();
+            await reloadInventory(checkRun);
+            checkRun();
+            rawInput = await readInventory();
+            log({ event: "inventory-reload", status: "verified", ...target });
           }
-          const rawInput = await withRosterRefresh(origin, () => readInputs(config2, freshClub));
           rawInput.assertCurrent();
           await purchaseJournal.assertAvailable(origin.context, origin.challenge);
           const reserved = new Set(await purchaseJournal.reservedIds(origin.context));
@@ -50693,7 +50733,7 @@ ${detail.join(" \xB7 ")}`;
         } catch (error2) {
           const reason = /^FC27_[A-Z0-9_]+$/.test(error2?.message) ? error2.message : "FC27_STREAMLINED_PLAN_UNAVAILABLE";
           const protectionFailure = reason === "FC27_STREAMLINED_PROTECTION_UNVERIFIED" ? normalizeStreamlinedProtectionFailure(error2.evidence) : null;
-          log({ status: "blocked", reason, ...protectionFailure });
+          log({ status: "blocked", reason, ...protectionFailure, ...error2?.inventoryConflict });
           return {
             status: stopRequested ? "cancelled" : "blocked",
             reason,
@@ -51489,6 +51529,22 @@ ${detail.join(" \xB7 ")}`;
       source: "inventory"
     });
   }
+  async function reloadFc27StreamlinedInventory(root, check) {
+    check();
+    const events = root.events, base = root.info?.base;
+    if (typeof events?.reloadPlayers !== "function" || base?.initialized !== true) fail11("INVENTORY_RELOAD_FAILED");
+    try {
+      if (base.reloadPlayersPromise) await base.reloadPlayersPromise;
+      check();
+      if (root.events !== events || root.info?.base !== base) fail11("INVENTORY_RELOAD_FAILED");
+      const ok = await events.reloadPlayers({ reason: "streamlined-identity-conflict", forceReset: true, showLoader: false });
+      if (ok !== true) fail11("INVENTORY_RELOAD_FAILED");
+    } catch {
+      check();
+      fail11("INVENTORY_RELOAD_FAILED");
+    }
+    check();
+  }
   function readFc27StreamlinedInputs(root, settings = {}, freshClub) {
     const page = locateFc27StreamlinedPage(root);
     if (!page) fail11("PAGE_UNAVAILABLE");
@@ -51523,10 +51579,18 @@ ${detail.join(" \xB7 ")}`;
           skippedNonPlayerByPile[pile]++;
           continue;
         }
-        if (entities.has(item2.id)) fail11("IDENTITY_CONFLICT");
-        entities.set(item2.id, item2);
+        const duplicate = entities.has(item2.id);
+        if (duplicate || !integer7(ownData(item2, "id"), 1) || !integer7(ownData(item2, "definitionId"), 1)) {
+          const previous = duplicate ? inventory.find((row) => row.id === item2.id)?.pile : void 0;
+          throw Object.assign(Error("FC27_STREAMLINED_IDENTITY_CONFLICT"), { inventoryConflict: {
+            source: pile,
+            phase: previous ?? pile,
+            mismatch: duplicate ? "duplicate-item" : "invalid-identity"
+          } });
+        }
         const projected2 = projectFc27StreamlinedItem(item2, root, pile, policy);
         if (!projected2) fail11("IDENTITY_CONFLICT");
+        entities.set(item2.id, item2);
         inventory.push(projected2);
         inventoryByPile[pile]++;
         if (projected2.tradeable === true) inventoryTradeability.tradeable++;
@@ -51713,6 +51777,9 @@ ${detail.join(" \xB7 ")}`;
             purchasedMissingCount: missing.filter((ref) => purchasedIds.has(ref.id)).length,
             ...exactFallback ? { exactFallback: true } : {}
           };
+          if ((exactFallback || phase === "selected-storage-read") && !error2.evidence.purchasedMissingCount && plan.batches[batch.index].every((item2) => ["club", "storage"].includes(item2.pile) && (!item2.executionPile || item2.executionPile === item2.pile) && !item2.replaceWith)) {
+            error2.missingStockIds = missing.map((ref) => ref.id);
+          }
           throw error2;
         };
         for (let offset = 0; offset < ids2.length; offset += 50) {
@@ -53255,6 +53322,7 @@ ${detail.join(" \xB7 ")}`;
           status: "blocked",
           ...failureDetail(error2),
           ...error2.recovery ? { recovery: error2.recovery } : {},
+          ...phase === "validation" && error2.message === "FC27_STREAMLINED_MATERIAL_MISSING" && Array.isArray(error2.missingStockIds) ? { missingStockIds: error2.missingStockIds } : {},
           ...phase === "replacement" ? { replacementPending: true } : {},
           ...["validation", "replacement"].includes(phase) && record?.plan?.fingerprint === plan.fingerprint ? { record } : {}
         };
@@ -53590,6 +53658,9 @@ ${detail.join(" \xB7 ")}`;
         { approved: true, fingerprint: batchPlan.fingerprint, batchIndices: [0], allowPartial: true },
         { ...callbacks, stopped: () => callbacks.stopped?.() === true || expired(), restartRejected: true }
       );
+      if (plan.execution?.purchaseScope && result.status === "blocked" && result.missingStockIds?.length && result.record?.plan.fingerprint === batchPlan.fingerprint && isUnsentStreamlinedJournal(result.record)) {
+        return { confirmed: false, notDispatched: true, reason: result.reason, missingStockIds: result.missingStockIds };
+      }
       if (result.status === "stopped" && result.record?.plan.fingerprint === batchPlan.fingerprint) {
         if (isUnsentStreamlinedJournal(result.record)) return { confirmed: false, notDispatched: true, stopped: true };
         if (result.record.batches.length === 1 && result.record.batches[0].state === "confirmed" && integer7(result.record.submittedScore, batchPlan.challenge.submittedScore + 1)) {
@@ -53682,6 +53753,7 @@ ${detail.join(" \xB7 ")}`;
         assertLiveTarget();
         const page = locateFc27StreamlinedPage(root), challenge = projectFc27StreamlinedChallenge(page, origin);
         const items = material.map((row) => row.item), score2 = items.reduce((sum2, item2) => sum2 + item2.points, 0);
+        const stockRun = plan.execution?.purchaseScope && items.every((item2) => !item2.purchaseReceipt) ? currentRecord.operationId : null;
         const progress = {
           target: challenge.targetScore,
           submitted: currentRecord.submittedScore,
@@ -53699,10 +53771,11 @@ ${detail.join(" \xB7 ")}`;
             remainingScore: Math.max(0, challenge.targetScore - currentRecord.submittedScore)
           },
           policy: plan.policy,
-          ...plan.execution?.replannedAfter ? { execution: {
+          ...stockRun || plan.execution?.replannedAfter ? { execution: {
             purchaseAttempts: plan.execution.purchaseAttempts,
             partialWaitMs: plan.execution.partialWaitMs,
-            replannedAfter: plan.execution.replannedAfter
+            ...stockRun ? { purchaseOperationId: stockRun } : {},
+            ...plan.execution.replannedAfter ? { replannedAfter: plan.execution.replannedAfter } : {}
           } } : {},
           result: {
             status: progress.reached ? "ready" : "partial",
@@ -53876,6 +53949,7 @@ ${detail.join(" \xB7 ")}`;
             remainingQuantity: record && streamlinedDemandRoute(record).groups.reduce((n, g, i) => n + Math.max(0, g.quantity - (record.fulfilled[i] ?? 0) - record.entries.filter((e) => e.groupIndex === i && ["ready", "bought", "move-pending", "club"].includes(e.state)).length), 0),
             batchNumber: (record?.confirmedBatches ?? 0) + (phase === "confirmed" ? 0 : 1),
             contributed: record?.consumedIds.length ?? 0,
+            missingStock: record?.entries.filter((entry) => entry.state === "missing").length ?? 0,
             excludedUnavailable: record?.supplyMisses?.length ?? 0,
             remainingScore: Math.max(0, (record?.challenge.targetScore ?? 0) - (record?.submittedScore ?? 0)),
             ...extra
@@ -54023,7 +54097,9 @@ ${detail.join(" \xB7 ")}`;
             groupIndex: readyEntries[index]?.groupIndex,
             item: row
           }).filter((row) => Number.isSafeInteger(row.groupIndex) && row.item).slice(0, record.challenge.selectionLimit);
-          if (!ready.length && record.plan.execution?.purchaseScope && record.confirmedBatches > 0 && record.supplyMisses?.length) {
+          const hasMissingStock = record.entries.some((entry) => entry.state === "missing");
+          const contributeReadyFirst = hasMissingStock && ready.length > 0;
+          if (!ready.length && record.plan.execution?.purchaseScope && (hasMissingStock || record.confirmedBatches > 0 && record.supplyMisses?.length)) {
             const demand = await replanStreamlinedPurchaseDemand(record, { ...state, blockedDefinitions, now, stopped: () => stopped });
             await check();
             if (demand && !same6(demand, record.demand)) {
@@ -54049,7 +54125,7 @@ ${detail.join(" \xB7 ")}`;
           let searchFailure = null, budgetBlocked = false, replans = 0;
           let replaceMissing = false;
           let lastBought = now(), boughtThisWave = 0;
-          while (!stopped) {
+          while (!stopped && !contributeReadyFirst) {
             const next = nextStreamlinedWave(streamlinedDemandRoute(record), {
               ...state,
               ready: material,
@@ -54178,10 +54254,10 @@ ${detail.join(" \xB7 ")}`;
           if (!material.length) {
             const held = state.heldDefinitions ?? [];
             const remainingGroups = streamlinedDemandRoute(record).groups.filter((group, i) => group.source === "market" && group.quantity > record.fulfilled[i]);
-            const pauseReason = state.freeSlots === 0 ? "FC27_STREAMLINED_PURCHASE_CAPACITY_FULL" : budgetBlocked ? "FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT" : remainingGroups.length && remainingGroups.every((group) => group.items.every((item2) => held.includes(item2.definitionId))) ? "FC27_STREAMLINED_PURCHASE_VERSION_HELD" : searchFailure ?? "FC27_STREAMLINED_PURCHASE_NO_SUPPLY";
+            const pauseReason = state.freeSlots === 0 ? "FC27_STREAMLINED_PURCHASE_CAPACITY_FULL" : budgetBlocked || hasMissingStock && record.budget - record.spent < 150 ? "FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT" : remainingGroups.length && remainingGroups.every((group) => group.items.every((item2) => held.includes(item2.definitionId))) ? "FC27_STREAMLINED_PURCHASE_VERSION_HELD" : searchFailure ?? "FC27_STREAMLINED_PURCHASE_NO_SUPPLY";
             return { status: "paused", reason: pauseReason, record };
           }
-          if ((wave.purchases.length || boughtThisWave > 0) && material.length < record.challenge.selectionLimit && material.reduce((sum2, r) => sum2 + r.item.points, record.submittedScore) < record.challenge.targetScore) {
+          if (!contributeReadyFirst && (wave.purchases.length || boughtThisWave > 0) && material.length < record.challenge.selectionLimit && material.reduce((sum2, r) => sum2 + r.item.points, record.submittedScore) < record.challenge.targetScore) {
             const canGrow = nextStreamlinedWave(streamlinedDemandRoute(record), {
               ...state,
               ready: material,
@@ -54216,6 +54292,18 @@ ${detail.join(" \xB7 ")}`;
             stopped: () => stopped
           });
           if (result?.notDispatched === true) {
+            if (result.missingStockIds && result.reason === "FC27_STREAMLINED_MATERIAL_MISSING") {
+              const missing = new Set(result.missingStockIds);
+              const selected = material.filter(({ item: item2 }) => missing.has(item2.id));
+              if (record.schema !== 2 || !missing.size || selected.length !== result.missingStockIds.length || selected.length !== missing.size || selected.some(({ item: item2, groupIndex }) => item2.purchaseReceipt || !record.entries.some((entry) => entry.source === "inventory" && entry.state === "ready" && entry.groupIndex === groupIndex && entry.itemId === item2.id && entry.definitionId === item2.definitionId))) {
+                return unsettledContribution(result);
+              }
+              const demand = [...record.demand];
+              for (const { groupIndex } of selected) demand[groupIndex]--;
+              record = await journal.write({ ...record, contribution: null, demand, entries: record.entries.map((entry) => missing.has(entry.itemId) ? { ...entry, state: "missing" } : entry) });
+              report("stock-missing");
+              continue;
+            }
             record.contribution = null;
             await save();
             if (stopped || result.stopped) return { status: "stopped", record };
@@ -54550,7 +54638,7 @@ ${detail.join(" \xB7 ")}`;
         if (!saved || await marketJournal.isRetired(saved)) return { status: "absent" };
         const current2 = await persistence.journal.read(context);
         const sameTarget3 = saved.challenge.setId === challenge.setId && saved.challenge.id === challenge.id;
-        const independentStock = sameTarget3 && current2 && current2.plan.challenge.setId === challenge.setId && current2.plan.challenge.id === challenge.id && isStreamlinedStockPlan(current2.plan) && streamlinedPurchaseContributionPlan(saved)?.fingerprint !== current2.plan.fingerprint;
+        const independentStock = sameTarget3 && current2 && current2.plan.challenge.setId === challenge.setId && current2.plan.challenge.id === challenge.id && isStreamlinedStockPlan(current2.plan) && current2.plan.execution?.purchaseOperationId !== saved.operationId && streamlinedPurchaseContributionPlan(saved)?.fingerprint !== current2.plan.fingerprint;
         if (!sameTarget3 || saved.challenge.targetScore !== challenge.targetScore || independentStock) {
           const pending3 = streamlinedPurchaseNeedsRecovery(saved), audit = streamlinedPurchaseAudit(saved);
           const recovery = {
@@ -55253,6 +55341,7 @@ ${detail.join(" \xB7 ")}`;
       return { context, challenge: projectFc27StreamlinedChallenge(page, context) };
     },
     readInputs: (settings, club) => readFc27StreamlinedInputs(unsafeWindow, settings, club),
+    reloadInventory: (check) => reloadFc27StreamlinedInventory(unsafeWindow, check),
     readClubForReplan: async (assertCurrent, onProgress) => {
       const inventory = createFc27GalleryListingInventory(unsafeWindow, { assertCurrent });
       await inventory.scanPlayers({ onProgress });

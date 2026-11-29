@@ -55,6 +55,10 @@ async function fixture({ fault = null, innerState = 'rejected', reloadDelta = nu
       purchaseScope: createStreamlinedPurchaseScope(original) } });
   const get = async (key, fallback) => structuredClone(memory.get(key) ?? fallback);
   const set = async (key, value) => {
+    if (fault === 'skip-checkpoint' && !fired && key === streamlinedPurchaseKey(context)) {
+      const row = await decodeStoredValue(value);
+      if (row.entries.some(entry => entry.state === 'missing')) { fired = true; throw Error('checkpoint interrupted'); }
+    }
     if (fault === 'outer-checkpoint' && !fired && key === streamlinedPurchaseKey(context)) {
       const row = await decodeStoredValue(value);
       if (!row.contribution && row.consumedIds.length > 6) { fired = true; throw Error('synthetic outer checkpoint failure'); }
@@ -173,18 +177,50 @@ async function fixture({ fault = null, innerState = 'rejected', reloadDelta = nu
       moves: moves.length, contributedIds: contributions.flat(), held }) };
 }
 
-it('ends a checked plan for this SBC, releases its two Club purchases and fences the old approval across reload', async () => {
-  const f = await fixture();
+async function withMissingClubStock(f, { exhaustedBudget = false, thirdPurchase = false } = {}) {
   const previous = await f.outer.read(f.context);
   const stock = previous.entries.find(row => row.source === 'inventory');
   stock.state = 'ready';
   previous.consumedIds = previous.consumedIds.filter(id => id !== stock.itemId);
   previous.fulfilled[stock.groupIndex]--;
-  previous.budget = previous.spent;
+  previous.supplyMisses = [204, 205, 206, 207];
+  if (thirdPurchase) {
+    const purchased = previous.entries.find(entry => entry.itemId === 101);
+    previous.entries.push({ ...purchased, key: 'market:103', itemId: 103, definitionId: 203, tradeId: '7103' });
+    previous.spent += purchased.price;
+    const raw = { id: 103, resourceId: 203 };
+    f.f.state.players.push(raw);
+    f.f.root.repositories.Item.club.items._collection[103] = f.f.root.factories.Item.createItem(raw);
+  }
+  if (exhaustedBudget) previous.budget = previous.spent;
   await f.outer.write(previous);
-  const before = f.report();
   const club = f.f.root.repositories.Item.club.items._collection;
   club[stock.itemId] = f.f.root.factories.Item.createItem({ id: stock.itemId, resourceId: stock.definitionId });
+  return { previous, stock };
+}
+
+it.each([false, true])('skips freshly missing stock and contributes the ready purchases first (exhausted budget %s)', async exhausted => {
+  const f = await fixture(), { previous, stock } = await withMissingClubStock(f, { exhaustedBudget: exhausted, thirdPurchase: true });
+  const approval = { approved: true, fingerprint: f.plan.fingerprint, budget: previous.budget };
+  const result = await finishNativeIo((await f.execution()).purchase(f.plan, approval));
+  expect(result).toMatchObject(exhausted ? { status: 'paused', reason: 'FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT' } : { status: 'completed' });
+  expect(f.contributions[0]).toEqual([101, 102, 103]);
+  expect(result.record.entries.find(e => e.itemId === stock.itemId).state).toBe('missing');
+  expect(result.record.consumedIds).not.toContain(stock.itemId);
+  expect(new Set(f.contributions.flat()).size).toBe(f.contributions.flat().length);
+  expect(result.record.spent).toBe(previous.spent + f.report().spentNew);
+  expect(result.record.spent).toBeLessThanOrEqual(previous.budget);
+  expect(result.record.submittedScore).toBe(10550 + f.contributions.flat().length * 830);
+  const before = f.report(), reloaded = await f.execution();
+  await finishNativeIo(reloaded.recoverPurchase(f.plan.challenge));
+  expect(f.report()).toEqual(before);
+  await finishNativeIo(reloaded.purchase(f.plan, approval));
+  expect(f.report()).toEqual(before);
+});
+
+it('ends a checked plan for this SBC, releases its two Club purchases and fences the old approval across reload', async () => {
+  const f = await fixture(), { previous } = await withMissingClubStock(f, { exhaustedBudget: true });
+  const before = f.report();
   const readClubForReplan = vi.fn(async check => {
     check(); return f.f.state.players.map(raw => f.f.root.factories.Item.createItem(raw));
   });
@@ -194,11 +230,6 @@ it('ends a checked plan for this SBC, releases its two Club purchases and fences
     readInputs: (config, freshClub) => readFc27StreamlinedInputs(f.f.root, config, freshClub),
   });
   const originalSession = session();
-  const missing = await finishNativeIo((await f.execution()).purchase(f.plan, {
-    approved: true, fingerprint: f.plan.fingerprint, budget: previous.budget,
-  }));
-  expect(missing).toMatchObject({ reason: 'FC27_STREAMLINED_MATERIAL_MISSING' });
-  expect(f.report()).toEqual(before);
   const recovery = await finishNativeIo(originalSession.recover());
   expect(recovery).toMatchObject({ status: 'recovered', historyAction: { canArchive: true, kind: 'restart' } });
   const challenge = readFc27StreamlinedInputs(f.f.root).challenge;
@@ -221,6 +252,57 @@ it('ends a checked plan for this SBC, releases its two Club purchases and fences
   const approval = { fingerprint: next.plan.fingerprint, batchIndices: [0], allowPartial: true };
   expect(await finishNativeIo(newSession.contribute(approval))).toMatchObject({ status: 'partial', record: { submittedScore: 12210 } });
   expect(f.buys).toHaveLength(0); expect(f.contributions.flat().sort()).toEqual([101, 102]);
+});
+
+it('resumes a previously unsent missing-stock wave after reload, honoring stop before the first contribution', async () => {
+  const f = await fixture({ fault: 'skip-checkpoint' });
+  const { previous, stock } = await withMissingClubStock(f, { thirdPurchase: true });
+  const approval = { approved: true, fingerprint: f.plan.fingerprint, budget: previous.budget };
+  const before = f.report();
+  const failed = await finishNativeIo((await f.execution()).purchase(f.plan, approval));
+  expect(failed).toMatchObject({ status: 'recovery-required', reason: 'FC27_STREAMLINED_PURCHASE_JOURNAL_WRITE_FAILED' });
+  const old = await f.outer.read(f.context);
+  expect(old.contribution.material).toHaveLength(4);
+  expect(old.entries.find(entry => entry.itemId === stock.itemId).state).toBe('ready');
+  expect((await f.inner.read(f.context)).batches[0].state).toBe('waiting');
+  const resumed = await f.execution();
+  expect(await finishNativeIo(resumed.recoverPurchase(f.plan.challenge))).toMatchObject({ status: 'recovered' });
+  const stopped = await finishNativeIo(resumed.purchase(f.plan, approval, {
+    onProgress: row => { if (row.phase === 'stock-missing') resumed.stop(); },
+  }));
+  expect(stopped).toMatchObject({ status: 'stopped', record: { contribution: null, spent: previous.spent } });
+  expect(stopped.record.entries.find(entry => entry.itemId === stock.itemId).state).toBe('missing');
+  expect(f.report()).toEqual(before);
+  const reloaded = await f.execution();
+  expect(await finishNativeIo(reloaded.recoverPurchase(f.plan.challenge))).toMatchObject({ status: 'recovered' });
+  expect(f.report()).toEqual(before);
+  expect((await finishNativeIo(reloaded.purchase(f.plan, approval))).status).toBe('completed');
+  expect(f.contributions[0]).toEqual([101, 102, 103]);
+  expect(f.events.some(row => 'missingStockIds' in row)).toBe(false);
+});
+
+it('reopens the purchase plan when all materials in its last unsent wave were stock', async () => {
+  const f = await fixture();
+  await withMissingClubStock(f, { exhaustedBudget: true });
+  const record = await f.outer.read(f.context);
+  for (const entry of record.entries.filter(entry => entry.state === 'club')) {
+    entry.state = 'consumed';
+    record.consumedIds.push(entry.itemId);
+    record.fulfilled[entry.groupIndex]++;
+  }
+  f.f.state.players = [];
+  await f.outer.write(record);
+  const execution = await f.execution(), approval = { approved: true, fingerprint: f.plan.fingerprint, budget: record.budget };
+  const stopped = await finishNativeIo(execution.purchase(f.plan, approval, {
+    onProgress: row => { if (row.phase === 'stock-missing') execution.stop(); },
+  }));
+  expect(stopped).toMatchObject({ status: 'stopped', record: { contribution: null, spent: record.spent } });
+  const reloaded = await f.execution();
+  expect(await finishNativeIo(reloaded.recoverPurchase(f.plan.challenge)))
+    .toMatchObject({ status: 'recovered', record: { operationId: record.operationId } });
+  expect(await finishNativeIo(reloaded.purchase(f.plan, approval)))
+    .toMatchObject({ status: 'paused', reason: 'FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT' });
+  expect(f.buys).toHaveLength(0); expect(f.contributions).toHaveLength(0);
 });
 
 it('rejects restarting after a concurrent journal change and keeps unknown contributions recoverable', async () => {

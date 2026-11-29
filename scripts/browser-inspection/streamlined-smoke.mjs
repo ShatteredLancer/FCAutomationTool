@@ -555,7 +555,13 @@ async function exerciseStreamlinedOwnedRecipe(page) {
       readMarketCandidates: async () => ({ market: [[901, 830, 800, 84], [902, 5500, 5200, 87]]
         .map(([definitionId, points, price, rating]) => a.safeItem({ source: 'market', definitionId,
           points, price, rating, quote: quote(definitionId, price) })) }) });
-    globalThis.streamlinedMount = a.mountFc27StreamlinedPanel({ document: globalThis.document, session,
+    const preview = { ...session, async plan(...args) {
+      const result = await session.plan(...args);
+      if (!globalThis.showSkippedStock) return result;
+      return { ...result, record: { plan: result.plan, consumedIds: [101], entries: [{ itemId: 100, state: 'missing' }],
+        submittedScore: 830, budget: 6000, spent: 0 } };
+    } };
+    globalThis.streamlinedMount = a.mountFc27StreamlinedPanel({ document: globalThis.document, session: preview,
       readTarget: () => ({ anchor: globalThis.document.getElementById('native'), setId: c.setId, challengeId: c.id }) });
   });
   await page.getByRole('button', { name: 'FCAT 积分解题', exact: true }).click();
@@ -577,6 +583,11 @@ async function exerciseStreamlinedOwnedRecipe(page) {
     await page.locator('[data-review-stock]').click();
     await page.screenshot({ path: `artifacts/fc27-browser/streamlined-owned-recipe-${width}.png` });
   }
+  await page.evaluate(() => { globalThis.showSkippedStock = true; });
+  await page.getByRole('button', { name: '生成方案', exact: true }).click();
+  await page.locator('[data-inventory-review] summary').filter({ hasText: /6 张.*已消耗 1 张.*已跳过 1 张/ }).waitFor();
+  assert.match(await page.locator('.inventory-row').filter({ hasText: 'Owned 84 1' }).innerText(), /库存缺失，已跳过/);
+  assert.equal(await page.locator('[data-contribute]').isDisabled(), true);
 }
 
 async function exerciseStreamlinedDistinctRecipe(page) {
@@ -627,11 +638,19 @@ async function exerciseStreamlinedQuoteWait(page) {
   await page.evaluate(() => {
     globalThis.streamlinedMount.dispose();
     const a = globalThis.StreamlinedSmoke, c = a.challenge({ scoreRequirement: 12000 });
-    globalThis.quoteWaitSmoke = { writes: 0, loads: 0, fail: false, heartbeats: 0 };
+    globalThis.quoteWaitSmoke = { writes: 0, loads: 0, fail: false, heartbeats: 0, reloads: 0 };
     const session = a.createFc27StreamlinedSession({
       inspect: () => ({ context: c.context, challenge: c }),
-      readInputs: () => ({ context: c.context, challenge: c, policy: a.policy, eligibility: a.eligibility,
-        inventory: [a.safeItem({ points: 830 })], assertCurrent() {} }),
+      readInputs: () => {
+        if (!globalThis.quoteWaitSmoke.reloads) throw Object.assign(Error('FC27_STREAMLINED_IDENTITY_CONFLICT'),
+          { inventoryConflict: { source: 'storage', phase: 'club', mismatch: 'duplicate-item' } });
+        return { context: c.context, challenge: c, policy: a.policy, eligibility: a.eligibility,
+          inventory: [a.safeItem({ points: 830 })], assertCurrent() {} };
+      },
+      reloadInventory: async () => {
+        globalThis.quoteWaitSmoke.reloads++;
+        await new Promise(resolve => { globalThis.quoteWaitSmoke.finishReload = resolve; });
+      },
       get: async (_key, fallback) => fallback, set: async () => { globalThis.quoteWaitSmoke.writes++; },
       prices: { load: async (_ids, { onProgress }) => {
         globalThis.quoteWaitSmoke.loads++;
@@ -651,6 +670,9 @@ async function exerciseStreamlinedQuoteWait(page) {
   await page.getByRole('button', { name: 'FCAT 积分解题', exact: true }).click();
   await page.locator('[data-objective]').selectOption('lowest-value');
   await page.getByRole('button', { name: '生成方案', exact: true }).click();
+  await page.getByText('发现库存卡片标识冲突，正在通过 FSU 重新加载 Club 和 SBC 仓库…', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => globalThis.quoteWaitSmoke.loads), 0);
+  await page.evaluate(() => globalThis.quoteWaitSmoke.finishReload());
   await page.getByText('库存报价 0 / 1 · FUTBIN · 已等待 1 秒', { exact: true }).waitFor();
   assert.ok(await page.evaluate(() => globalThis.quoteWaitSmoke.heartbeats >= 10), 'Read wait does not block the UI thread');
   await page.screenshot({ path: 'artifacts/fc27-browser/streamlined-quote-wait-desktop.png' });
