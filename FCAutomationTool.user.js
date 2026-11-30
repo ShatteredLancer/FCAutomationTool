@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC Automation Tool
 // @namespace    https://github.com/ShatteredLancer/FCAutomationTool
-// @version      27.0.129
+// @version      27.0.130
 // @description  FC27 traditional SBC preparation, confirmed single submission and recovery.
 // @homepageURL  https://github.com/ShatteredLancer/FCAutomationTool
 // @supportURL   https://github.com/ShatteredLancer/FCAutomationTool/issues
@@ -30,7 +30,7 @@
   };
   try {
     root = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-    state = { version: "27.0.129", at: Date.now(), status: 'started',
+    state = { version: "27.0.130", at: Date.now(), status: 'started',
       readyState: document.readyState, top: window.top === window,
       grants: { unsafeWindow: typeof unsafeWindow !== 'undefined',
         get: typeof GM_getValue === 'function', set: typeof GM_setValue === 'function',
@@ -44230,7 +44230,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   }
   function validPlanContents(plan) {
     const { challenge, items, batches } = plan;
-    if (plan.execution && (!integer7(plan.execution.purchaseAttempts, 1) || plan.execution.purchaseScope !== void 0 && !validStreamlinedPurchaseScope(plan.execution.purchaseScope) || plan.execution.scarcityRetries !== void 0 && !integer7(plan.execution.scarcityRetries, 0, 3) || plan.execution.retryWaitMs !== void 0 && !integer7(plan.execution.retryWaitMs, 1e3, 6e4) || plan.execution.quoteLimited !== void 0 && typeof plan.execution.quoteLimited !== "boolean" || !integer7(plan.execution.partialWaitMs, 0, 36e5))) return false;
+    if (plan.execution && (!integer7(plan.execution.purchaseAttempts, 1) || plan.execution.purchaseScope !== void 0 && !validStreamlinedPurchaseScope(plan.execution.purchaseScope) || plan.execution.scarcityRetries !== void 0 && !integer7(plan.execution.scarcityRetries, 0, 3) || plan.execution.retryWaitMs !== void 0 && !integer7(plan.execution.retryWaitMs, 1e3, 6e4) || plan.execution.quoteLimited !== void 0 && typeof plan.execution.quoteLimited !== "boolean" || plan.execution.replanBudget !== void 0 && (!integer7(plan.execution.replanBudget) || typeof plan.execution.replannedAfter !== "string") || !integer7(plan.execution.partialWaitMs, 0, 36e5))) return false;
     if (!challenge || challenge.mechanism !== "streamlined" || !integer7(challenge.targetScore, 1) || !integer7(challenge.submittedScore) || challenge.remainingScore !== Math.max(0, challenge.targetScore - challenge.submittedScore) || !integer7(challenge.selectionLimit, 1, 1e3) || !["inventory-first", "lowest-value", "lowest-coins", "fewest-cards"].includes(plan.objective) || !["ready", "partial"].includes(plan.status) || !Array.isArray(items) || !items.length || items.length > 2e4 || !Array.isArray(batches) || batches.some((b) => !Array.isArray(b) || !b.length || b.length > challenge.selectionLimit) || !same6(batches.flat(), items) || new Set(items.map((i) => i?.key)).size !== items.length) return false;
     if (items.some((i) => !integer7(i?.definitionId, 1) || !integer7(i.points, 1) || i.scoreVerified !== true || (i.source === "inventory" ? !integer7(i.id, 1) || i.key !== `item:${i.id}` || !["club", "storage", "unassigned", "transfer"].includes(i.pile) || ["unassigned", "transfer"].includes(i.pile) && i.executionPile !== "club" || ["club", "storage"].includes(i.pile) && i.executionPile !== void 0 : i.source !== "market" || i.id !== null || !new RegExp(`^market:${i.definitionId}:(0|[1-9]\\d*)$`).test(i.key) || !integer7(i.price, 1, 15e6)))) return false;
     const score2 = scoreStreamlinedItems(items).total, progress = streamlinedProgress(challenge, score2);
@@ -44519,7 +44519,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   }
 
   // src/streamlined/purchase-journal.js
-  var streamlinedPurchaseNeedsRecovery = (record) => !!record?.contribution || record?.entries?.some((entry) => ["buy-pending", "bought", "move-pending", "club"].includes(entry.state));
+  var streamlinedPurchaseNeedsRecovery = (record) => !!record?.contribution || record?.inventoryReplanRequired === true || record?.entries?.some((entry) => ["buy-pending", "bought", "move-pending", "club"].includes(entry.state));
   var streamlinedPurchaseKey = (context) => contextKey(context, "streamlined-market-run");
   var streamlinedRetiredPurchaseKey = (context) => `${streamlinedPurchaseKey(context)}:retired`;
   function streamlinedPurchaseReservedIds(record) {
@@ -44585,7 +44585,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       assertStreamlinedPlan(record.plan);
       if (record.plan.fingerprint !== record.fingerprint || !same6(record.plan.context, context) || !same6(record.schema === 2 ? approvedStreamlinedPurchaseRoute(record.plan) : record.plan.route, record.route) || !same6(record.plan.challenge, record.challenge) || !same6(record.plan.policy, record.policy)) fail11("PURCHASE_JOURNAL_INVALID");
     }
-    if (!record || ![1, 2].includes(record.schema) || record.schema === 2 && !record.plan?.execution?.purchaseScope || !same6(record.context, context) || typeof record.operationId !== "string" || !record.operationId || !integer7(record.revision, 1) || !record.route?.groups?.length || typeof record.fingerprint !== "string" || !record.fingerprint || !integer7(record.budget) || !integer7(record.spent) || record.spent > record.budget || !integer7(record.submittedScore) || !integer7(record.challenge?.id, 1) || !integer7(record.challenge?.setId, 1) || typeof record.completed !== "boolean" || record.confirmedBatches !== void 0 && !integer7(record.confirmedBatches) || !integer7(record.challenge?.targetScore, 1) || !integer7(record.challenge?.selectionLimit, 1, 1e3) || !Array.isArray(record.entries) || record.entries.length > 2e4 || !Array.isArray(record.consumedIds) || !Array.isArray(record.fulfilled) || record.fulfilled.length !== record.route.groups.length || record.fulfilled.some((n, i) => !integer7(n, 0, record.route.groups[i]?.quantity ?? -1)) || record.schema === 2 && (!Array.isArray(record.demand) || record.demand.length !== record.route.groups.length || record.demand.some((n, i) => !integer7(n, record.fulfilled[i], record.route.groups[i].quantity))) || new Set(record.consumedIds).size !== record.consumedIds.length || record.consumedIds.some((id16) => !integer7(id16, 1))) fail11("PURCHASE_JOURNAL_INVALID");
+    if (!record || ![1, 2].includes(record.schema) || record.schema === 2 && !record.plan?.execution?.purchaseScope || !same6(record.context, context) || typeof record.operationId !== "string" || !record.operationId || !integer7(record.revision, 1) || !record.route?.groups?.length || typeof record.fingerprint !== "string" || !record.fingerprint || !integer7(record.budget) || !integer7(record.spent) || record.spent > record.budget || !integer7(record.submittedScore) || !integer7(record.challenge?.id, 1) || !integer7(record.challenge?.setId, 1) || typeof record.completed !== "boolean" || record.inventoryReplanRequired !== void 0 && (record.inventoryReplanRequired !== true || record.contribution !== null || record.completed) || record.confirmedBatches !== void 0 && !integer7(record.confirmedBatches) || !integer7(record.challenge?.targetScore, 1) || !integer7(record.challenge?.selectionLimit, 1, 1e3) || !Array.isArray(record.entries) || record.entries.length > 2e4 || !Array.isArray(record.consumedIds) || !Array.isArray(record.fulfilled) || record.fulfilled.length !== record.route.groups.length || record.fulfilled.some((n, i) => !integer7(n, 0, record.route.groups[i]?.quantity ?? -1)) || record.schema === 2 && (!Array.isArray(record.demand) || record.demand.length !== record.route.groups.length || record.demand.some((n, i) => !integer7(n, record.fulfilled[i], record.route.groups[i].quantity))) || new Set(record.consumedIds).size !== record.consumedIds.length || record.consumedIds.some((id16) => !integer7(id16, 1))) fail11("PURCHASE_JOURNAL_INVALID");
     for (const group of record.route.groups) {
       if (!["inventory", "market"].includes(group.source) || !integer7(group.quantity, 1, 2e4) || !Array.isArray(group.items) || !group.items.length || !integer7(group.item?.points, 1) || group.items.some((item2) => !integer7(item2?.definitionId, 1) || item2?.points !== group.item.points || group.source === "market" && (!integer7(item2.price, 150, 15e6) || !integer7(item2.purchaseMaxBuy, 150, 15e6) || item2.purchaseMaxBuy < item2.price) || group.source === "inventory" && !integer7(item2.id, 1))) fail11("PURCHASE_JOURNAL_INVALID");
     }
@@ -48627,7 +48627,7 @@ ${version ?? ""}`;
   var safeReason10 = (error2) => /^FC27_[A-Z0-9_]+$/.test(error2?.message) ? error2.message : "FC27_STREAMLINED_UNAVAILABLE";
   function streamlinedPurchaseResumeMessage(result) {
     const record = result?.record, audit = streamlinedPurchaseAudit(record);
-    if (result?.status !== "recovered" || record?.completed === true || audit.pendingWriteCount !== 0 || ![
+    if (result?.status !== "recovered" || record?.completed === true || record?.inventoryReplanRequired || audit.pendingWriteCount !== 0 || ![
       record?.budget,
       record?.spent,
       record?.submittedScore,
@@ -48818,6 +48818,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       FC27_STREAMLINED_MATERIAL_CHANGED: "\u9009\u4E2D\u6750\u6599\u5DF2\u53D8\u5316\u6216\u53D7\u5230\u9501\u5361/\u4E3B\u9635\u5BB9\u4FDD\u62A4\uFF0C\u5DF2\u505C\u6B62\uFF1B\u8BF7\u6838\u5BF9\u8BB0\u5F55\u540E\u91CD\u65B0\u751F\u6210\u65B9\u6848\u3002",
       FC27_STREAMLINED_MATERIAL_MISSING: "EA \u5E93\u5B58\u4E2D\u7F3A\u5C11\u672C\u6279\u9009\u5B9A\u7684\u5361\u7247\uFF0C\u672C\u6279\u5C1A\u672A\u8D21\u732E\u3002\u8BF7\u70B9\u201C\u6838\u5BF9\u5E76\u6062\u590D\u201D\u68C0\u67E5\u5DF2\u8D2D\u5361\u548C\u79FB\u5361\u8BB0\u5F55\uFF1B\u4EC5\u5E93\u5B58\u65B9\u6848\u53EF\u91CD\u65B0\u751F\u6210\u3002",
       FC27_STREAMLINED_PURCHASE_RESTARTED: "\u672C\u65B9\u6848\u5DF2\u7ED3\u675F\u3002EA \u79EF\u5206\u548C\u5DF2\u82B1\u91D1\u5E01\u5DF2\u4FDD\u7559\uFF0C\u5DF2\u5165\u5E93\u7684\u5361\u56DE\u5230\u5E93\u5B58\u9009\u5361\u8303\u56F4\u3002\u8BF7\u70B9\u201C\u751F\u6210\u65B9\u6848\u201D\u89C4\u5212\u5269\u4F59\u79EF\u5206\uFF0C\u5E76\u6838\u5BF9\u65B0\u9884\u7B97\u3002",
+      FC27_STREAMLINED_INVENTORY_REPLAN_REQUIRED: "\u5DF2\u786E\u8BA4\u65E7\u6279\u672A\u53D1\u9001\u3002\u8BF7\u5148\u6838\u5BF9\u8BB0\u5F55\uFF0C\u518D\u6309\u6700\u65B0\u5E93\u5B58\u91CD\u7B97\uFF1B\u65B0\u65B9\u6848\u987B\u786E\u8BA4\u624D\u4F1A\u8D2D\u4E70\u6216\u8D21\u732E\u3002",
       FC27_STREAMLINED_MATERIALIZE_MOVE_REJECTED: "\u5916\u90E8\u5361\u79FB\u5165 Club \u88AB\u539F\u751F\u63A5\u53E3\u62D2\u7EDD\uFF0C\u672C\u6279\u5C1A\u672A\u8D21\u732E\u3002\u6B64\u524D\u5DF2\u786E\u8BA4\u7684\u8D21\u732E\u4FDD\u7559\uFF1B\u8BF7\u70B9\u51FB\u201C\u6838\u5BF9\u5E76\u6062\u590D\u201D\u68C0\u67E5\u5269\u4F59\u6279\u6B21\u3002",
       FC27_STREAMLINED_MATERIALIZE_DUPLICATE_METADATA_UNVERIFIED: "\u5916\u90E8\u5361\u7684\u91CD\u590D\u6807\u8BB0\u65E0\u6CD5\u5B89\u5168\u66F4\u65B0\uFF0C\u672C\u6B21\u672A\u79FB\u52A8\u8BE5\u5361\u3002\u6B64\u524D\u5DF2\u786E\u8BA4\u7684\u8D21\u732E\u4FDD\u7559\uFF1B\u8BF7\u5237\u65B0\u539F\u751F Transfer / Unassigned \u5217\u8868\u540E\u6838\u5BF9\u5E76\u6062\u590D\u3002",
       FC27_BUY_JOURNAL_READ_FAILED: "Puzzle \u8D2D\u4E70\u8BB0\u5F55\u8BFB\u53D6\u5931\u8D25\uFF0C\u8BF7\u91CD\u65B0\u8BFB\u53D6\u6216\u5BFC\u51FA\u8BCA\u65AD\uFF1B\u672A\u6E05\u9664\u8BB0\u5F55\u3001\u672A\u6295\u5165\u6750\u6599\u3002",
@@ -49302,12 +49303,13 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         budget.step = "1";
         budget.dataset.purchaseBudget = "";
         const proposal = streamlinedPurchaseBudgetPreview(result.plan);
-        budget.value = String(result.record?.budget ?? proposal.budget);
-        if (result.record) {
+        const replanBudget = result.plan.execution?.replanBudget;
+        budget.value = String(result.record?.budget ?? replanBudget ?? proposal.budget);
+        if (result.record || replanBudget !== void 0) {
           budget.dataset.settled = "true";
           budget.disabled = true;
         }
-        add3(output, "small", result.record ? `\u6267\u884C\u9884\u7B97\u5DF2\u51BB\u7ED3\uFF1A${number4(result.record.budget)} \u91D1\u5E01\uFF1B\u5DF2\u82B1 ${number4(result.record.spent)}\uFF0C\u5269\u4F59 ${number4(result.record.budget - result.record.spent)}\u3002\u7EE7\u7EED\u4F7F\u7528\u539F\u4EFB\u52A1\u548C\u539F\u5355\u5361\u4E0A\u9650\uFF0C\u4E0D\u56E0\u91CD\u65B0\u751F\u6210\u800C\u589E\u52A0\u9884\u7B97\u3002` : `\u9884\u7B97\u660E\u7EC6\uFF1A\u5355\u5361\u4E0A\u9650\u5408\u8BA1 ${number4(proposal.base)} + 15% \u66FF\u4EE3\u9884\u7559 ${number4(proposal.reserve)} = \u5EFA\u8BAE\u603B\u9884\u7B97 ${number4(proposal.budget)} \u91D1\u5E01\u3002\u9884\u7559\u4EC5\u7528\u4E8E\u6388\u6743\u5E02\u573A\u6C60\u5185\u6362\u5361\uFF0C\u4E0D\u63D0\u9AD8\u5355\u5361\u9650\u4EF7\uFF0C\u4E5F\u4E0D\u8981\u6C42\u82B1\u5B8C\u3002`);
+        add3(output, "small", result.record ? `\u6267\u884C\u9884\u7B97\u5DF2\u51BB\u7ED3\uFF1A${number4(result.record.budget)} \u91D1\u5E01\uFF1B\u5DF2\u82B1 ${number4(result.record.spent)}\uFF0C\u5269\u4F59 ${number4(result.record.budget - result.record.spent)}\u3002\u7EE7\u7EED\u4F7F\u7528\u539F\u4EFB\u52A1\u548C\u539F\u5355\u5361\u4E0A\u9650\uFF0C\u4E0D\u56E0\u91CD\u65B0\u751F\u6210\u800C\u589E\u52A0\u9884\u7B97\u3002` : replanBudget !== void 0 ? `\u6CBF\u7528\u539F\u4EFB\u52A1\u5269\u4F59\u9884\u7B97\uFF1A${number4(replanBudget)} \u91D1\u5E01\uFF1B\u5DF2\u82B1\u91D1\u5E01\u6CA1\u6709\u8FD4\u8FD8\u6216\u91CD\u7F6E\u3002\u8BF7\u5148\u6838\u5BF9\u65B0\u65B9\u6848\u518D\u786E\u8BA4\u3002` : `\u9884\u7B97\u660E\u7EC6\uFF1A\u5355\u5361\u4E0A\u9650\u5408\u8BA1 ${number4(proposal.base)} + 15% \u66FF\u4EE3\u9884\u7559 ${number4(proposal.reserve)} = \u5EFA\u8BAE\u603B\u9884\u7B97 ${number4(proposal.budget)} \u91D1\u5E01\u3002\u9884\u7559\u4EC5\u7528\u4E8E\u6388\u6743\u5E02\u573A\u6C60\u5185\u6362\u5361\uFF0C\u4E0D\u63D0\u9AD8\u5355\u5361\u9650\u4EF7\uFF0C\u4E5F\u4E0D\u8981\u6C42\u82B1\u5B8C\u3002`);
         add3(output, "small", `\u6BCF\u5361\u6700\u591A\u5C1D\u8BD5 ${number4(result.plan.execution?.purchaseAttempts ?? 3)} \u6B21 \xB7 \u90E8\u5206\u6279\u6B21\u7B49\u5F85\u4E0A\u9650 ${number4((result.plan.execution?.partialWaitMs ?? 6e4) / 1e3)} \u79D2\uFF08\u672C\u6279\u65E0\u66F4\u591A\u5019\u9009\u65F6\u8DF3\u8FC7\uFF09\xB7 \u6BCF\u6B21\u70B9\u51FB\u6388\u6743\u6700\u957F 30 \u5206\u949F\uFF1B\u5230\u671F\u4FDD\u7559\u8FDB\u5EA6\u3002`);
         const scope2 = result.plan.execution?.purchaseScope;
         if (scope2) {
@@ -49500,7 +49502,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         setBusy(false);
       }
     });
-    on("solve", async () => {
+    const solve = async () => {
       if (busy || !origin || !same43(origin, read())) return;
       resetProgress();
       node("review-stock").hidden = true;
@@ -49534,7 +49536,8 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       } finally {
         setBusy(false);
       }
-    });
+    };
+    on("solve", solve);
     const showOutcome = (result) => {
       if (result.reason === "FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED" && !result.record) resetProgress();
       const canArchive = result.historyAction?.canArchive === true && typeof session2.archiveHistory === "function";
@@ -49560,8 +49563,8 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         node("archive-history").textContent = contribution ? "\u7ED3\u675F\u65E7\u8D21\u732E\u4F59\u6279\u5E76\u5F52\u6863" : "\u9000\u51FA\u5E76\u5F52\u6863\u65E7\u4EFB\u52A1";
         node("history-note").textContent = contribution ? `\u65E7 SBC\uFF08Set ${old?.setId ?? "?"} / Challenge ${old?.challengeId ?? "?"}\uFF09\u5DF2\u786E\u8BA4 ${number4(old?.confirmedBatches)} \u6279\u3001\u672A\u53D1\u9001 ${number4(old?.waitingBatches)} \u6279\uFF0C\u6CA1\u6709\u672A\u77E5\u8BF7\u6C42\u3002\u786E\u8BA4\u4E0D\u518D\u7EE7\u7EED\u65E7\u4EFB\u52A1\u65F6\uFF0C\u53EF\u7ED3\u675F\u4F59\u6279\uFF1B\u5B8C\u6574\u56DE\u6267\u4FDD\u7559\uFF0C\u4E0D\u79FB\u52A8\u6216\u6D88\u8017\u4EFB\u4F55\u5361\u3002` : `\u786E\u8BA4\u4E0D\u518D\u6267\u884C\u5386\u53F2\u4EFB\u52A1${name2}\uFF08Set ${old?.setId ?? "?"} / Challenge ${old?.challengeId ?? "?"}\uFF09\u65F6\uFF0C\u53EF\u9000\u51FA\u6D3B\u52A8\u961F\u5217\u3002\u5B8C\u6574\u8BB0\u5F55\u4ECD\u4FDD\u7559\uFF0C\u4E0D\u4F1A\u628A\u672A\u77E5\u8BF7\u6C42\u7B97\u4F5C\u6210\u529F\uFF1B\u5176\u6750\u6599\u7EE7\u7EED\u9694\u79BB\u3002\u6B64\u64CD\u4F5C\u4E0D\u4E70\u5361\u3001\u4E0D\u79FB\u52A8\u3001\u4E0D\u8D21\u732E\u3002`;
         if (result.historyAction.kind === "restart") {
-          node("archive-history").textContent = "\u7ED3\u675F\u672C\u65B9\u6848";
-          node("history-note").textContent = "\u8981\u91CD\u65B0\u9009\u5361\uFF0C\u53EF\u7ED3\u675F\u672C\u65B9\u6848\u3002\u5DF2\u786E\u8BA4\u79EF\u5206\u4E0E\u8D2D\u5361\u8BB0\u5F55\u4FDD\u7559\uFF0C\u5DF2\u5165\u5E93\u7684\u5361\u53EF\u6309\u5F53\u524D\u5E93\u5B58\u89C4\u5219\u91CD\u65B0\u9009\u62E9\u3002\u65B0\u65B9\u6848\u7684\u9884\u7B97\u7531\u4F60\u91CD\u65B0\u786E\u8BA4\u3002";
+          node("archive-history").textContent = result.record?.inventoryReplanRequired ? "\u6309\u6700\u65B0\u5E93\u5B58\u91CD\u7B97" : "\u7ED3\u675F\u672C\u65B9\u6848";
+          node("history-note").textContent = result.record?.inventoryReplanRequired ? "\u5DF2\u786E\u8BA4\u539F\u6279\u672A\u53D1\u9001\u3002\u6309\u5F53\u524D\u5E93\u5B58\u548C\u5269\u4F59\u79EF\u5206\u91CD\u7B97\uFF0C\u65E7\u56DE\u6267\u4E0E\u9884\u7B97\u4FDD\u7559\uFF1B\u8FD9\u91CC\u53EA\u51FA\u65B9\u6848\uFF0C\u4E0D\u4E70\u5361\u3001\u4E0D\u8D21\u732E\u3002" : "\u8981\u91CD\u65B0\u9009\u5361\uFF0C\u53EF\u7ED3\u675F\u672C\u65B9\u6848\u3002\u5DF2\u786E\u8BA4\u79EF\u5206\u4E0E\u8D2D\u5361\u8BB0\u5F55\u4FDD\u7559\uFF0C\u5DF2\u5165\u5E93\u7684\u5361\u53EF\u6309\u5F53\u524D\u5E93\u5B58\u89C4\u5219\u91CD\u65B0\u9009\u62E9\u3002\u65B0\u65B9\u6848\u7684\u9884\u7B97\u7531\u4F60\u91CD\u65B0\u786E\u8BA4\u3002";
         }
         if (contribution && old?.replacementPending) node("history-note").textContent += " \u6B64\u8BB0\u5F55\u8FD8\u6709\u5916\u90E8\u5361\u5F85\u79FB\u5165 Club\u3002\u7ED3\u675F\u4F59\u6279\u4F1A\u53D6\u6D88\u540E\u7EED\u79FB\u5361\uFF0C\u53EF\u5728\u539F\u751F\u5E93\u5B58\u624B\u52A8\u79FB\u5165\u3002";
       }
@@ -49708,10 +49711,12 @@ ${detail.join(" \xB7 ")}`;
       if (busy || node("archive-history").hidden) return;
       const serial = opened;
       setBusy(true);
+      let replan = false;
       try {
         const outcome = await session2.archiveHistory();
         if (serial !== opened) return;
         if (outcome.status === "archived") {
+          replan = outcome.planFreshInventory === true;
           shown = null;
           selected.clear();
           clearRendered();
@@ -49727,6 +49732,7 @@ ${detail.join(" \xB7 ")}`;
       } finally {
         setBusy(false);
       }
+      if (replan && serial === opened) await solve();
     });
     update();
     const timer = schedule(update, 900);
@@ -49944,6 +49950,20 @@ ${detail.join(" \xB7 ")}`;
         let purchase = typeof activeExecution.recoverPurchase === "function" ? await activeExecution.recoverPurchase(origin.challenge) : { status: "absent" };
         if (purchase.historyAction?.canArchive === true && typeof activeExecution.archivePurchaseHistory === "function") {
           history = { origin, execution: activeExecution, kind: purchase.historyAction.kind };
+        }
+        if (purchase.record?.inventoryReplanRequired) {
+          const result2 = history?.kind === "restart" ? { ...purchase, status: "replan-required", reason: "FC27_STREAMLINED_INVENTORY_REPLAN_REQUIRED" } : { ...purchase, status: "recovery-required", reason: "FC27_STREAMLINED_PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED" };
+          log({
+            event: "recovery",
+            status: result2.status,
+            reason: result2.reason,
+            ...streamlinedPurchaseAudit(result2.record),
+            setId: origin.challenge.setId,
+            challengeId: origin.challenge.id,
+            currentScore: result2.record.submittedScore,
+            targetScore: origin.challenge.targetScore
+          });
+          return result2;
         }
         if (["recovery-required", "blocked", "replan-required"].includes(purchase.status)) {
           if (purchase.reason === "FC27_STREAMLINED_OTHER_TARGET_PURCHASE_RECOVERY_REQUIRED") {
@@ -50260,6 +50280,7 @@ ${detail.join(" \xB7 ")}`;
           unchanged(origin);
           const sameTarget3 = saved && saved.challenge.setId === origin.challenge.setId && saved.challenge.id === origin.challenge.id && saved.challenge.targetScore === origin.challenge.targetScore;
           const retired = sameTarget3 ? await purchaseJournal.retirementReason(saved) : null;
+          const replanBudget = retired === "user-replanned" && saved.inventoryReplanRequired ? saved.budget - saved.spent : null;
           unchanged(origin);
           if (stopRequested || run !== planningRun) fail11("CANCELLED");
           if (sameTarget3 && streamlinedPurchaseNeedsRecovery(saved) && !retired) {
@@ -50301,6 +50322,9 @@ ${detail.join(" \xB7 ")}`;
           rawInput.assertCurrent();
           await purchaseJournal.assertAvailable(origin.context, origin.challenge);
           const reserved = new Set(await purchaseJournal.reservedIds(origin.context));
+          if (replanBudget !== null) for (const entry of saved.entries) {
+            if (entry.state === "missing") reserved.add(entry.itemId);
+          }
           const input = { ...rawInput, inventory: rawInput.inventory.filter((item2) => !reserved.has(item2.id)) };
           unchanged(origin);
           input.assertCurrent();
@@ -50506,6 +50530,7 @@ ${detail.join(" \xB7 ")}`;
           }
           check();
           const quoteAt = now();
+          if (replanBudget !== null) market = market.filter((item2) => (item2.purchaseMaxBuy ?? item2.price) <= replanBudget);
           if (fatalStreamlinedQuoteFailure(quoteReadError)) throw Error(quoteReadError);
           if (!inventoryFirst) quoteReadError ??= streamlinedQuoteFailure(references, quoteSource, ids2, quoteAt, { requireFresh: false });
           const inventoryCoverage = streamlinedQuoteCoverage(references, quoteSource, ids2, quoteAt);
@@ -50568,11 +50593,22 @@ ${detail.join(" \xB7 ")}`;
               quoteSource,
               quoteAt
             }, { ...options, now });
-            routes = output.routes;
+            routes = replanBudget === null ? output.routes : output.routes.filter((route) => route.purchaseCost <= replanBudget);
             if (routes.length && output.status !== "cancelled") {
               const selected = config2.objective === "fewest-cards" ? routes.reduce((a, b) => a.count <= b.count ? a : b) : routes[0];
               result = { ...output, ...expandStreamlinedRoute(selected, input.challenge), route: selected, routes, selectedRoute: selected.id };
-            } else result = output;
+            } else if (replanBudget !== null && output.status !== "cancelled" && config2.mode !== "market") {
+              result = await runStreamlinedPlan({
+                ...input,
+                inventory,
+                market: [],
+                mode: "inventory",
+                objective: config2.objective,
+                quoteSource,
+                quoteAt,
+                now
+              }, options);
+            } else result = replanBudget !== null && output.routes.length && output.status !== "cancelled" ? { status: "blocked", reason: "FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT" } : output;
           } else {
             result = await runStreamlinedPlan({
               ...input,
@@ -50610,6 +50646,7 @@ ${detail.join(" \xB7 ")}`;
               purchaseAttempts,
               partialWaitMs: config2.partialWaitMs,
               ...retired === "user-replanned" ? { replannedAfter: saved.operationId } : {},
+              ...replanBudget !== null ? { replanBudget } : {},
               ...purchaseScope ? { purchaseScope } : {},
               ...quoteCoverage.limited ? { quoteLimited: true } : {}
             }
@@ -50829,6 +50866,10 @@ ${detail.join(" \xB7 ")}`;
             { approved: true, fingerprint, batchIndices, allowPartial },
             callbacks
           );
+          if (result.reason === "FC27_STREAMLINED_INVENTORY_REPLAN_REQUIRED") {
+            preview = null;
+            routePreview = null;
+          }
           if (result.reason === "FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED") {
             const blocked12 = await foreignContributionHistory(activeExecution, selected.origin);
             if (blocked12) {
@@ -53804,6 +53845,7 @@ ${detail.join(" \xB7 ")}`;
         };
         if (!previous || previous.plan.fingerprint !== saved.batchPlan.fingerprint && (previous.batches.every((batch) => ["confirmed", "rejected"].includes(batch.state)) || isUnsentStreamlinedJournal(previous) || canReplaceStreamlinedWaitingRemainder(markerPurchase, previous))) return { notDispatched: true };
         if (previous.plan.fingerprint !== saved.batchPlan.fingerprint) fail11("PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED");
+        if (isUnsentStreamlinedJournal(previous)) return { notDispatched: true, reviewInventory: true };
         if (previous.batches.every((batch) => ["waiting", "rejected"].includes(batch.state))) return { notDispatched: true };
         const result = await createStreamlinedTransaction({
           adapter: contributionAdapter.adapter,
@@ -53967,7 +54009,7 @@ ${detail.join(" \xB7 ")}`;
         ...result?.confirmation ? { confirmation: result.confirmation } : {}
       });
       try {
-        if (!reconcileOnly && (approval?.approved !== true || approval.fingerprint !== (plan.fingerprint ?? JSON.stringify(plan)) || !integer7(approval.budget) || !integer7(approval.attempts, 1) || !integer7(approval.expiresAt) || !plan?.route?.groups?.length || !integer7(plan.challenge?.selectionLimit, 1, 1e3))) fail11("PURCHASE_APPROVAL_REQUIRED");
+        if (!reconcileOnly && (approval?.approved !== true || approval.fingerprint !== (plan.fingerprint ?? JSON.stringify(plan)) || !integer7(approval.budget) || !integer7(approval.attempts, 1) || !integer7(approval.expiresAt) || plan.execution?.replanBudget !== void 0 && approval.budget !== plan.execution.replanBudget || !plan?.route?.groups?.length || !integer7(plan.challenge?.selectionLimit, 1, 1e3))) fail11("PURCHASE_APPROVAL_REQUIRED");
         release = await lock.acquire(plan.context);
         if (typeof release !== "function") fail11("BUSY");
         if (!reconcileOnly) await journal.assertPlanAvailable?.(plan);
@@ -53977,6 +54019,8 @@ ${detail.join(" \xB7 ")}`;
         let replace = false;
         if (record && record.fingerprint !== fingerprint) {
           if (reconcileOnly || streamlinedPurchaseNeedsRecovery(record) && !await journal.isRetired?.(record)) fail11("PURCHASE_RECOVERY_REQUIRED");
+          const sameTarget3 = record.challenge.setId === plan.challenge.setId && record.challenge.id === plan.challenge.id && record.challenge.targetScore === plan.challenge.targetScore;
+          if (sameTarget3 && record.inventoryReplanRequired === true && (plan.execution?.replannedAfter !== record.operationId || plan.execution.replanBudget !== record.budget - record.spent)) fail11("PURCHASE_APPROVAL_CHANGED");
           await journal.archive(record);
           replace = true;
         }
@@ -54033,6 +54077,7 @@ ${detail.join(" \xB7 ")}`;
           const result = await adapter.recoverContribution(record.contribution);
           if (result?.notDispatched) {
             record.contribution = null;
+            if (result.reviewInventory === true) record.inventoryReplanRequired = true;
             await save();
           } else {
             if (!result?.confirmed) return unsettledContribution(result);
@@ -54052,7 +54097,12 @@ ${detail.join(" \xB7 ")}`;
           record.entries[index].state = location === "club" ? "club" : "bought";
           await save();
         }
+        if (!record.completed && !record.inventoryReplanRequired && record.entries.some((entry) => entry.state === "missing")) {
+          record.inventoryReplanRequired = true;
+          await save();
+        }
         if (reconcileOnly) return { status: record.completed ? "completed" : "recovered", record };
+        if (record.inventoryReplanRequired) return { status: "replan-required", reason: "FC27_STREAMLINED_INVENTORY_REPLAN_REQUIRED", record };
         if (now() >= approval.expiresAt) return { status: "paused", reason: "FC27_STREAMLINED_PURCHASE_APPROVAL_EXPIRED", record };
         const isolated = isolatedStreamlinedQuotes(record.plan.execution?.purchaseScope?.groups ?? []);
         while (!stopped && record.submittedScore < record.challenge.targetScore) {
@@ -54097,9 +54147,7 @@ ${detail.join(" \xB7 ")}`;
             groupIndex: readyEntries[index]?.groupIndex,
             item: row
           }).filter((row) => Number.isSafeInteger(row.groupIndex) && row.item).slice(0, record.challenge.selectionLimit);
-          const hasMissingStock = record.entries.some((entry) => entry.state === "missing");
-          const contributeReadyFirst = hasMissingStock && ready.length > 0;
-          if (!ready.length && record.plan.execution?.purchaseScope && (hasMissingStock || record.confirmedBatches > 0 && record.supplyMisses?.length)) {
+          if (!ready.length && record.plan.execution?.purchaseScope && record.confirmedBatches > 0 && record.supplyMisses?.length) {
             const demand = await replanStreamlinedPurchaseDemand(record, { ...state, blockedDefinitions, now, stopped: () => stopped });
             await check();
             if (demand && !same6(demand, record.demand)) {
@@ -54125,7 +54173,7 @@ ${detail.join(" \xB7 ")}`;
           let searchFailure = null, budgetBlocked = false, replans = 0;
           let replaceMissing = false;
           let lastBought = now(), boughtThisWave = 0;
-          while (!stopped && !contributeReadyFirst) {
+          while (!stopped) {
             const next = nextStreamlinedWave(streamlinedDemandRoute(record), {
               ...state,
               ready: material,
@@ -54254,10 +54302,10 @@ ${detail.join(" \xB7 ")}`;
           if (!material.length) {
             const held = state.heldDefinitions ?? [];
             const remainingGroups = streamlinedDemandRoute(record).groups.filter((group, i) => group.source === "market" && group.quantity > record.fulfilled[i]);
-            const pauseReason = state.freeSlots === 0 ? "FC27_STREAMLINED_PURCHASE_CAPACITY_FULL" : budgetBlocked || hasMissingStock && record.budget - record.spent < 150 ? "FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT" : remainingGroups.length && remainingGroups.every((group) => group.items.every((item2) => held.includes(item2.definitionId))) ? "FC27_STREAMLINED_PURCHASE_VERSION_HELD" : searchFailure ?? "FC27_STREAMLINED_PURCHASE_NO_SUPPLY";
+            const pauseReason = state.freeSlots === 0 ? "FC27_STREAMLINED_PURCHASE_CAPACITY_FULL" : budgetBlocked ? "FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT" : remainingGroups.length && remainingGroups.every((group) => group.items.every((item2) => held.includes(item2.definitionId))) ? "FC27_STREAMLINED_PURCHASE_VERSION_HELD" : searchFailure ?? "FC27_STREAMLINED_PURCHASE_NO_SUPPLY";
             return { status: "paused", reason: pauseReason, record };
           }
-          if (!contributeReadyFirst && (wave.purchases.length || boughtThisWave > 0) && material.length < record.challenge.selectionLimit && material.reduce((sum2, r) => sum2 + r.item.points, record.submittedScore) < record.challenge.targetScore) {
+          if ((wave.purchases.length || boughtThisWave > 0) && material.length < record.challenge.selectionLimit && material.reduce((sum2, r) => sum2 + r.item.points, record.submittedScore) < record.challenge.targetScore) {
             const canGrow = nextStreamlinedWave(streamlinedDemandRoute(record), {
               ...state,
               ready: material,
@@ -54300,9 +54348,9 @@ ${detail.join(" \xB7 ")}`;
               }
               const demand = [...record.demand];
               for (const { groupIndex } of selected) demand[groupIndex]--;
-              record = await journal.write({ ...record, contribution: null, demand, entries: record.entries.map((entry) => missing.has(entry.itemId) ? { ...entry, state: "missing" } : entry) });
+              record = await journal.write({ ...record, contribution: null, inventoryReplanRequired: true, demand, entries: record.entries.map((entry) => missing.has(entry.itemId) ? { ...entry, state: "missing" } : entry) });
               report("stock-missing");
-              continue;
+              return { status: "replan-required", reason: "FC27_STREAMLINED_INVENTORY_REPLAN_REQUIRED", record };
             }
             record.contribution = null;
             await save();
@@ -54706,10 +54754,14 @@ ${detail.join(" \xB7 ")}`;
           if (restart) {
             if (saved.challenge.id !== challenge.id || saved.challenge.setId !== challenge.setId || saved.challenge.targetScore !== challenge.targetScore || !canRestartStreamlinedPurchase(saved, current2)) fail11("RECOVERY_REQUIRED");
             const progress = await createFc27StreamlinedProgressReader(root, { now }).read(challenge);
-            if (!progress.fresh || !same6(progress.challenge, challenge)) fail11("PROGRESS_CHANGED");
+            if (!progress.fresh || !same6(progress.challenge, challenge) || saved.inventoryReplanRequired && progress.challenge.submittedScore !== saved.submittedScore) fail11("PROGRESS_CHANGED");
             await marketJournal.retire(saved, current2, "user-replanned");
             historyToArchive = null;
-            return { status: "archived", reason: "FC27_STREAMLINED_PURCHASE_RESTARTED" };
+            return {
+              status: "archived",
+              reason: "FC27_STREAMLINED_PURCHASE_RESTARTED",
+              ...saved.inventoryReplanRequired ? { planFreshInventory: true } : {}
+            };
           }
           if (saved.challenge.id === challenge.id && saved.challenge.setId === challenge.setId || !canRetireStreamlinedPurchase(saved, current2)) fail11("RECOVERY_REQUIRED");
           const ownInner = current2?.plan.challenge.id === saved.challenge.id && current2?.plan.challenge.setId === saved.challenge.setId;
@@ -54811,7 +54863,7 @@ ${detail.join(" \xB7 ")}`;
     lockManager: unsafeWindow.navigator.locks,
     liveEnabled: true
   };
-  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.129" });
+  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.130" });
   var bootFailures = [];
   var safeBoot = (label, action, fallback = null) => {
     try {
@@ -55226,8 +55278,8 @@ ${detail.join(" \xB7 ")}`;
   var acceptancePanel = safeBoot("acceptance-panel", () => mountFc27AcceptancePanel({
     document: unsafeWindow.document,
     hostId: "fcat-fc27-production",
-    title: `FC Automation Tool ${"27.0.129"}`,
-    version: "27.0.129",
+    title: `FC Automation Tool ${"27.0.130"}`,
+    version: "27.0.130",
     liveEnabled: dependencies.liveEnabled,
     galleryCatalog,
     galleryAccountScope: galleryProgress.scope,

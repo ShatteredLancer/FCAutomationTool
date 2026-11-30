@@ -5,6 +5,10 @@ All notable user-facing changes are documented here. This project follows
 
 ## [Unreleased]
 
+## [27.0.130] - 2026-11-30
+
+- 积分 SBC 混合购卡任务遇到缺卡时，在证实旧批未发送后阻止原授权续跑；“按最新库存重算”只准备新方案，沿用原剩余预算，须再次确认才执行。
+
 ## [27.0.129] - 2026-11-28
 
 - 积分 SBC 手选 Transfer 或 Unassigned 卡时，每选一张最多贡献一张。Club 有同版本时先贡献 Club 卡，再将外部副本移入，最后一张留在 Club。

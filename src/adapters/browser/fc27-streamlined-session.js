@@ -104,6 +104,15 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
       if (purchase.historyAction?.canArchive === true && typeof activeExecution.archivePurchaseHistory === 'function') {
         history = { origin, execution: activeExecution, kind: purchase.historyAction.kind };
       }
+      if (purchase.record?.inventoryReplanRequired) {
+        const result = history?.kind === 'restart'
+          ? { ...purchase, status: 'replan-required', reason: 'FC27_STREAMLINED_INVENTORY_REPLAN_REQUIRED' }
+          : { ...purchase, status: 'recovery-required', reason: 'FC27_STREAMLINED_PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED' };
+        log({ event: 'recovery', status: result.status, reason: result.reason, ...streamlinedPurchaseAudit(result.record),
+          setId: origin.challenge.setId, challengeId: origin.challenge.id, currentScore: result.record.submittedScore,
+          targetScore: origin.challenge.targetScore });
+        return result;
+      }
       if (['recovery-required', 'blocked', 'replan-required'].includes(purchase.status)) {
         if (purchase.reason === 'FC27_STREAMLINED_OTHER_TARGET_PURCHASE_RECOVERY_REQUIRED') {
           // Recover this target independently. A separate exact-identity
@@ -321,6 +330,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         const sameTarget = saved && saved.challenge.setId === origin.challenge.setId && saved.challenge.id === origin.challenge.id
           && saved.challenge.targetScore === origin.challenge.targetScore;
         const retired = sameTarget ? await purchaseJournal.retirementReason(saved) : null;
+        const replanBudget = retired === 'user-replanned' && saved.inventoryReplanRequired ? saved.budget - saved.spent : null;
         unchanged(origin);
         if (stopRequested || run !== planningRun) fail('CANCELLED');
         if (sameTarget && streamlinedPurchaseNeedsRecovery(saved) && !retired) {
@@ -358,6 +368,11 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         rawInput.assertCurrent();
         await purchaseJournal.assertAvailable(origin.context, origin.challenge);
         const reserved = new Set(await purchaseJournal.reservedIds(origin.context));
+        // Exclude only the exact copies already verified missing; a different
+        // copy of the same version can still qualify from current inventory.
+        if (replanBudget !== null) for (const entry of saved.entries) {
+          if (entry.state === 'missing') reserved.add(entry.itemId);
+        }
         const input = { ...rawInput, inventory: rawInput.inventory.filter(item => !reserved.has(item.id)) };
         unchanged(origin); input.assertCurrent();
         if (input.inventory.length !== rawInput.inventory.length) log({ event: 'inventory-exclusion', phase: 'history-reserved',
@@ -492,6 +507,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
           return unavailable;
         }
         check(); const quoteAt = now();
+        if (replanBudget !== null) market = market.filter(item => (item.purchaseMaxBuy ?? item.price) <= replanBudget);
         if (fatalStreamlinedQuoteFailure(quoteReadError)) throw Error(quoteReadError);
         if (!inventoryFirst) quoteReadError ??= streamlinedQuoteFailure(references, quoteSource, ids, quoteAt, { requireFresh: false });
         const inventoryCoverage = streamlinedQuoteCoverage(references, quoteSource, ids, quoteAt);
@@ -529,11 +545,15 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         if (market.length) {
           const output = await runStreamlinedRoutes({ ...input, inventory, market, mode: config.mode,
             objective: config.objective, quoteSource, quoteAt }, { ...options, now });
-          routes = output.routes;
+          routes = replanBudget === null ? output.routes : output.routes.filter(route => route.purchaseCost <= replanBudget);
           if (routes.length && output.status !== 'cancelled') {
             const selected = config.objective === 'fewest-cards' ? routes.reduce((a,b) => a.count <= b.count ? a : b) : routes[0];
             result = { ...output, ...expandStreamlinedRoute(selected, input.challenge), route: selected, routes, selectedRoute: selected.id };
-          } else result = output;
+          } else if (replanBudget !== null && output.status !== 'cancelled' && config.mode !== 'market') {
+            result = await runStreamlinedPlan({ ...input, inventory, market: [], mode: 'inventory', objective: config.objective,
+              quoteSource, quoteAt, now }, options);
+          } else result = replanBudget !== null && output.routes.length && output.status !== 'cancelled'
+            ? { status: 'blocked', reason: 'FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT' } : output;
         } else {
           result = await runStreamlinedPlan({ ...input, inventory, market, mode: config.mode, objective: config.objective,
             quoteSource, quoteAt, now }, options);
@@ -550,6 +570,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
           ? createStreamlinedPlan({ context: input.context, challenge: input.challenge, policy: input.policy, result, objective: config.objective,
             execution: { purchaseAttempts, partialWaitMs: config.partialWaitMs,
               ...(retired === 'user-replanned' ? { replannedAfter: saved.operationId } : {}),
+              ...(replanBudget !== null ? { replanBudget } : {}),
               ...(purchaseScope ? { purchaseScope } : {}),
               ...(quoteCoverage.limited ? { quoteLimited: true } : {}) } }) : null;
         let execution = null, executionReason = 'FC27_STREAMLINED_WRITE_CONTRACT_UNVERIFIED', executionRecovery = null, executionError = null;
@@ -674,6 +695,9 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
           ? await activeExecution.purchase(selected.plan, { approved: true, fingerprint, allowPartial, ...(budget !== undefined ? { budget } : {}) }, callbacks)
           : await activeExecution.transaction.execute(selected.plan,
             { approved: true, fingerprint, batchIndices, allowPartial }, callbacks);
+        if (result.reason === 'FC27_STREAMLINED_INVENTORY_REPLAN_REQUIRED') {
+          preview = null; routePreview = null;
+        }
         if (result.reason === 'FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED') {
           // A journal may have appeared in another tab after preview. Offer the
           // same explicit cleanup action here; do not retry or archive for the user.

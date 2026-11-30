@@ -238,6 +238,7 @@ export async function createFc27StreamlinedPurchaseAdapter(root, { plan, persist
             || isUnsentStreamlinedJournal(previous)
             || canReplaceStreamlinedWaitingRemainder(markerPurchase, previous))) return { notDispatched: true };
       if (previous.plan.fingerprint !== saved.batchPlan.fingerprint) fail('PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED');
+      if (isUnsentStreamlinedJournal(previous)) return { notDispatched: true, reviewInventory: true };
       if (previous.batches.every(batch => ['waiting', 'rejected'].includes(batch.state))) return { notDispatched: true };
       const result = await createStreamlinedTransaction({ adapter: contributionAdapter.adapter, journal: contributionAdapter.journal,
         lock: { acquire: async () => () => {} }, now, onDiagnostic: contributionDiagnostic }).recover(origin, { setId: plan.challenge.setId, challengeId: plan.challenge.id });

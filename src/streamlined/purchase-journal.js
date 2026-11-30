@@ -5,7 +5,7 @@ import { approvedStreamlinedPurchaseRoute } from './purchase-scope.js';
 import { validateStreamlinedJournal } from './journal.js';
 import { createCompactStorage } from '../runtime/compact-storage.js';
 
-export const streamlinedPurchaseNeedsRecovery = record => !!record?.contribution
+export const streamlinedPurchaseNeedsRecovery = record => !!record?.contribution || record?.inventoryReplanRequired === true
   || record?.entries?.some(entry => ['buy-pending', 'bought', 'move-pending', 'club'].includes(entry.state));
 
 export const streamlinedPurchaseKey = context => contextKey(context, 'streamlined-market-run');
@@ -92,6 +92,7 @@ export function validateStreamlinedPurchase(record, context) {
       || !integer(record.budget) || !integer(record.spent) || record.spent > record.budget
       || !integer(record.submittedScore) || !integer(record.challenge?.id, 1) || !integer(record.challenge?.setId, 1)
       || typeof record.completed !== 'boolean'
+      || record.inventoryReplanRequired !== undefined && (record.inventoryReplanRequired !== true || record.contribution !== null || record.completed)
       || record.confirmedBatches !== undefined && !integer(record.confirmedBatches)
       || !integer(record.challenge?.targetScore, 1) || !integer(record.challenge?.selectionLimit, 1, 1000)
       || !Array.isArray(record.entries) || record.entries.length > 20000

@@ -806,7 +806,8 @@ async function exerciseStreamlinedMarket(page) {
         ...(evidence.archiveChecked ? { historyAction: { canArchive: true, kind: 'restart' } } : {}) }),
       async archivePurchaseHistory() {
         await evidence.archiveChecked();
-        return { status: 'archived', reason: 'FC27_STREAMLINED_PURCHASE_RESTARTED' };
+        return { status: 'archived', reason: 'FC27_STREAMLINED_PURCHASE_RESTARTED',
+          planFreshInventory: evidence.resumeRecord.inventoryReplanRequired === true };
       },
       async purchase(plan, approval, { onProgress }) {
         evidence.calls++; evidence.execution = plan.execution;
@@ -846,7 +847,7 @@ async function exerciseStreamlinedMarket(page) {
       readMarketCandidates: async () => ({ pricePolicy: { source: 'futgg', purchaseAttempts: 7 },
         ...(evidence.quoteLimited ? { quoteReadError: 'FC27_BUY_REFERENCE_TIMEOUT',
           quoteCoverage: { requested: 3, valid: 2, failed: 1, missing: 0 } } : {}),
-        market: [[101, 10, 150], [102, 100, 2000]].map(([definitionId, points, price]) => ({ ...a.safeItem({
+        market: [[101, evidence.resumeRecord?.inventoryReplanRequired ? 20 : 10, 150], [102, 100, 2000]].map(([definitionId, points, price]) => ({ ...a.safeItem({
           source: 'market', definitionId, points, price,
           quote: { definitionId, source: 'futgg', price, fetchedAt: 1, expiresAt: 1000 },
         }), purchaseMaxBuy: price })) }),
@@ -869,6 +870,9 @@ async function exerciseStreamlinedMarket(page) {
           itemId: 9000 + id, tradeId: String(10000 + id), price: 150, cap: item.purchaseMaxBuy, state: 'club' })) });
       evidence.resumeRecord = evidence.record;
       evidence.archiveChecked = () => journal.retire(evidence.resumeRecord, null, 'user-replanned');
+      evidence.requireReplan = async () => {
+        evidence.resumeRecord = await journal.write({ ...evidence.resumeRecord, inventoryReplanRequired: true });
+      };
     };
     globalThis.streamlinedMount = a.mountFc27StreamlinedPanel({ document: globalThis.document, session, now: () => evidence.now,
       readTarget: () => ({ anchor: globalThis.document.getElementById('native'), setId: c.setId, challengeId: c.id }) });
@@ -1021,13 +1025,21 @@ async function exerciseStreamlinedMarket(page) {
   assert.equal(await resume.isEnabled(), false);
   assert.doesNotMatch(await page.locator('[data-result]').innerText(), /请点击“继续原方案购买并贡献”/,
     'Completed results do not invite another continuation');
-  await page.getByRole('button', { name: '生成方案', exact: true }).click();
-  await page.getByRole('button', { name: '结束本方案', exact: true }).click();
-  await page.getByText(/本方案已结束。EA 积分/).waitFor();
+  await page.evaluate(() => globalThis.marketSmoke.requireReplan());
+  await page.getByRole('button', { name: '核对并恢复', exact: true }).click();
+  const replan = page.getByRole('button', { name: '按最新库存重算', exact: true });
+  await replan.waitFor();
   assert.equal(await resume.isVisible(), false);
-  await page.getByRole('button', { name: '生成方案', exact: true }).click();
-  await page.getByRole('button', { name: '按方案购买并贡献', exact: true }).waitFor();
-  assert.equal(await page.locator('[data-purchase-budget]').isEnabled(), true);
+  await replan.click();
+  const confirm = page.getByRole('button', { name: '按方案购买并贡献', exact: true });
+  await confirm.waitFor();
+  assert.equal(await page.locator('[data-purchase-budget]').inputValue(), '1300');
+  assert.equal(await page.locator('[data-purchase-budget]').isDisabled(), true);
   assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 6);
+  await confirm.evaluate(node => node.click());
+  assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 6, 'Synthetic click is not renewed approval');
+  await confirm.click();
+  await page.waitForFunction(() => globalThis.marketSmoke.calls === 7);
+  assert.equal(await page.evaluate(() => globalThis.marketSmoke.approval.budget), 1300);
   assert.equal(requests, 0, 'The synthetic market UI must never make network requests');
 }

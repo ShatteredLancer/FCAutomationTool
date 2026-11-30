@@ -243,9 +243,11 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
           if (saved.challenge.id !== challenge.id || saved.challenge.setId !== challenge.setId
               || saved.challenge.targetScore !== challenge.targetScore || !canRestartStreamlinedPurchase(saved, current)) fail('RECOVERY_REQUIRED');
           const progress = await createFc27StreamlinedProgressReader(root, { now }).read(challenge);
-          if (!progress.fresh || !same(progress.challenge, challenge)) fail('PROGRESS_CHANGED');
+            if (!progress.fresh || !same(progress.challenge, challenge)
+                || saved.inventoryReplanRequired && progress.challenge.submittedScore !== saved.submittedScore) fail('PROGRESS_CHANGED');
           await marketJournal.retire(saved, current, 'user-replanned'); historyToArchive = null;
-          return { status: 'archived', reason: 'FC27_STREAMLINED_PURCHASE_RESTARTED' };
+            return { status: 'archived', reason: 'FC27_STREAMLINED_PURCHASE_RESTARTED',
+              ...(saved.inventoryReplanRequired ? { planFreshInventory: true } : {}) };
         }
         if (saved.challenge.id === challenge.id && saved.challenge.setId === challenge.setId
             || !canRetireStreamlinedPurchase(saved, current)) fail('RECOVERY_REQUIRED');

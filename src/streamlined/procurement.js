@@ -34,6 +34,7 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
     try {
       if (!reconcileOnly && (approval?.approved !== true || approval.fingerprint !== (plan.fingerprint ?? JSON.stringify(plan)) || !integer(approval.budget)
           || !integer(approval.attempts, 1) || !integer(approval.expiresAt)
+          || plan.execution?.replanBudget !== undefined && approval.budget !== plan.execution.replanBudget
           || !plan?.route?.groups?.length || !integer(plan.challenge?.selectionLimit, 1, 1000))) fail('PURCHASE_APPROVAL_REQUIRED');
       release = await lock.acquire(plan.context); if (typeof release !== 'function') fail('BUSY');
       if (!reconcileOnly) await journal.assertPlanAvailable?.(plan);
@@ -43,6 +44,10 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
       let replace = false;
       if (record && record.fingerprint !== fingerprint) {
         if (reconcileOnly || streamlinedPurchaseNeedsRecovery(record) && !await journal.isRetired?.(record)) fail('PURCHASE_RECOVERY_REQUIRED');
+        const sameTarget = record.challenge.setId === plan.challenge.setId && record.challenge.id === plan.challenge.id
+          && record.challenge.targetScore === plan.challenge.targetScore;
+        if (sameTarget && record.inventoryReplanRequired === true && (plan.execution?.replannedAfter !== record.operationId
+            || plan.execution.replanBudget !== record.budget - record.spent)) fail('PURCHASE_APPROVAL_CHANGED');
         // A plan with no dispatched writes is not an unresolved trade. Archive
         // it durably before replacing it under a new explicit approval.
         await journal.archive(record); replace = true;
@@ -77,7 +82,11 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
       await check({ recovery: true });
       if (record.contribution) {
         const result = await adapter.recoverContribution(record.contribution);
-        if (result?.notDispatched) { record.contribution = null; await save(); }
+        if (result?.notDispatched) {
+          record.contribution = null;
+          if (result.reviewInventory === true) record.inventoryReplanRequired = true;
+          await save();
+        }
         else { if (!result?.confirmed) return unsettledContribution(result); await settleContribution(result); }
       }
       // A pending contribution may already have consumed the receipt, so
@@ -92,7 +101,11 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
         record.entries[index].state = location === 'club' ? 'club' : 'bought';
         await save();
       }
+      if (!record.completed && !record.inventoryReplanRequired && record.entries.some(entry => entry.state === 'missing')) {
+        record.inventoryReplanRequired = true; await save();
+      }
       if (reconcileOnly) return { status: record.completed ? 'completed' : 'recovered', record };
+      if (record.inventoryReplanRequired) return { status: 'replan-required', reason: 'FC27_STREAMLINED_INVENTORY_REPLAN_REQUIRED', record };
       if (now() >= approval.expiresAt) return { status: 'paused', reason: 'FC27_STREAMLINED_PURCHASE_APPROVAL_EXPIRED', record };
       const isolated = isolatedStreamlinedQuotes(record.plan.execution?.purchaseScope?.groups ?? []);
       while (!stopped && record.submittedScore < record.challenge.targetScore) {
@@ -135,9 +148,7 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
         const ready = materialized.map((row, index) => row?.item ? row : ({
           groupIndex: readyEntries[index]?.groupIndex, item: row,
         })).filter(row => Number.isSafeInteger(row.groupIndex) && row.item).slice(0, record.challenge.selectionLimit);
-        const hasMissingStock = record.entries.some(entry => entry.state === 'missing');
-        const contributeReadyFirst = hasMissingStock && ready.length > 0;
-        if (!ready.length && record.plan.execution?.purchaseScope && (hasMissingStock || record.confirmedBatches > 0 && record.supplyMisses?.length)) {
+        if (!ready.length && record.plan.execution?.purchaseScope && record.confirmedBatches > 0 && record.supplyMisses?.length) {
           // Replan the remaining points after a settled batch, but do not
           // re-open a version already observed empty in this approved plan.
           const demand = await replanStreamlinedPurchaseDemand(record, { ...state, blockedDefinitions, now, stopped: () => stopped });
@@ -157,7 +168,7 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
         let searchFailure = null, budgetBlocked = false, replans = 0;
         let replaceMissing = false;
         let lastBought = now(), boughtThisWave = 0;
-        while (!stopped && !contributeReadyFirst) {
+        while (!stopped) {
           // Reallocate after every version attempt using actual material, not
           // projected purchases. This allows approved alternatives without
           // overbuying the remaining group quantity or target points.
@@ -264,13 +275,13 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
           const remainingGroups = streamlinedDemandRoute(record).groups.filter((group, i) =>
             group.source === 'market' && group.quantity > record.fulfilled[i]);
           const pauseReason = state.freeSlots === 0 ? 'FC27_STREAMLINED_PURCHASE_CAPACITY_FULL'
-            : budgetBlocked || hasMissingStock && record.budget - record.spent < 150 ? 'FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT'
+            : budgetBlocked ? 'FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT'
               : remainingGroups.length && remainingGroups.every(group => group.items.every(item => held.includes(item.definitionId)))
                 ? 'FC27_STREAMLINED_PURCHASE_VERSION_HELD'
                 : searchFailure ?? 'FC27_STREAMLINED_PURCHASE_NO_SUPPLY';
           return { status: 'paused', reason: pauseReason, record };
         }
-        if (!contributeReadyFirst && (wave.purchases.length || boughtThisWave > 0) && material.length < record.challenge.selectionLimit
+        if ((wave.purchases.length || boughtThisWave > 0) && material.length < record.challenge.selectionLimit
             && material.reduce((sum,r) => sum+r.item.points, record.submittedScore) < record.challenge.targetScore) {
           // Sleeping does not poll or add material. Once the permitted distinct
           // versions have been exhausted, contribute now so repeat purchases
@@ -309,10 +320,10 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
             for (const { groupIndex } of selected) demand[groupIndex]--;
             // Persist the exclusion and release the unsent batch together. A
             // failed checkpoint leaves the original wave available to recover.
-            record = await journal.write({ ...record, contribution: null, demand, entries: record.entries.map(entry =>
+            record = await journal.write({ ...record, contribution: null, inventoryReplanRequired: true, demand, entries: record.entries.map(entry =>
               missing.has(entry.itemId) ? { ...entry, state: 'missing' } : entry) });
             report('stock-missing');
-            continue;
+            return { status: 'replan-required', reason: 'FC27_STREAMLINED_INVENTORY_REPLAN_REQUIRED', record };
           }
           record.contribution = null; await save();
           if (stopped || result.stopped) return { status: 'stopped', record };
