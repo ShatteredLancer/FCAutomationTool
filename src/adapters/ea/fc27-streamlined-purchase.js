@@ -204,7 +204,8 @@ export async function createFc27StreamlinedPurchaseAdapter(root, { plan, persist
       cap = purchasePriceCap({ maxBuy: authority.maxBuy, approvedCap: cap, priceTiers: root.UTCurrencyInputControl?.PRICE_TIERS });
       if (cap === null) return { unavailable: true, reason: 'FC27_STREAMLINED_PURCHASE_PRICE_UNVERIFIED' };
       references.set(item.definitionId, quote.price);
-      return buyer.find(item.definitionId, cap);
+      const offer = await buyer.find(item.definitionId, cap);
+      return offer === null ? { unavailable: true, reason: 'FC27_STREAMLINED_PURCHASE_NO_SUPPLY', checkedCap: cap } : offer;
     },
     async buy(entry) { assertLiveTarget(); return buyer.buy(entry); }, async locate(entry) { return buyer.locate(entry); },
     async move(entry) { assertLiveTarget(); return buyer.move(entry); }, async afterPlayer() { return buyer.afterPlayer?.(); }, materialize,

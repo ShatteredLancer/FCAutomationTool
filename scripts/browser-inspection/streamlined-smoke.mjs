@@ -891,6 +891,11 @@ async function exerciseStreamlinedMarket(page) {
         evidence.quoteLimited = false;
         evidence.settledBudget = true;
       };
+      evidence.seedSettledEmpty = async () => {
+        const old = await journal.read(c.context);
+        await journal.write({ ...old, supplyMisses: [101] });
+        evidence.settledBudget = false;
+      };
     };
     globalThis.streamlinedMount = a.mountFc27StreamlinedPanel({ document: globalThis.document, session, now: () => evidence.now,
       readTarget: () => ({ anchor: globalThis.document.getElementById('native'), setId: c.setId, challengeId: c.id }) });
@@ -1081,5 +1086,10 @@ async function exerciseStreamlinedMarket(page) {
   await page.waitForFunction(() => globalThis.marketSmoke.calls === 8);
   assert.equal(await page.evaluate(() => globalThis.marketSmoke.approval.acknowledgeBudgetAddition), true);
   assert.equal(await page.evaluate(() => globalThis.marketSmoke.approval.budget), 825);
+  await page.evaluate(() => globalThis.marketSmoke.seedSettledEmpty());
+  await page.getByRole('button', { name: '生成方案', exact: true }).click();
+  await page.getByText('按当前 325 金币上限换不到其他补卡。已排除刚搜空的版本，未买卡、未贡献。', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '按方案购买并贡献', exact: true }).isVisible(), false);
+  assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 8);
   assert.equal(requests, 0, 'The synthetic market UI must never make network requests');
 }

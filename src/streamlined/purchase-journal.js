@@ -20,6 +20,33 @@ export function streamlinedBudgetAdditionOffer(record, retired) {
   return { remaining: record.budget - record.spent, spent: streamlinedTotalPurchaseSpent(record) };
 }
 
+// Carry recent empty EA searches into new previews, not a permanent blacklist
+// or permission to raise the old cap.
+export const STREAMLINED_SUPPLY_RECHECK_MS = 5 * 60 * 1000;
+export function streamlinedSupplyExclusions(record, now) {
+  if (!record || record.completed) return [];
+  const rows = new Map();
+  const keep = row => {
+    if (row.until <= now || row.cap < 150) return;
+    const old = rows.get(row.definitionId);
+    if (!old || row.cap > old.cap || row.cap === old.cap && row.until > old.until) rows.set(row.definitionId, row);
+  };
+  for (const row of record.plan?.execution?.carriedSupplyMisses ?? []) keep(row);
+  for (const row of record.supplyMissEvidence ?? []) keep(row);
+  if (record.supplyMisses?.length) {
+    const misses = new Set(record.supplyMisses);
+    for (const row of record.supplyMissEvidence ?? []) misses.delete(row.definitionId);
+    for (const group of record.route.groups) if (group.source === 'market') for (const item of group.items) {
+      if (misses.has(item.definitionId) && integer(item.quote?.expiresAt)) keep({
+        // Legacy records have no observation timestamp. Preserve their
+        // exclusion through a bounded grace period after the frozen quote.
+        definitionId: item.definitionId, cap: Math.min(item.purchaseMaxBuy, record.budget - record.spent),
+        until: item.quote.expiresAt + 3 * STREAMLINED_SUPPLY_RECHECK_MS });
+    }
+  }
+  return [...rows.values()].sort((a, b) => b.until - a.until || a.definitionId - b.definitionId).slice(0, 2000);
+}
+
 export const streamlinedPurchaseKey = context => contextKey(context, 'streamlined-market-run');
 export const streamlinedRetiredPurchaseKey = context => `${streamlinedPurchaseKey(context)}:retired`;
 
@@ -131,6 +158,13 @@ export function validateStreamlinedPurchase(record, context) {
     if (record.schema !== 2 || !Array.isArray(record.supplyMisses) || record.supplyMisses.length > scopeIds.size
         || new Set(record.supplyMisses).size !== record.supplyMisses.length
         || record.supplyMisses.some(id => !scopeIds.has(id))) fail('PURCHASE_JOURNAL_INVALID');
+  }
+  if (record.supplyMissEvidence !== undefined) {
+    const misses = new Set(record.supplyMisses);
+    if (!Array.isArray(record.supplyMissEvidence) || record.supplyMissEvidence.length > misses.size
+        || new Set(record.supplyMissEvidence.map(row => row?.definitionId)).size !== record.supplyMissEvidence.length
+        || record.supplyMissEvidence.some(row => !misses.has(row?.definitionId)
+          || !integer(row.cap, 150, 15000000) || !integer(row.until))) fail('PURCHASE_JOURNAL_INVALID');
   }
   const keys = new Set(), items = new Set(); let spent = 0;
   for (const entry of record.entries) {

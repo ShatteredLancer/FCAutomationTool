@@ -2,7 +2,7 @@ import { integer, same, fail } from './contract.js';
 import { nextStreamlinedWave } from './waves.js';
 import { isolatedStreamlinedQuotes } from './routes.js';
 import { carriesStreamlinedPurchaseBudget, streamlinedBudgetAdditionOffer, streamlinedPurchaseNeedsRecovery,
-  streamlinedTotalPurchaseSpent } from './purchase-journal.js';
+  streamlinedTotalPurchaseSpent, STREAMLINED_SUPPLY_RECHECK_MS } from './purchase-journal.js';
 import { approvedStreamlinedPurchaseRoute, initialStreamlinedPurchaseDemand, streamlinedDemandRoute, replanStreamlinedPurchaseDemand } from './purchase-scope.js';
 
 // One explicitly approved target. Injected adapters own native read/buy/move/
@@ -243,11 +243,13 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
               const noSupply = offer === null || offer?.unavailable === true && offer.reason === 'FC27_STREAMLINED_PURCHASE_NO_SUPPLY';
               if (offer?.unavailable && !noSupply && /^FC27_[A-Z0-9_]+$/.test(offer.reason)) searchFailure = offer.reason;
               if (record.schema === 2 && noSupply) {
-                // A successful empty read is not a transaction. Remember it
-                // across batches/reloads in this frozen authorization only.
-                // Search faults and rejected/unknown buys are not evidence.
+                // Only a successful empty read is eligible for the next
+                // preview's short exclusion; faults/unknown buys are not.
                 replaceMissing = true;
                 record.supplyMisses = [...(record.supplyMisses ?? []), candidate.definitionId];
+                record.supplyMissEvidence = [...(record.supplyMissEvidence ?? []), {
+                  definitionId: candidate.definitionId, cap: integer(offer?.checkedCap, 150, cap) ? offer.checkedCap : cap,
+                  until: now() + STREAMLINED_SUPPLY_RECHECK_MS }];
                 await save(); await check();
               }
               report('search-result', { definitionId: candidate.definitionId,

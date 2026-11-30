@@ -26,6 +26,7 @@ function validReplacements(items, batches, plan) {
 function validPlanContents(plan) {
   const { challenge, items, batches } = plan;
   const addition = plan.execution?.budgetAddition;
+  const misses = plan.execution?.carriedSupplyMisses;
   if (plan.execution && (!integer(plan.execution.purchaseAttempts, 1)
       || plan.execution.purchaseScope !== undefined && !validStreamlinedPurchaseScope(plan.execution.purchaseScope)
       || plan.execution.scarcityRetries !== undefined && !integer(plan.execution.scarcityRetries, 0, 3)
@@ -37,6 +38,9 @@ function validPlanContents(plan) {
       || addition !== undefined && (!integer(addition?.amount, 1) || !integer(addition.priorRevision, 1)
         || !integer(addition.priorRemaining) || !integer(plan.execution.priorPurchaseSpent)
         || addition.priorRemaining + addition.amount !== plan.execution.replanBudget)
+      || misses !== undefined && (!Array.isArray(misses) || misses.length > 2000
+        || new Set(misses.map(row => row?.definitionId)).size !== misses.length
+        || misses.some(row => !integer(row?.definitionId, 1) || !integer(row.cap, 150, 15000000) || !integer(row.until)))
       || plan.execution.budgetPartial !== undefined && (plan.execution.budgetPartial !== true || plan.status !== 'partial'
         || !integer(plan.execution.replanBudget, 1) || plan.purchaseCost > plan.execution.replanBudget
         || !plan.route?.groups?.some(group => group.source === 'market'))

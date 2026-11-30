@@ -446,6 +446,66 @@ it.each([false, true])('233/316 keeps 325 coins and only tops up the 25,230-poin
     remainingBudget: 225, budgetOffer: { remaining: 225, spent: 20900 } });
 });
 
+it('233/316 at 74,400 does not offer the 1,000-coin empty version again on Generate or reload', async () => {
+  const f = await fixture({ incident233: true, budgetReplay: 'top-up' });
+  const root = f.f.root, now = Date.now();
+  const laporte = 212218, replacement = 213421;
+  const version = (definitionId, price) => ({
+    ...safeItem({ source: 'market', definitionId, price, points: 830, rating: 84,
+      quote: { source: 'futbin', definitionId, price, fetchedAt: now, expiresAt: now + 3600000 } }),
+    purchaseMaxBuy: price, pricePolicy: { source: 'futbin' } });
+  let market = [version(laporte, 1000), version(replacement, 1100)];
+  const prior = await f.outer.read(f.context);
+  const challenge = { ...f.plan.challenge, submittedScore: 74400, remainingScore: 10600 };
+  const input = { challenge, policy: f.plan.policy, eligibility, market, mode: 'market', quoteSource: 'futbin', quoteAt: now };
+  const { routes: [selected] } = await runStreamlinedRoutes(input, { budget: 1325, allowBudgetPartial: true });
+  const plan = createStreamlinedPlan({ context: f.context, challenge, policy: input.policy,
+    result: { ...expandStreamlinedRoute(selected, challenge), route: selected },
+    execution: { purchaseAttempts: 3, partialWaitMs: 0, replannedAfter: prior.operationId,
+      replanBudget: 1325, priorPurchaseSpent: 38800, budgetPartial: true, purchaseScope: createStreamlinedPurchaseScope(input) } });
+  const route = approvedStreamlinedPurchaseRoute(plan);
+  const seeded = await f.outer.write({ ...prior, operationId: 'synthetic-supply-loop-233-316', fingerprint: plan.fingerprint,
+    plan, challenge, route, entries: [], demand: initialStreamlinedPurchaseDemand(plan, route), fulfilled: route.groups.map(() => 0),
+    consumedIds: [], submittedScore: 74400, spent: 0, budget: 1325, contribution: null, confirmedBatches: 0, supplyMisses: [laporte] });
+  f.f.challenge.submittedScore = f.f.replies.rows[0].submittedScore = 74400;
+  f.f.set.totalSubmittedScore = f.f.replies.set.totalSubmittedScore = 74400;
+  f.f.state.players = f.f.state.players.filter(raw => [401, 402].includes(raw.id));
+  root.repositories.Item.club.items._collection = Object.fromEntries(f.f.state.players.map(raw => [raw.id, root.factories.Item.createItem(raw)]));
+  root.crypto.randomUUID = () => 'synthetic-supply-replacement';
+  const open = () => createFc27StreamlinedSession({ get: f.get, set: f.set, createExecution: f.execution,
+    readMarketCandidates: async ({ input }) => {
+      for (const item of market) input.registerMarketEntity(item, { _rating: 84, definitionId: item.definitionId, concept: true });
+      return { market, pricePolicy: { source: 'futbin' } };
+    },
+    inspect: () => ({ context: f.context, challenge: readFc27StreamlinedInputs(root).challenge }),
+    readInputs: config => readFc27StreamlinedInputs(root, config) });
+  const session = open(), solve = (current = session) => finishNativeIo(current.plan({ sources: ['club'] }));
+  for (const current of [session, open()]) {
+    const result = await solve(current);
+    expect([result.status, result.purchaseCost, result.excludedNoSupply, result.plan?.items[0]?.definitionId])
+      .toEqual(['partial', 1100, 1, replacement]);
+  }
+  market = [market[0]];
+  expect(await solve()).toMatchObject({ status: 'unavailable', reason: 'FC27_STREAMLINED_PURCHASE_NO_SUPPLY',
+    remainingBudget: 1325, excludedNoSupply: 1, plan: null, liveExecutionEnabled: false });
+  expect(await f.outer.read(f.context)).toEqual(seeded);
+  expect(f.report()).toMatchObject({ score: 74400, buys: 0, moves: 0, contributedIds: [] });
+  market.push(version(replacement, 1100));
+  const reviewed = await solve();
+  expect(await finishNativeIo(session.contribute({ fingerprint: reviewed.plan.fingerprint, allowPartial: true, budget: 1325, batchIndices: [0] })))
+    .toMatchObject({ reason: 'FC27_STREAMLINED_BUDGET_PARTIAL_DONE', record: { submittedScore: 75230, spent: 1100 } });
+  expect(f.buys.map(row => row.definitionId)).toEqual([replacement]);
+  expect(f.contributions.flat()).toHaveLength(1);
+  f.f.challenge.submittedScore = 75230;
+  expect(await finishNativeIo(open().plan({ sources: ['club'] }, { additionalBudget: 1000 })))
+    .toMatchObject({ remainingBudget: 1225, excludedNoSupply: 1, plan: { items: [{ definitionId: replacement }] } });
+  vi.setSystemTime(now + 75 * 60 * 1000 + 1);
+  market = market.map(item => ({ ...item, quote: { ...item.quote, fetchedAt: Date.now(), expiresAt: Date.now() + 3600000 } }));
+  expect(await finishNativeIo(open().plan({ sources: ['club'] }, { additionalBudget: 1000 })))
+    .toMatchObject({ remainingBudget: 1225, excludedNoSupply: 0, plan: { items: [{ definitionId: laporte }] } });
+  expect(f.buys).toHaveLength(1); expect(f.contributions.flat()).toHaveLength(1);
+});
+
 it('ends a checked plan for this SBC, releases its two Club purchases and fences the old approval across reload', async () => {
   const f = await fixture(), { previous } = await withMissingClubStock(f, { exhaustedBudget: true });
   const before = f.report();
