@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC Automation Tool
 // @namespace    https://github.com/ShatteredLancer/FCAutomationTool
-// @version      27.0.132
+// @version      27.0.133
 // @description  FC27 traditional SBC preparation, confirmed single submission and recovery.
 // @homepageURL  https://github.com/ShatteredLancer/FCAutomationTool
 // @supportURL   https://github.com/ShatteredLancer/FCAutomationTool/issues
@@ -30,7 +30,7 @@
   };
   try {
     root = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-    state = { version: "27.0.132", at: Date.now(), status: 'started',
+    state = { version: "27.0.133", at: Date.now(), status: 'started',
       readyState: document.readyState, top: window.top === window,
       grants: { unsafeWindow: typeof unsafeWindow !== 'undefined',
         get: typeof GM_getValue === 'function', set: typeof GM_setValue === 'function',
@@ -44334,7 +44334,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   }
   function validPlanContents(plan) {
     const { challenge, items, batches } = plan;
-    if (plan.execution && (!integer7(plan.execution.purchaseAttempts, 1) || plan.execution.purchaseScope !== void 0 && !validStreamlinedPurchaseScope(plan.execution.purchaseScope) || plan.execution.scarcityRetries !== void 0 && !integer7(plan.execution.scarcityRetries, 0, 3) || plan.execution.retryWaitMs !== void 0 && !integer7(plan.execution.retryWaitMs, 1e3, 6e4) || plan.execution.quoteLimited !== void 0 && typeof plan.execution.quoteLimited !== "boolean" || plan.execution.replanBudget !== void 0 && (!integer7(plan.execution.replanBudget) || typeof plan.execution.replannedAfter !== "string") || plan.execution.budgetPartial !== void 0 && (plan.execution.budgetPartial !== true || plan.status !== "partial" || !integer7(plan.execution.replanBudget, 1) || plan.purchaseCost > plan.execution.replanBudget || !plan.route?.groups?.some((group) => group.source === "market")) || !integer7(plan.execution.partialWaitMs, 0, 36e5))) return false;
+    const addition = plan.execution?.budgetAddition;
+    if (plan.execution && (!integer7(plan.execution.purchaseAttempts, 1) || plan.execution.purchaseScope !== void 0 && !validStreamlinedPurchaseScope(plan.execution.purchaseScope) || plan.execution.scarcityRetries !== void 0 && !integer7(plan.execution.scarcityRetries, 0, 3) || plan.execution.retryWaitMs !== void 0 && !integer7(plan.execution.retryWaitMs, 1e3, 6e4) || plan.execution.quoteLimited !== void 0 && typeof plan.execution.quoteLimited !== "boolean" || plan.execution.replanBudget !== void 0 && (!integer7(plan.execution.replanBudget) || typeof plan.execution.replannedAfter !== "string") || plan.execution.priorPurchaseSpent !== void 0 && (!integer7(plan.execution.priorPurchaseSpent) || !integer7(plan.execution.replanBudget) || !integer7(plan.execution.replanBudget + plan.execution.priorPurchaseSpent)) || addition !== void 0 && (!integer7(addition?.amount, 1) || !integer7(addition.priorRevision, 1) || !integer7(addition.priorRemaining) || !integer7(plan.execution.priorPurchaseSpent) || addition.priorRemaining + addition.amount !== plan.execution.replanBudget) || plan.execution.budgetPartial !== void 0 && (plan.execution.budgetPartial !== true || plan.status !== "partial" || !integer7(plan.execution.replanBudget, 1) || plan.purchaseCost > plan.execution.replanBudget || !plan.route?.groups?.some((group) => group.source === "market")) || !integer7(plan.execution.partialWaitMs, 0, 36e5))) return false;
     if (!challenge || challenge.mechanism !== "streamlined" || !integer7(challenge.targetScore, 1) || !integer7(challenge.submittedScore) || challenge.remainingScore !== Math.max(0, challenge.targetScore - challenge.submittedScore) || !integer7(challenge.selectionLimit, 1, 1e3) || !["inventory-first", "lowest-value", "lowest-coins", "fewest-cards"].includes(plan.objective) || !["ready", "partial"].includes(plan.status) || !Array.isArray(items) || !items.length || items.length > 2e4 || !Array.isArray(batches) || batches.some((b) => !Array.isArray(b) || !b.length || b.length > challenge.selectionLimit) || !same6(batches.flat(), items) || new Set(items.map((i) => i?.key)).size !== items.length) return false;
     if (items.some((i) => !integer7(i?.definitionId, 1) || !integer7(i.points, 1) || i.scoreVerified !== true || (i.source === "inventory" ? !integer7(i.id, 1) || i.key !== `item:${i.id}` || !["club", "storage", "unassigned", "transfer"].includes(i.pile) || ["unassigned", "transfer"].includes(i.pile) && i.executionPile !== "club" || ["club", "storage"].includes(i.pile) && i.executionPile !== void 0 : i.source !== "market" || i.id !== null || !new RegExp(`^market:${i.definitionId}:(0|[1-9]\\d*)$`).test(i.key) || !integer7(i.price, 1, 15e6)))) return false;
     const score2 = scoreStreamlinedItems(items).total, progress = streamlinedProgress(challenge, score2);
@@ -44625,6 +44626,11 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   // src/streamlined/purchase-journal.js
   var streamlinedPurchaseNeedsRecovery = (record) => !!record?.contribution || record?.inventoryReplanRequired === true || record?.entries?.some((entry) => ["buy-pending", "bought", "move-pending", "club"].includes(entry.state));
   var carriesStreamlinedPurchaseBudget = (record) => !!record && !record.completed && (record.spent > 0 || record.inventoryReplanRequired === true || record.plan?.execution?.replanBudget !== void 0);
+  var streamlinedTotalPurchaseSpent = (record) => record.spent + (record.plan?.execution?.priorPurchaseSpent ?? 0);
+  function streamlinedBudgetAdditionOffer(record, retired) {
+    if (!carriesStreamlinedPurchaseBudget(record) || retired && retired !== "user-replanned" || !retired && streamlinedPurchaseNeedsRecovery(record) || !streamlinedPurchaseAudit(record).purchasesSettled) return null;
+    return { remaining: record.budget - record.spent, spent: streamlinedTotalPurchaseSpent(record) };
+  }
   var streamlinedPurchaseKey = (context) => contextKey(context, "streamlined-market-run");
   var streamlinedRetiredPurchaseKey = (context) => `${streamlinedPurchaseKey(context)}:retired`;
   function streamlinedPurchaseReservedIds(record) {
@@ -48740,7 +48746,7 @@ ${version ?? ""}`;
       audit.contributedCount,
       audit.unconsumedPurchaseCount
     ].every(Number.isSafeInteger) || record.submittedScore >= record.challenge.targetScore) return null;
-    return `\u5DF2\u6062\u590D\u539F\u8D2D\u5361\u4EFB\u52A1\uFF1A\u5DF2\u786E\u8BA4 ${number4(audit.contributedCount)} \u5F20\u3001${number4(record.submittedScore)} / ${number4(record.challenge.targetScore)} \u5206\uFF1B\u5DF2\u8D2D\u5F85\u5904\u7406 ${number4(audit.unconsumedPurchaseCount)} \u5F20\u3002\u5DF2\u82B1 ${number4(record.spent)} \u91D1\u5E01\uFF0C\u539F\u9884\u7B97\u5269\u4F59 ${number4(record.budget - record.spent)}\u3002\u8BF7\u70B9\u51FB\u201C\u7EE7\u7EED\u539F\u65B9\u6848\u8D2D\u4E70\u5E76\u8D21\u732E\u201D\uFF1B\u539F\u9884\u7B97\u548C\u5355\u5361\u4E0A\u9650\u4E0D\u53D8\uFF0C\u5DF2\u786E\u8BA4\u6750\u6599\u4E0D\u4F1A\u91CD\u590D\u6295\u5165\u3002${audit.excludedUnavailable ? `\u7EE7\u7EED\u65F6\u4F1A\u8DF3\u8FC7\u5DF2\u786E\u8BA4\u9650\u4EF7\u5185\u65E0\u8D27\u7684 ${number4(audit.excludedUnavailable)} \u4E2A\u7248\u672C\u3002` : ""}`;
+    return `\u5DF2\u6062\u590D\u539F\u8D2D\u5361\u4EFB\u52A1\uFF1A\u5DF2\u786E\u8BA4 ${number4(audit.contributedCount)} \u5F20\u3001${number4(record.submittedScore)} / ${number4(record.challenge.targetScore)} \u5206\uFF1B\u5DF2\u8D2D\u5F85\u5904\u7406 ${number4(audit.unconsumedPurchaseCount)} \u5F20\u3002\u5DF2\u82B1 ${number4(streamlinedTotalPurchaseSpent(record))} \u91D1\u5E01\uFF0C\u539F\u9884\u7B97\u5269\u4F59 ${number4(record.budget - record.spent)}\u3002\u8BF7\u70B9\u51FB\u201C\u7EE7\u7EED\u539F\u65B9\u6848\u8D2D\u4E70\u5E76\u8D21\u732E\u201D\uFF1B\u539F\u9884\u7B97\u548C\u5355\u5361\u4E0A\u9650\u4E0D\u53D8\uFF0C\u5DF2\u786E\u8BA4\u6750\u6599\u4E0D\u4F1A\u91CD\u590D\u6295\u5165\u3002${audit.excludedUnavailable ? `\u7EE7\u7EED\u65F6\u4F1A\u8DF3\u8FC7\u5DF2\u786E\u8BA4\u9650\u4EF7\u5185\u65E0\u8D27\u7684 ${number4(audit.excludedUnavailable)} \u4E2A\u7248\u672C\u3002` : ""}`;
   }
   function streamlinedConfirmedContribution(result) {
     const value = result?.confirmation;
@@ -48899,6 +48905,9 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       FC27_STREAMLINED_PURCHASE_CAPACITY_FULL: "\u672A\u5206\u914D\u533A\u5DF2\u6EE1\u3002\u8BF7\u624B\u52A8\u817E\u51FA\u7A7A\u95F4\u540E\u91CD\u8BD5\uFF1B\u672A\u641C\u7D22\u5E02\u573A\uFF0C\u4E5F\u672A\u81EA\u52A8\u4E22\u5F03\u5361\u7247\u3002",
       FC27_STREAMLINED_PURCHASE_VERSION_HELD: "\u5269\u4F59\u7248\u672C\u5DF2\u5728 Club \u6301\u6709\uFF0C\u4F46\u672A\u88AB\u9009\u4E3A\u672C\u6B21\u5E93\u5B58\u6750\u6599\u3002\u8BF7\u9009\u62E9\u5176\u4ED6\u8DEF\u7EBF\uFF0C\u6216\u91CD\u65B0\u751F\u6210\u65B9\u6848\u660E\u786E\u9009\u62E9\u8FD9\u4E9B\u5E93\u5B58\u5361\uFF1B\u4E0D\u4F1A\u81EA\u52A8\u6D88\u8017\u3002",
       FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT: "\u5269\u4F59\u9884\u7B97\u5185\u6CA1\u6709\u53EF\u7528\u7684\u8865\u5361\u7EC4\u5408\uFF0C\u672A\u63D0\u9AD8\u9884\u7B97\u6216\u9650\u4EF7\u3002",
+      FC27_STREAMLINED_BUDGET_ADDITION_UNAVAILABLE: "\u8FD9\u8F6E\u6CA1\u6709\u5DF2\u6838\u5BF9\u7684\u8D2D\u5361\u4F59\u989D\u53EF\u8FFD\u52A0\u3002\u8BF7\u5148\u6838\u5BF9\u5F85\u5904\u7406\u8BB0\u5F55\uFF0C\u6216\u786E\u8BA4\u6750\u6599\u8303\u56F4\u5141\u8BB8\u8865\u5361\u3002",
+      FC27_STREAMLINED_BUDGET_ADDITION_INVALID: "\u8BF7\u8F93\u5165\u6709\u6548\u7684\u6B63\u6574\u6570\u8FFD\u52A0\u91D1\u989D\uFF08\u91D1\u5E01\uFF09\u3002",
+      FC27_STREAMLINED_BUDGET_ADDITION_CONFIRMATION_REQUIRED: "\u8BF7\u5148\u9884\u89C8\u8FFD\u52A0\u9884\u7B97\u65B9\u6848\uFF0C\u518D\u70B9\u300C\u786E\u8BA4\u8FFD\u52A0\u5E76\u8D2D\u4E70\u8D21\u732E\u300D\u3002",
       FC27_STREAMLINED_BUDGET_PARTIAL_DONE: "\u5DF2\u786E\u8BA4\u672C\u6B21\u90E8\u5206\u65B9\u6848\u7684\u8D21\u732E\u3002\u672A\u7EE7\u7EED\u8D2D\u5361\uFF1B\u5982\u8981\u518D\u89C4\u5212\uFF0C\u8BF7\u5148\u6838\u5BF9\u5E76\u6309\u539F\u9884\u7B97\u4F59\u91CF\u91CD\u7B97\u3002",
       FC27_STREAMLINED_PURCHASE_PRICE_UNVERIFIED: "\u8D2D\u4E70\u62A5\u4EF7\u672A\u901A\u8FC7\u6838\u9A8C\uFF0C\u672A\u6309\u8BE5\u62A5\u4EF7\u4E70\u5165\u3002\u8BF7\u5237\u65B0\u65B9\u6848\uFF0C\u6301\u7EED\u51FA\u9519\u65F6\u5BFC\u51FA\u8BCA\u65AD\u3002",
       FC27_STREAMLINED_PURCHASE_HOLDINGS_UNVERIFIED: "Club \u7248\u672C\u6301\u6709\u8BFB\u53D6\u672A\u901A\u8FC7\u6838\u9A8C\uFF0C\u5DF2\u6682\u505C\uFF1B\u672C\u6B21\u68C0\u67E5\u672A\u53D1\u51FA\u8D2D\u4E70\u6216\u732E\u796D\u8BF7\u6C42\u3002\u53EF\u76F4\u63A5\u91CD\u8BD5\uFF0C\u6301\u7EED\u51FA\u9519\u65F6\u5BFC\u51FA\u8BCA\u65AD\uFF1B\u5DF2\u6709\u672A\u51B3\u4EA4\u6613\u4ECD\u987B\u5148\u6838\u5BF9\u3002",
@@ -49336,10 +49345,33 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         const used = result.items?.filter((item2) => item2.source === "inventory" && item2.pile === "transfer").length ?? 0;
         add3(output2, "small", transfer.selected ? `\u8F6C\u4F1A\u5217\u8868\uFF1A\u8BFB\u53D6 ${number4(transfer.readCount)} \u5F20 \xB7 \u5408\u89C4 ${number4(transfer.eligibleCount)} \u5F20 \xB7 \u672C\u65B9\u6848\u91C7\u7528 ${number4(used)} \u5F20\u3002\u4ECD\u5728\u62CD\u5356\u4E2D\u6216\u5DF2\u552E\u7684\u5361\u4E0D\u8BA1\u5165\u3002` : "\u8F6C\u4F1A\u5217\u8868\u672A\u7EB3\u5165\uFF1A\u5982\u8981\u8BA1\u7B97\u81EA\u5DF1\u7684\u5F85\u552E/\u6D41\u62CD\u5E93\u5B58\uFF0C\u8BF7\u52FE\u9009\u300C\u8F6C\u4F1A\u5217\u8868\u300D\u540E\u91CD\u65B0\u751F\u6210\u3002\u4ECD\u5728\u62CD\u5356\u4E2D\u6216\u5DF2\u552E\u7684\u5361\u4E0D\u8BA1\u5165\u3002");
       };
+      const renderBudgetOffer = (output2) => {
+        const offer = result.budgetOffer;
+        if (!offer || result.record || result.plan?.status === "ready") return;
+        const details = add3(output2, "details"), summary3 = add3(details, "summary", "\u8FFD\u52A0\u9884\u7B97");
+        summary3.dataset.budgetAdditionEntry = "";
+        add3(details, "small", `\u5DF2\u8BB0\u5F55\u8D2D\u5361 ${number4(offer.spent)} \u91D1\u5E01 \xB7 \u5F53\u524D\u5269\u4F59\u9884\u7B97 ${number4(offer.remaining)} \u91D1\u5E01\u3002\u8FFD\u52A0\u53EA\u8BA1\u7B97\u5F53\u524D SBC \u7684\u5269\u4F59\u79EF\u5206\uFF1B\u9884\u89C8\u4E0D\u4FDD\u5B58\u9884\u7B97\u3001\u4E0D\u4E70\u5361\u3001\u4E0D\u8D21\u732E\u3002`);
+        const label = add3(details, "label", "\u8FFD\u52A0\u91D1\u989D\uFF08\u91D1\u5E01\uFF09"), amount2 = add3(label, "input");
+        amount2.type = "number";
+        amount2.min = "1";
+        amount2.step = "1";
+        amount2.dataset.additionalBudget = "";
+        const replan = add3(details, "button", "\u6309\u8FFD\u52A0\u91D1\u989D\u9884\u89C8");
+        replan.type = "button";
+        replan.addEventListener("click", (event) => {
+          if (!event.isTrusted || busy) return;
+          const value = Number(amount2.value);
+          if (!/^\d+$/.test(amount2.value) || !Number.isSafeInteger(value) || value <= 0) {
+            node("status").textContent = streamlinedExecutionMessage("FC27_STREAMLINED_BUDGET_ADDITION_INVALID");
+            return;
+          }
+          void solve(value);
+        });
+      };
       if (!result.plan) {
         const output2 = node("result");
         if (result.reason === "FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT" && Number.isSafeInteger(result.remainingBudget)) {
-          add3(output2, "div", `\u539F\u8D2D\u5361\u9884\u7B97\u5269\u4F59 ${number4(result.remainingBudget)} \u91D1\u5E01\uFF0C\u672C\u8F6E\u6CA1\u6709\u9884\u7B97\u5185\u7684\u53EF\u7528\u8865\u5361\u3002\u672A\u4E70\u5361\u3001\u672A\u8D21\u732E\u3002`).className = "result-summary";
+          add3(output2, "div", `${result.budgetAddition ? "\u8FFD\u52A0\u540E\u9884\u89C8\u989D\u5EA6" : "\u539F\u8D2D\u5361\u9884\u7B97\u5269\u4F59"} ${number4(result.remainingBudget)} \u91D1\u5E01\uFF0C\u672C\u8F6E\u6CA1\u6709\u9884\u7B97\u5185\u7684\u53EF\u7528\u8865\u5361\u3002\u672A\u4E70\u5361\u3001\u672A\u8D21\u732E\u3002`).className = "result-summary";
         } else if (result.reason === "FC27_STREAMLINED_QUOTES_UNAVAILABLE") {
           add3(output2, "div", "\u62A5\u4EF7\u8BFB\u53D6\u5931\u8D25\u6216\u5DF2\u8FC7\u671F\uFF0C\u672A\u751F\u6210\u65B9\u6848\u3002\u8BF7\u68C0\u67E5\u6240\u9009\u62A5\u4EF7\u6765\u6E90\u8FDE\u63A5\u540E\u91CD\u65B0\u751F\u6210\u3002").className = "result-summary";
           add3(output2, "small", `${String(result.quoteSource).toUpperCase()} \xB7 ${result.quoteReadError}`);
@@ -49350,13 +49382,15 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
           add3(output2, "div", `\u672A\u751F\u6210\u65B9\u6848\uFF1A${streamlinedExecutionMessage(result.reason, null, result.protectionFailure)}`).className = "result-summary";
           if (["FC27_STREAMLINED_PROTECTION_UNVERIFIED", "FC27_STREAMLINED_FSU_NOT_READY"].includes(result.reason)) add3(output2, "small", `${result.reason}${result.protectionFailure?.phase ? ` \xB7 ${result.protectionFailure.phase}` : ""}`);
         }
+        renderBudgetOffer(output2);
         renderTransfer(output2);
         return;
       }
       shown = result;
       const marketRun = result.plan.route?.groups?.some((group) => group.source === "market") === true;
       const orderedExternal = result.externalSelection === true;
-      node("contribute").textContent = marketRun ? result.record ? "\u7EE7\u7EED\u539F\u65B9\u6848\u8D2D\u4E70\u5E76\u8D21\u732E" : "\u6309\u65B9\u6848\u8D2D\u4E70\u5E76\u8D21\u732E" : orderedExternal ? "\u6309\u987A\u5E8F\u8D21\u732E" : "\u8D21\u732E\u6240\u9009\u6279\u6B21";
+      const addition = result.plan.execution?.budgetAddition;
+      node("contribute").textContent = marketRun ? result.record ? "\u7EE7\u7EED\u539F\u65B9\u6848\u8D2D\u4E70\u5E76\u8D21\u732E" : addition ? "\u786E\u8BA4\u8FFD\u52A0\u5E76\u8D2D\u4E70\u8D21\u732E" : "\u6309\u65B9\u6848\u8D2D\u4E70\u5E76\u8D21\u732E" : orderedExternal ? "\u6309\u987A\u5E8F\u8D21\u732E" : "\u8D21\u732E\u6240\u9009\u6279\u6B21";
       const output = node("result"), p = result.progress;
       const budgetPartial = result.plan.execution?.budgetPartial === true;
       if (result.plan.execution?.quoteLimited === true) {
@@ -49426,7 +49460,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
           budget.dataset.settled = "true";
           budget.disabled = true;
         }
-        add3(output, "small", result.record ? `\u6267\u884C\u9884\u7B97\u5DF2\u51BB\u7ED3\uFF1A${number4(result.record.budget)} \u91D1\u5E01\uFF1B\u5DF2\u82B1 ${number4(result.record.spent)}\uFF0C\u5269\u4F59 ${number4(result.record.budget - result.record.spent)}\u3002\u7EE7\u7EED\u4F7F\u7528\u539F\u4EFB\u52A1\u548C\u539F\u5355\u5361\u4E0A\u9650\uFF0C\u4E0D\u56E0\u91CD\u65B0\u751F\u6210\u800C\u589E\u52A0\u9884\u7B97\u3002` : replanBudget !== void 0 ? `\u6CBF\u7528\u539F\u4EFB\u52A1\u5269\u4F59\u9884\u7B97\uFF1A${number4(replanBudget)} \u91D1\u5E01\uFF1B\u5DF2\u82B1\u91D1\u5E01\u6CA1\u6709\u8FD4\u8FD8\u6216\u91CD\u7F6E\u3002\u8BF7\u5148\u6838\u5BF9\u65B0\u65B9\u6848\u518D\u786E\u8BA4\u3002` : `\u9884\u7B97\u660E\u7EC6\uFF1A\u5355\u5361\u4E0A\u9650\u5408\u8BA1 ${number4(proposal.base)} + 15% \u66FF\u4EE3\u9884\u7559 ${number4(proposal.reserve)} = \u5EFA\u8BAE\u603B\u9884\u7B97 ${number4(proposal.budget)} \u91D1\u5E01\u3002\u9884\u7559\u4EC5\u7528\u4E8E\u6388\u6743\u5E02\u573A\u6C60\u5185\u6362\u5361\uFF0C\u4E0D\u63D0\u9AD8\u5355\u5361\u9650\u4EF7\uFF0C\u4E5F\u4E0D\u8981\u6C42\u82B1\u5B8C\u3002`);
+        add3(output, "small", result.record ? `\u6267\u884C\u9884\u7B97\u5DF2\u51BB\u7ED3\uFF1A${number4(result.record.budget)} \u91D1\u5E01\uFF1B\u7D2F\u8BA1\u5DF2\u82B1 ${number4(streamlinedTotalPurchaseSpent(result.record))}\uFF0C\u672C\u8F6E\u5269\u4F59 ${number4(result.record.budget - result.record.spent)}\u3002\u7EE7\u7EED\u4F7F\u7528\u539F\u4EFB\u52A1\u548C\u539F\u5355\u5361\u4E0A\u9650\uFF0C\u4E0D\u56E0\u91CD\u65B0\u751F\u6210\u800C\u589E\u52A0\u9884\u7B97\u3002` : addition ? `\u5DF2\u8BB0\u5F55\u8D2D\u5361 ${number4(result.plan.execution.priorPurchaseSpent)} \u91D1\u5E01 \xB7 \u539F\u5269\u4F59 ${number4(addition.priorRemaining)} + \u62DF\u8FFD\u52A0 ${number4(addition.amount)} = \u65B0\u53EF\u7528\u4E0A\u9650 ${number4(replanBudget)} \u91D1\u5E01\u3002\u4EC5\u9884\u89C8\uFF1B\u786E\u8BA4\u6267\u884C\u624D\u751F\u6548\u3002` : replanBudget !== void 0 ? `\u6CBF\u7528\u539F\u4EFB\u52A1\u5269\u4F59\u9884\u7B97\uFF1A${number4(replanBudget)} \u91D1\u5E01\uFF1B\u5DF2\u82B1\u91D1\u5E01\u6CA1\u6709\u8FD4\u8FD8\u6216\u91CD\u7F6E\u3002\u8BF7\u5148\u6838\u5BF9\u65B0\u65B9\u6848\u518D\u786E\u8BA4\u3002` : `\u9884\u7B97\u660E\u7EC6\uFF1A\u5355\u5361\u4E0A\u9650\u5408\u8BA1 ${number4(proposal.base)} + 15% \u66FF\u4EE3\u9884\u7559 ${number4(proposal.reserve)} = \u5EFA\u8BAE\u603B\u9884\u7B97 ${number4(proposal.budget)} \u91D1\u5E01\u3002\u9884\u7559\u4EC5\u7528\u4E8E\u6388\u6743\u5E02\u573A\u6C60\u5185\u6362\u5361\uFF0C\u4E0D\u63D0\u9AD8\u5355\u5361\u9650\u4EF7\uFF0C\u4E5F\u4E0D\u8981\u6C42\u82B1\u5B8C\u3002`);
         add3(output, "small", `\u6BCF\u5361\u6700\u591A\u5C1D\u8BD5 ${number4(result.plan.execution?.purchaseAttempts ?? 3)} \u6B21 \xB7 \u90E8\u5206\u6279\u6B21\u7B49\u5F85\u4E0A\u9650 ${number4((result.plan.execution?.partialWaitMs ?? 6e4) / 1e3)} \u79D2\uFF08\u672C\u6279\u65E0\u66F4\u591A\u5019\u9009\u65F6\u8DF3\u8FC7\uFF09\xB7 \u6BCF\u6B21\u70B9\u51FB\u6388\u6743\u6700\u957F 30 \u5206\u949F\uFF1B\u5230\u671F\u4FDD\u7559\u8FDB\u5EA6\u3002`);
         const scope2 = result.plan.execution?.purchaseScope;
         if (scope2) {
@@ -49466,11 +49500,12 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         const waiting = result.record.submittedScore >= p.target ? [] : result.record.batches.flatMap((batch, index) => batch.state === "waiting" ? result.plan.batches[index] : []);
         const uncertain2 = result.record.batches.filter((batch) => ["pending", "unknown"].includes(batch.state)).length;
         add3(output, "div", `\u5DF2\u786E\u8BA4 ${number4(result.record.submittedScore)} \u5206 \xB7 \u5F85\u8D21\u732E ${number4(waiting.length)} \u5F20 / ${number4(waiting.reduce((sum2, ref) => sum2 + ref.points, 0))} \u5206 \xB7 \u5F53\u524D\u8FD8\u5DEE ${number4(Math.max(0, p.target - result.record.submittedScore))} \u5206${uncertain2 ? ` \xB7 ${number4(uncertain2)} \u6279\u5F85\u6838\u5BF9` : ""}`).className = "result-summary";
-      } else add3(output, "div", marketRun && result.record ? `\u539F\u65B9\u6848\u7EED\u505A \xB7 \u5DF2\u786E\u8BA4 ${number4(result.record.submittedScore)} / ${number4(result.plan.challenge.targetScore)} \u5206 \xB7 \u8FD8\u5DEE ${number4(Math.max(0, result.plan.challenge.targetScore - result.record.submittedScore))} \u5206` : budgetPartial ? `${result.searchComplete ? "\u539F\u9884\u7B97\u5185\u53EF\u8865" : "\u539F\u9884\u7B97\u5185\u5DF2\u627E\u5230"} ${number4(p.added)} \u5206 \xB7 \u9884\u8BA1\u8D2D\u5361 ${number4(result.purchaseCost)} \u91D1\u5E01 \xB7 \u6267\u884C\u540E\u8FD8\u5DEE ${number4(p.remaining)} \u5206` : `${result.status === "ready" ? "\u9884\u8BA1\u8FBE\u6807" : "\u90E8\u5206\u65B9\u6848"} \xB7 ${number4(p.submitted)} \u5DF2\u63D0\u4EA4 + ${number4(p.added)} \u672C\u6B21 \xB7 \u8FD8\u5DEE ${number4(p.remaining)} / \u8D85\u989D ${number4(p.excess)}`).className = "result-summary";
+      } else add3(output, "div", marketRun && result.record ? `\u539F\u65B9\u6848\u7EED\u505A \xB7 \u5DF2\u786E\u8BA4 ${number4(result.record.submittedScore)} / ${number4(result.plan.challenge.targetScore)} \u5206 \xB7 \u8FD8\u5DEE ${number4(Math.max(0, result.plan.challenge.targetScore - result.record.submittedScore))} \u5206` : budgetPartial ? `${addition ? "\u8FFD\u52A0\u9884\u7B97\u540E\u9884\u8BA1\u53EF\u8865" : result.searchComplete ? "\u539F\u9884\u7B97\u5185\u53EF\u8865" : "\u539F\u9884\u7B97\u5185\u5DF2\u627E\u5230"} ${number4(p.added)} \u5206 \xB7 \u9884\u8BA1\u8D2D\u5361 ${number4(result.purchaseCost)} \u91D1\u5E01 \xB7 \u6267\u884C\u540E\u8FD8\u5DEE ${number4(p.remaining)} \u5206` : `${result.status === "ready" ? "\u9884\u8BA1\u8FBE\u6807" : "\u90E8\u5206\u65B9\u6848"} \xB7 ${number4(p.submitted)} \u5DF2\u63D0\u4EA4 + ${number4(p.added)} \u672C\u6B21 \xB7 \u8FD8\u5DEE ${number4(p.remaining)} / \u8D85\u989D ${number4(p.excess)}`).className = "result-summary";
       if (budgetPartial && !result.record) add3(output, "small", "\u57FA\u4E8E\u672C\u8F6E\u5408\u89C4\u5E93\u5B58\u548C\u53C2\u8003\u62A5\u4EF7\uFF1B\u4F9B\u8D27\u548C\u6210\u4EA4\u4EF7\u672A\u786E\u8BA4\u3002\u70B9\u51FB\u6267\u884C\u53EA\u6388\u6743\u672C\u90E8\u5206\u65B9\u6848\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u52A0\u4E70\u5176\u4ED6\u6279\u6B21\u3002");
       if (!marketRun && result.marketBudgetLimited && Number.isSafeInteger(result.remainingBudget)) {
-        add3(output, "small", `\u539F\u8D2D\u5361\u9884\u7B97\u5269\u4F59 ${number4(result.remainingBudget)} \u91D1\u5E01\uFF0C\u672C\u65B9\u6848\u53EA\u7528\u5408\u89C4\u5E93\u5B58\uFF0C\u4E0D\u4E70\u5361\u3002`);
+        add3(output, "small", addition ? "\u672C\u65B9\u6848\u53EA\u7528\u5408\u89C4\u5E93\u5B58\uFF0C\u4E0D\u6D88\u8017\u6216\u8FFD\u52A0\u8D2D\u5361\u9884\u7B97\u3002" : `\u539F\u8D2D\u5361\u9884\u7B97\u5269\u4F59 ${number4(result.remainingBudget)} \u91D1\u5E01\uFF0C\u672C\u65B9\u6848\u53EA\u7528\u5408\u89C4\u5E93\u5B58\uFF0C\u4E0D\u4E70\u5361\u3002`);
       }
+      renderBudgetOffer(output);
       renderTransfer(output);
       const total = result.materialValue == null ? null : result.purchaseCost + result.materialValue;
       const inventoryFirst = result.plan.objective === "inventory-first";
@@ -49507,7 +49542,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         if (marketRun && result.record) {
           const r = result.record, rows = r.entries ?? [];
           selection.textContent += `
-\u5DF2\u786E\u8BA4 ${number4(r.submittedScore)} / ${number4(p.target)} \u5206 \xB7 \u5DF2\u82B1\u8D39 ${number4(r.spent)} / ${number4(r.budget)} \u91D1\u5E01
+\u5DF2\u786E\u8BA4 ${number4(r.submittedScore)} / ${number4(p.target)} \u5206 \xB7 \u672C\u6B21\u5DF2\u82B1 ${number4(r.spent)} / ${number4(r.budget)} \u91D1\u5E01${r.plan?.execution?.priorPurchaseSpent ? ` \xB7 \u7D2F\u8BA1 ${number4(streamlinedTotalPurchaseSpent(r))}` : ""}
 \u5DF2\u8D2D\u5F85\u5165\u5E93 ${rows.filter((e) => ["bought", "move-pending"].includes(e.state)).length} \u5F20 \xB7 \u5DF2\u5C31\u7EEA ${rows.filter((e) => ["ready", "club"].includes(e.state)).length} \u5F20 \xB7 \u5DF2\u8D21\u732E ${r.consumedIds?.length ?? 0} \u5F20`;
         }
         node("contribute").disabled = busy || !contributionReady();
@@ -49624,7 +49659,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         setBusy(false);
       }
     });
-    const solve = async () => {
+    const solve = async (additionalBudget) => {
       if (busy || !origin || !same43(origin, read())) return;
       resetProgress();
       node("review-stock").hidden = true;
@@ -49636,7 +49671,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       node("contribute").hidden = true;
       node("status").textContent = "\u6B63\u5728\u51C6\u5907\u5019\u9009\u2026";
       try {
-        const result = await session2.plan(config2(), { onProgress: (p) => {
+        const result = await session2.plan(config2(), { additionalBudget, onProgress: (p) => {
           if (serial !== opened) return;
           const bar = shadow.querySelector("progress");
           if (p.phase === "inventory-reload") {
@@ -49650,7 +49685,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
           node("status").textContent = stage ? `${stage} ${number4(p.completed)} / ${number4(p.total)}${p.source ? ` \xB7 ${String(p.source).toUpperCase()}` : ""}${Number.isFinite(p.elapsedMs) ? ` \xB7 \u5DF2\u7B49\u5F85 ${Math.floor(p.elapsedMs / 1e3)} \u79D2` : ""}` : `\u641C\u7D22\u8282\u70B9 ${number4(p.nodes)} / ${number4(p.maxNodes)} \xB7 \u5019\u9009 ${number4(p.candidates)} \xB7 ${number4(p.elapsedMs)} ms`;
         } });
         if (serial !== opened) return;
-        node("status").textContent = streamlinedPurchaseResumeMessage(result) ?? (result.status === "cancelled" ? "\u5DF2\u505C\u6B62\u3002" : result.reason === "FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT" ? streamlinedExecutionMessage(result.reason) : result.plan?.execution?.quoteLimited === true ? "\u90E8\u5206\u62A5\u4EF7\u53EF\u7528\uFF1A\u8BF7\u6838\u5BF9\u5E93\u5B58\u6D88\u8017\u548C\u4EF7\u683C\uFF0C\u518D\u786E\u8BA4\u662F\u5426\u6267\u884C\u3002" : result.reason === "FC27_STREAMLINED_FSU_NOT_READY" ? "FSU \u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u6309\u4E0A\u65B9\u63D0\u793A\u68C0\u67E5\u540E\u91CD\u8BD5\u3002" : result.reason === "FC27_STREAMLINED_PROTECTION_UNVERIFIED" ? streamlinedExecutionMessage(result.reason, null, result.protectionFailure) : result.reason ?? { ready: "\u65B9\u6848\u5DF2\u751F\u6210\uFF0C\u5C1A\u672A\u8D2D\u4E70\u6216\u8D21\u732E\u3002", partial: "\u90E8\u5206\u65B9\u6848\u5DF2\u751F\u6210\uFF0C\u8BF7\u6838\u5BF9\u6750\u6599\u4E0E\u5269\u4F59\u9700\u6C42\u3002", blocked: "\u672A\u751F\u6210\u53EF\u6267\u884C\u65B9\u6848\u3002" }[result.status] ?? result.status);
+        node("status").textContent = streamlinedPurchaseResumeMessage(result) ?? (result.status === "cancelled" ? "\u5DF2\u505C\u6B62\u3002" : ["FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT", "FC27_STREAMLINED_BUDGET_ADDITION_UNAVAILABLE", "FC27_STREAMLINED_BUDGET_ADDITION_INVALID"].includes(result.reason) ? streamlinedExecutionMessage(result.reason) : result.plan && result.budgetAddition ? "\u8FFD\u52A0\u9884\u7B97\u9884\u89C8\u5DF2\u751F\u6210\uFF0C\u5C1A\u672A\u8D2D\u4E70\u6216\u8D21\u732E\u3002" : result.plan?.execution?.quoteLimited === true ? "\u90E8\u5206\u62A5\u4EF7\u53EF\u7528\uFF1A\u8BF7\u6838\u5BF9\u5E93\u5B58\u6D88\u8017\u548C\u4EF7\u683C\uFF0C\u518D\u786E\u8BA4\u662F\u5426\u6267\u884C\u3002" : result.reason === "FC27_STREAMLINED_FSU_NOT_READY" ? "FSU \u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u6309\u4E0A\u65B9\u63D0\u793A\u68C0\u67E5\u540E\u91CD\u8BD5\u3002" : result.reason === "FC27_STREAMLINED_PROTECTION_UNVERIFIED" ? streamlinedExecutionMessage(result.reason, null, result.protectionFailure) : result.reason ?? { ready: "\u65B9\u6848\u5DF2\u751F\u6210\uFF0C\u5C1A\u672A\u8D2D\u4E70\u6216\u8D21\u732E\u3002", partial: "\u90E8\u5206\u65B9\u6848\u5DF2\u751F\u6210\uFF0C\u8BF7\u6838\u5BF9\u6750\u6599\u4E0E\u5269\u4F59\u9700\u6C42\u3002", blocked: "\u672A\u751F\u6210\u53EF\u6267\u884C\u65B9\u6848\u3002" }[result.status] ?? result.status);
         renderResult(result);
         if (result.recoveryAttempted) showOutcome(result);
       } catch (error2) {
@@ -49659,7 +49694,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         setBusy(false);
       }
     };
-    on("solve", solve);
+    on("solve", () => solve());
     const showOutcome = (result) => {
       if (result.reason === "FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED" && !result.record) resetProgress();
       const canArchive = result.historyAction?.canArchive === true && typeof session2.archiveHistory === "function";
@@ -49698,7 +49733,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         refreshClock();
         const record = result.record;
         if (record) {
-          const spent = Number.isSafeInteger(record.spent) ? ` \xB7 \u5DF2\u82B1\u8D39 ${number4(record.spent)} / ${number4(record.budget)} \u91D1\u5E01` : "";
+          const spent = Number.isSafeInteger(record.spent) ? ` \xB7 \u5DF2\u82B1\u8D39 ${number4(record.spent)} / ${number4(record.budget)} \u91D1\u5E01${record.plan?.execution?.priorPurchaseSpent ? ` \xB7 \u7D2F\u8BA1 ${number4(streamlinedTotalPurchaseSpent(record))}` : ""}` : "";
           node("final-progress").textContent = `${previousCycle ? "\u4E0A\u4E00\u8F6E\u5DF2\u786E\u8BA4" : "\u5DF2\u786E\u8BA4"} ${number4(confirmed?.submittedScore ?? record.submittedScore)} / ${number4(confirmed?.targetScore ?? record.plan?.challenge.targetScore)} \u5206${spent}`;
           node("final-progress").hidden = false;
           const bar = shadow.querySelector("progress");
@@ -49758,7 +49793,8 @@ ${detail.join(" \xB7 ")}`;
           batchIndices: indices,
           allowPartial: result.plan.status === "partial",
           ...marketRun ? { budget: Number(shadow.querySelector("[data-purchase-budget]").value) } : {},
-          acknowledgeQuoteCoverage: true
+          acknowledgeQuoteCoverage: true,
+          acknowledgeBudgetAddition: marketRun && !!result.plan.execution?.budgetAddition
         }, {
           onProgress: (p) => {
             if (serial !== opened) return;
@@ -50382,7 +50418,7 @@ ${detail.join(" \xB7 ")}`;
         }
       },
       async plan(value, { onProgress = () => {
-      } } = {}) {
+      }, additionalBudget } = {}) {
         if (busy) return { status: "blocked", reason: "FC27_STREAMLINED_BUSY" };
         busy = true;
         stopRequested = false;
@@ -50403,7 +50439,16 @@ ${detail.join(" \xB7 ")}`;
           unchanged(origin);
           const sameTarget3 = saved && saved.challenge.setId === origin.challenge.setId && saved.challenge.id === origin.challenge.id && saved.challenge.targetScore === origin.challenge.targetScore;
           const retired = sameTarget3 ? await purchaseJournal.retirementReason(saved) : null;
-          const replanBudget = sameTarget3 && carriesStreamlinedPurchaseBudget(saved) ? saved.budget - saved.spent : null;
+          const priorBudget = sameTarget3 && carriesStreamlinedPurchaseBudget(saved) ? saved.budget - saved.spent : null;
+          const priorPurchaseSpent = priorBudget === null ? void 0 : streamlinedTotalPurchaseSpent(saved);
+          const budgetOffer = sameTarget3 && config2.mode !== "inventory" && origin.challenge.remainingScore > 0 ? streamlinedBudgetAdditionOffer(saved, retired) : null;
+          let budgetAddition;
+          if (additionalBudget !== void 0) {
+            if (!budgetOffer) fail11("BUDGET_ADDITION_UNAVAILABLE");
+            if (!integer7(additionalBudget, 1) || !integer7(budgetOffer.remaining + budgetOffer.spent + additionalBudget)) fail11("BUDGET_ADDITION_INVALID");
+            budgetAddition = { amount: additionalBudget, priorRevision: saved.revision, priorRemaining: budgetOffer.remaining };
+          }
+          const replanBudget = priorBudget === null ? null : priorBudget + (budgetAddition?.amount ?? 0);
           unchanged(origin);
           if (stopRequested || run !== planningRun) fail11("CANCELLED");
           if (sameTarget3 && streamlinedPurchaseNeedsRecovery(saved) && !retired) {
@@ -50665,6 +50710,8 @@ ${detail.join(" \xB7 ")}`;
               policy: input.policy,
               inventoryStats: input.inventoryStats ?? null,
               inventorySelection,
+              budgetOffer,
+              budgetAddition,
               quoteSource,
               quoteReadError
             };
@@ -50791,6 +50838,8 @@ ${detail.join(" \xB7 ")}`;
               quoteReadError,
               inventorySelection,
               quoteCoverage,
+              budgetOffer,
+              budgetAddition,
               plan: null,
               liveExecutionEnabled: false
             };
@@ -50806,7 +50855,8 @@ ${detail.join(" \xB7 ")}`;
               purchaseAttempts,
               partialWaitMs: config2.partialWaitMs,
               ...replanBudget !== null || retired === "user-replanned" ? { replannedAfter: saved.operationId } : {},
-              ...replanBudget !== null ? { replanBudget } : {},
+              ...replanBudget !== null ? { replanBudget, priorPurchaseSpent } : {},
+              ...budgetAddition ? { budgetAddition } : {},
               ...result.route?.budgetPartial ? { budgetPartial: true } : {},
               ...purchaseScope ? { purchaseScope } : {},
               ...quoteCoverage.limited ? { quoteLimited: true } : {}
@@ -50836,6 +50886,8 @@ ${detail.join(" \xB7 ")}`;
             result,
             quoteSource,
             marketError,
+            budgetOffer,
+            budgetAddition,
             inventorySelection,
             quoteCoverage,
             quoteReadError,
@@ -50923,6 +50975,8 @@ ${detail.join(" \xB7 ")}`;
             marketAvailable: marketProvider,
             remainingBudget: replanBudget ?? void 0,
             marketBudgetLimited,
+            budgetOffer,
+            budgetAddition,
             marketPending: marketRequested && !marketBudgetLimited && !market.length && !marketQuoteLimited,
             policy: input.policy,
             inventoryStats: input.inventoryStats ?? null,
@@ -50999,6 +51053,8 @@ ${detail.join(" \xB7 ")}`;
             marketError: saved.marketError,
             executionReason,
             liveExecutionEnabled: !!execution,
+            budgetOffer: saved.budgetOffer,
+            budgetAddition: saved.budgetAddition,
             policy: saved.input.policy,
             inventoryStats: saved.input.inventoryStats ?? null,
             inventorySelection: saved.inventorySelection
@@ -51010,7 +51066,14 @@ ${detail.join(" \xB7 ")}`;
           busy = false;
         }
       },
-      async contribute({ fingerprint, batchIndices, budget, allowPartial = false, acknowledgeQuoteCoverage = false } = {}, callbacks = {}) {
+      async contribute({
+        fingerprint,
+        batchIndices,
+        budget,
+        allowPartial = false,
+        acknowledgeQuoteCoverage = false,
+        acknowledgeBudgetAddition = false
+      } = {}, callbacks = {}) {
         if (busy) return { status: "blocked", reason: "FC27_STREAMLINED_BUSY" };
         if (!preview?.execution || preview.plan.fingerprint !== fingerprint) return { status: "blocked", reason: "FC27_STREAMLINED_PLAN_CHANGED" };
         if (preview.externalSelection && (!Array.isArray(batchIndices) || batchIndices.length !== preview.plan.batches.length || batchIndices.some((index, i) => index !== i))) {
@@ -51025,7 +51088,13 @@ ${detail.join(" \xB7 ")}`;
         try {
           unchanged(selected.origin);
           activeExecution = selected.execution;
-          let result = selected.plan.route?.groups?.some((group) => group.source === "market") && typeof activeExecution.purchase === "function" ? await activeExecution.purchase(selected.plan, { approved: true, fingerprint, allowPartial, ...budget !== void 0 ? { budget } : {} }, callbacks) : await activeExecution.transaction.execute(
+          let result = selected.plan.route?.groups?.some((group) => group.source === "market") && typeof activeExecution.purchase === "function" ? await activeExecution.purchase(selected.plan, {
+            approved: true,
+            fingerprint,
+            allowPartial,
+            acknowledgeBudgetAddition,
+            ...budget !== void 0 ? { budget } : {}
+          }, callbacks) : await activeExecution.transaction.execute(
             selected.plan,
             { approved: true, fingerprint, batchIndices, allowPartial },
             callbacks
@@ -54175,6 +54244,8 @@ ${detail.join(" \xB7 ")}`;
         ...result?.confirmation ? { confirmation: result.confirmation } : {}
       });
       try {
+        const addition = plan.execution?.budgetAddition;
+        if (!reconcileOnly && addition && approval?.acknowledgeBudgetAddition !== true) fail11("BUDGET_ADDITION_CONFIRMATION_REQUIRED");
         if (!reconcileOnly && (approval?.approved !== true || approval.fingerprint !== (plan.fingerprint ?? JSON.stringify(plan)) || !integer7(approval.budget) || !integer7(approval.attempts, 1) || !integer7(approval.expiresAt) || plan.execution?.budgetPartial === true && approval.allowPartial !== true || plan.execution?.replanBudget !== void 0 && approval.budget !== plan.execution.replanBudget || !plan?.route?.groups?.length || !integer7(plan.challenge?.selectionLimit, 1, 1e3))) fail11("PURCHASE_APPROVAL_REQUIRED");
         release = await lock.acquire(plan.context);
         if (typeof release !== "function") fail11("BUSY");
@@ -54182,17 +54253,29 @@ ${detail.join(" \xB7 ")}`;
         record = await journal.read(plan.context);
         const fingerprint = plan.fingerprint ?? JSON.stringify(plan);
         if (reconcileOnly && !record) return { status: "absent" };
+        const sameTarget3 = record?.challenge.setId === plan.challenge.setId && record.challenge.id === plan.challenge.id && record.challenge.targetScore === plan.challenge.targetScore;
+        if (addition && !reconcileOnly && !sameTarget3) fail11("PURCHASE_APPROVAL_CHANGED");
         let replace = false;
         if (record && record.fingerprint !== fingerprint) {
           if (reconcileOnly || streamlinedPurchaseNeedsRecovery(record) && !await journal.isRetired?.(record)) fail11("PURCHASE_RECOVERY_REQUIRED");
-          const sameTarget3 = record.challenge.setId === plan.challenge.setId && record.challenge.id === plan.challenge.id && record.challenge.targetScore === plan.challenge.targetScore;
+          const retired = addition ? await journal.retirementReason(record) : null;
+          if (addition) {
+            const offer = streamlinedBudgetAdditionOffer(record, retired);
+            if (!offer || !integer7(addition.amount, 1) || addition.priorRevision !== record.revision || addition.priorRemaining !== offer.remaining || plan.execution.priorPurchaseSpent !== offer.spent) fail11("PURCHASE_APPROVAL_CHANGED");
+          }
           if (sameTarget3 && carriesStreamlinedPurchaseBudget(record)) {
-            if (plan.execution?.replannedAfter !== record.operationId || plan.execution.replanBudget !== record.budget - record.spent) fail11("PURCHASE_APPROVAL_CHANGED");
+            if (plan.execution?.replannedAfter !== record.operationId || plan.execution.replanBudget !== record.budget - record.spent + (addition?.amount ?? 0) || (plan.execution.priorPurchaseSpent !== void 0 || record.plan?.execution?.priorPurchaseSpent !== void 0) && plan.execution.priorPurchaseSpent !== streamlinedTotalPurchaseSpent(record)) fail11("PURCHASE_APPROVAL_CHANGED");
             if (plan.challenge.submittedScore < record.submittedScore) fail11("PROGRESS_CHANGED");
             const consumed = new Set(record.consumedIds);
             if (plan.route.groups.some((group) => group.source === "inventory" && group.items.slice(0, group.quantity).some((item2) => consumed.has(item2.id)))) fail11("PURCHASE_IDENTITY_CONFLICT");
           }
-          await journal.archive(record);
+          if (addition) {
+            await adapter.assertCurrent(record);
+            await adapter.assertBudgetProgress(plan.challenge);
+            if (stopped) throw stoppedError();
+            if (now() >= approval.expiresAt) fail11("PURCHASE_APPROVAL_EXPIRED");
+            if (!retired) await journal.retire(record, null, "user-replanned");
+          } else await journal.archive(record);
           replace = true;
         }
         if (record?.completed && record.fingerprint === fingerprint) return { status: "completed", record };
@@ -54783,7 +54866,10 @@ ${detail.join(" \xB7 ")}`;
           }
         }
       });
-      return Object.freeze({ ...native, async assertCurrent(record) {
+      return Object.freeze({ ...native, async assertBudgetProgress(challenge) {
+        const progress = await createFc27StreamlinedProgressReader(root, { now }).read(challenge);
+        if (!progress.fresh || !same6(progress.challenge, challenge)) fail11("PROGRESS_CHANGED");
+      }, async assertCurrent(record) {
         const current2 = await persistence.journal.read(context);
         if (current2 && current2.plan.fingerprint !== streamlinedPurchaseContributionPlan(record)?.fingerprint && !isUnsentStreamlinedJournal(current2)) {
           if (current2.batches.some((batch) => ["pending", "unknown"].includes(batch.state))) fail11("RECOVERY_REQUIRED");
@@ -55051,7 +55137,7 @@ ${detail.join(" \xB7 ")}`;
     lockManager: unsafeWindow.navigator.locks,
     liveEnabled: true
   };
-  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.132" });
+  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.133" });
   var bootFailures = [];
   var safeBoot = (label, action, fallback = null) => {
     try {
@@ -55466,8 +55552,8 @@ ${detail.join(" \xB7 ")}`;
   var acceptancePanel = safeBoot("acceptance-panel", () => mountFc27AcceptancePanel({
     document: unsafeWindow.document,
     hostId: "fcat-fc27-production",
-    title: `FC Automation Tool ${"27.0.132"}`,
-    version: "27.0.132",
+    title: `FC Automation Tool ${"27.0.133"}`,
+    version: "27.0.133",
     liveEnabled: dependencies.liveEnabled,
     galleryCatalog,
     galleryAccountScope: galleryProgress.scope,

@@ -118,7 +118,10 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
         purchasedMissingCount: row.purchasedMissingCount, exactFallback: row.exactFallback,
         localReason: row.localReason ?? (Number.isSafeInteger(row.errorCode) ? `FC27_NATIVE_ERROR_${row.errorCode}` : undefined),
         httpStatus: row.httpStatus, count: row.count, skippedCount: row.skippedCount })).catch(() => {}); } catch { /* diagnostic only */ } } });
-    return Object.freeze({ ...native, async assertCurrent(record) {
+    return Object.freeze({ ...native, async assertBudgetProgress(challenge) {
+      const progress = await createFc27StreamlinedProgressReader(root, { now }).read(challenge);
+      if (!progress.fresh || !same(progress.challenge, challenge)) fail('PROGRESS_CHANGED');
+    }, async assertCurrent(record) {
       const current = await persistence.journal.read(context);
       if (current && current.plan.fingerprint !== streamlinedPurchaseContributionPlan(record)?.fingerprint
           && !isUnsentStreamlinedJournal(current)) {

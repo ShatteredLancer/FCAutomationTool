@@ -12,6 +12,13 @@ export const streamlinedPurchaseNeedsRecovery = record => !!record?.contribution
 // while that same SBC is incomplete. A completed repeatable cycle is separate.
 export const carriesStreamlinedPurchaseBudget = record => !!record && !record.completed
   && (record.spent > 0 || record.inventoryReplanRequired === true || record.plan?.execution?.replanBudget !== undefined);
+export const streamlinedTotalPurchaseSpent = record => record.spent + (record.plan?.execution?.priorPurchaseSpent ?? 0);
+
+export function streamlinedBudgetAdditionOffer(record, retired) {
+  if (!carriesStreamlinedPurchaseBudget(record) || retired && retired !== 'user-replanned'
+      || (!retired && streamlinedPurchaseNeedsRecovery(record)) || !streamlinedPurchaseAudit(record).purchasesSettled) return null;
+  return { remaining: record.budget - record.spent, spent: streamlinedTotalPurchaseSpent(record) };
+}
 
 export const streamlinedPurchaseKey = context => contextKey(context, 'streamlined-market-run');
 export const streamlinedRetiredPurchaseKey = context => `${streamlinedPurchaseKey(context)}:retired`;

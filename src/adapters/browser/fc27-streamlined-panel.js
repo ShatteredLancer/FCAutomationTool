@@ -1,7 +1,7 @@
 import { normalizeStreamlinedProtectionFailure } from '../../streamlined/protection.js';
 import { marketTrafficMessages } from '../../trading/market-traffic-messages.js';
 import { renderStreamlinedExternalSelection } from './fc27-streamlined-external-view.js';
-import { streamlinedPurchaseAudit } from '../../streamlined/purchase-journal.js';
+import { streamlinedPurchaseAudit, streamlinedTotalPurchaseSpent } from '../../streamlined/purchase-journal.js';
 import { pendingStreamlinedReplacement } from '../../streamlined/plan.js';
 
 const number = value => Number.isSafeInteger(value) ? value.toLocaleString('en-US') : '未知';
@@ -13,7 +13,7 @@ export function streamlinedPurchaseResumeMessage(result) {
       || ![record?.budget, record?.spent, record?.submittedScore, record?.challenge?.targetScore,
         audit.contributedCount, audit.unconsumedPurchaseCount].every(Number.isSafeInteger)
       || record.submittedScore >= record.challenge.targetScore) return null;
-  return `已恢复原购卡任务：已确认 ${number(audit.contributedCount)} 张、${number(record.submittedScore)} / ${number(record.challenge.targetScore)} 分；已购待处理 ${number(audit.unconsumedPurchaseCount)} 张。已花 ${number(record.spent)} 金币，原预算剩余 ${number(record.budget - record.spent)}。请点击“继续原方案购买并贡献”；原预算和单卡上限不变，已确认材料不会重复投入。${audit.excludedUnavailable ? `继续时会跳过已确认限价内无货的 ${number(audit.excludedUnavailable)} 个版本。` : ''}`;
+  return `已恢复原购卡任务：已确认 ${number(audit.contributedCount)} 张、${number(record.submittedScore)} / ${number(record.challenge.targetScore)} 分；已购待处理 ${number(audit.unconsumedPurchaseCount)} 张。已花 ${number(streamlinedTotalPurchaseSpent(record))} 金币，原预算剩余 ${number(record.budget - record.spent)}。请点击“继续原方案购买并贡献”；原预算和单卡上限不变，已确认材料不会重复投入。${audit.excludedUnavailable ? `继续时会跳过已确认限价内无货的 ${number(audit.excludedUnavailable)} 个版本。` : ''}`;
 }
 
 export function streamlinedConfirmedContribution(result) {
@@ -151,6 +151,9 @@ export function streamlinedExecutionMessage(reason, recovery = null, protection 
     FC27_STREAMLINED_PURCHASE_CAPACITY_FULL: '未分配区已满。请手动腾出空间后重试；未搜索市场，也未自动丢弃卡片。',
     FC27_STREAMLINED_PURCHASE_VERSION_HELD: '剩余版本已在 Club 持有，但未被选为本次库存材料。请选择其他路线，或重新生成方案明确选择这些库存卡；不会自动消耗。',
     FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT: '剩余预算内没有可用的补卡组合，未提高预算或限价。',
+    FC27_STREAMLINED_BUDGET_ADDITION_UNAVAILABLE: '这轮没有已核对的购卡余额可追加。请先核对待处理记录，或确认材料范围允许补卡。',
+    FC27_STREAMLINED_BUDGET_ADDITION_INVALID: '请输入有效的正整数追加金额（金币）。',
+    FC27_STREAMLINED_BUDGET_ADDITION_CONFIRMATION_REQUIRED: '请先预览追加预算方案，再点「确认追加并购买贡献」。',
     FC27_STREAMLINED_BUDGET_PARTIAL_DONE: '已确认本次部分方案的贡献。未继续购卡；如要再规划，请先核对并按原预算余量重算。',
     FC27_STREAMLINED_PURCHASE_PRICE_UNVERIFIED: '购买报价未通过核验，未按该报价买入。请刷新方案，持续出错时导出诊断。',
     FC27_STREAMLINED_PURCHASE_HOLDINGS_UNVERIFIED: 'Club 版本持有读取未通过核验，已暂停；本次检查未发出购买或献祭请求。可直接重试，持续出错时导出诊断；已有未决交易仍须先核对。',
@@ -419,10 +422,29 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
           ? `转会列表：读取 ${number(transfer.readCount)} 张 · 合规 ${number(transfer.eligibleCount)} 张 · 本方案采用 ${number(used)} 张。仍在拍卖中或已售的卡不计入。`
           : '转会列表未纳入：如要计算自己的待售/流拍库存，请勾选「转会列表」后重新生成。仍在拍卖中或已售的卡不计入。');
       };
+      const renderBudgetOffer = output => {
+        const offer = result.budgetOffer;
+        if (!offer || result.record || result.plan?.status === 'ready') return;
+        const details = add(output, 'details'), summary = add(details, 'summary', '追加预算');
+        summary.dataset.budgetAdditionEntry = '';
+        add(details, 'small', `已记录购卡 ${number(offer.spent)} 金币 · 当前剩余预算 ${number(offer.remaining)} 金币。追加只计算当前 SBC 的剩余积分；预览不保存预算、不买卡、不贡献。`);
+        const label = add(details, 'label', '追加金额（金币）'), amount = add(label, 'input');
+        amount.type = 'number'; amount.min = '1'; amount.step = '1'; amount.dataset.additionalBudget = '';
+        const replan = add(details, 'button', '按追加金额预览'); replan.type = 'button';
+        replan.addEventListener('click', event => {
+          if (!event.isTrusted || busy) return;
+          const value = Number(amount.value);
+          if (!/^\d+$/.test(amount.value) || !Number.isSafeInteger(value) || value <= 0) {
+            node('status').textContent = streamlinedExecutionMessage('FC27_STREAMLINED_BUDGET_ADDITION_INVALID');
+            return;
+          }
+          void solve(value);
+        });
+      };
       if (!result.plan) {
         const output = node('result');
         if (result.reason === 'FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT' && Number.isSafeInteger(result.remainingBudget)) {
-          add(output, 'div', `原购卡预算剩余 ${number(result.remainingBudget)} 金币，本轮没有预算内的可用补卡。未买卡、未贡献。`).className = 'result-summary';
+          add(output, 'div', `${result.budgetAddition ? '追加后预览额度' : '原购卡预算剩余'} ${number(result.remainingBudget)} 金币，本轮没有预算内的可用补卡。未买卡、未贡献。`).className = 'result-summary';
         } else if (result.reason === 'FC27_STREAMLINED_QUOTES_UNAVAILABLE') {
           add(output, 'div', '报价读取失败或已过期，未生成方案。请检查所选报价来源连接后重新生成。').className = 'result-summary';
           add(output, 'small', `${String(result.quoteSource).toUpperCase()} · ${result.quoteReadError}`);
@@ -433,12 +455,14 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
           add(output, 'div', `未生成方案：${streamlinedExecutionMessage(result.reason, null, result.protectionFailure)}`).className = 'result-summary';
           if (['FC27_STREAMLINED_PROTECTION_UNVERIFIED', 'FC27_STREAMLINED_FSU_NOT_READY'].includes(result.reason)) add(output, 'small', `${result.reason}${result.protectionFailure?.phase ? ` · ${result.protectionFailure.phase}` : ''}`);
         }
-        renderTransfer(output); return;
+        renderBudgetOffer(output); renderTransfer(output); return;
       }
       shown = result;
       const marketRun = result.plan.route?.groups?.some(group => group.source === 'market') === true;
       const orderedExternal = result.externalSelection === true;
-      node('contribute').textContent = marketRun ? result.record ? '继续原方案购买并贡献' : '按方案购买并贡献' : orderedExternal ? '按顺序贡献' : '贡献所选批次';
+      const addition = result.plan.execution?.budgetAddition;
+      node('contribute').textContent = marketRun ? result.record ? '继续原方案购买并贡献'
+        : addition ? '确认追加并购买贡献' : '按方案购买并贡献' : orderedExternal ? '按顺序贡献' : '贡献所选批次';
       const output = node('result'), p = result.progress;
       const budgetPartial = result.plan.execution?.budgetPartial === true;
       if (result.plan.execution?.quoteLimited === true) {
@@ -489,8 +513,9 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
           budget.value = String(result.record?.budget ?? replanBudget ?? proposal.budget);
           if (result.record || replanBudget !== undefined) { budget.dataset.settled = 'true'; budget.disabled = true; }
         add(output, 'small', result.record
-          ? `执行预算已冻结：${number(result.record.budget)} 金币；已花 ${number(result.record.spent)}，剩余 ${number(result.record.budget - result.record.spent)}。继续使用原任务和原单卡上限，不因重新生成而增加预算。`
-            : replanBudget !== undefined ? `沿用原任务剩余预算：${number(replanBudget)} 金币；已花金币没有返还或重置。请先核对新方案再确认。`
+          ? `执行预算已冻结：${number(result.record.budget)} 金币；累计已花 ${number(streamlinedTotalPurchaseSpent(result.record))}，本轮剩余 ${number(result.record.budget - result.record.spent)}。继续使用原任务和原单卡上限，不因重新生成而增加预算。`
+            : addition ? `已记录购卡 ${number(result.plan.execution.priorPurchaseSpent)} 金币 · 原剩余 ${number(addition.priorRemaining)} + 拟追加 ${number(addition.amount)} = 新可用上限 ${number(replanBudget)} 金币。仅预览；确认执行才生效。`
+              : replanBudget !== undefined ? `沿用原任务剩余预算：${number(replanBudget)} 金币；已花金币没有返还或重置。请先核对新方案再确认。`
               : `预算明细：单卡上限合计 ${number(proposal.base)} + 15% 替代预留 ${number(proposal.reserve)} = 建议总预算 ${number(proposal.budget)} 金币。预留仅用于授权市场池内换卡，不提高单卡限价，也不要求花完。`);
         add(output, 'small', `每卡最多尝试 ${number(result.plan.execution?.purchaseAttempts ?? 3)} 次 · 部分批次等待上限 ${number((result.plan.execution?.partialWaitMs ?? 60000) / 1000)} 秒（本批无更多候选时跳过）· 每次点击授权最长 30 分钟；到期保留进度。`);
         const scope = result.plan.execution?.purchaseScope;
@@ -523,12 +548,14 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
         add(output, 'div', `已确认 ${number(result.record.submittedScore)} 分 · 待贡献 ${number(waiting.length)} 张 / ${number(waiting.reduce((sum, ref) => sum + ref.points, 0))} 分 · 当前还差 ${number(Math.max(0, p.target - result.record.submittedScore))} 分${uncertain ? ` · ${number(uncertain)} 批待核对` : ''}`).className = 'result-summary';
       } else add(output, 'div', marketRun && result.record
         ? `原方案续做 · 已确认 ${number(result.record.submittedScore)} / ${number(result.plan.challenge.targetScore)} 分 · 还差 ${number(Math.max(0, result.plan.challenge.targetScore - result.record.submittedScore))} 分`
-        : budgetPartial ? `${result.searchComplete ? '原预算内可补' : '原预算内已找到'} ${number(p.added)} 分 · 预计购卡 ${number(result.purchaseCost)} 金币 · 执行后还差 ${number(p.remaining)} 分`
+        : budgetPartial ? `${addition ? '追加预算后预计可补' : result.searchComplete ? '原预算内可补' : '原预算内已找到'} ${number(p.added)} 分 · 预计购卡 ${number(result.purchaseCost)} 金币 · 执行后还差 ${number(p.remaining)} 分`
           : `${result.status === 'ready' ? '预计达标' : '部分方案'} · ${number(p.submitted)} 已提交 + ${number(p.added)} 本次 · 还差 ${number(p.remaining)} / 超额 ${number(p.excess)}`).className = 'result-summary';
       if (budgetPartial && !result.record) add(output, 'small', '基于本轮合规库存和参考报价；供货和成交价未确认。点击执行只授权本部分方案，不会自动加买其他批次。');
       if (!marketRun && result.marketBudgetLimited && Number.isSafeInteger(result.remainingBudget)) {
-        add(output, 'small', `原购卡预算剩余 ${number(result.remainingBudget)} 金币，本方案只用合规库存，不买卡。`);
+        add(output, 'small', addition ? '本方案只用合规库存，不消耗或追加购卡预算。'
+          : `原购卡预算剩余 ${number(result.remainingBudget)} 金币，本方案只用合规库存，不买卡。`);
       }
+      renderBudgetOffer(output);
       renderTransfer(output);
       const total = result.materialValue == null ? null : result.purchaseCost + result.materialValue;
       const inventoryFirst = result.plan.objective === 'inventory-first';
@@ -567,7 +594,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
           : `已选 ${selected.size} 批 · ${items.length} 张 · ${number(points)} 分 · 还差 ${number(Math.max(0, p.target - (result.record?.submittedScore ?? p.submitted) - points))}`;
         if (marketRun && result.record) {
           const r = result.record, rows = r.entries ?? [];
-          selection.textContent += `\n已确认 ${number(r.submittedScore)} / ${number(p.target)} 分 · 已花费 ${number(r.spent)} / ${number(r.budget)} 金币`
+          selection.textContent += `\n已确认 ${number(r.submittedScore)} / ${number(p.target)} 分 · 本次已花 ${number(r.spent)} / ${number(r.budget)} 金币${r.plan?.execution?.priorPurchaseSpent ? ` · 累计 ${number(streamlinedTotalPurchaseSpent(r))}` : ''}`
             + `\n已购待入库 ${rows.filter(e => ['bought', 'move-pending'].includes(e.state)).length} 张 · 已就绪 ${rows.filter(e => ['ready', 'club'].includes(e.state)).length} 张 · 已贡献 ${r.consumedIds?.length ?? 0} 张`;
         }
         node('contribute').disabled = busy || !contributionReady();
@@ -664,12 +691,12 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     } catch (error) { if (serial === opened) node('status').textContent = streamlinedExecutionMessage(safeReason(error)); }
     finally { setBusy(false); }
   });
-  const solve = async () => {
+  const solve = async additionalBudget => {
     if (busy || !origin || !same(origin, read())) return;
     resetProgress(); node('review-stock').hidden = true;
     const serial = opened; shown = null; setBusy(true); clearRendered(); node('result').replaceChildren(); node('contribute').hidden = true; node('status').textContent = '正在准备候选…';
     try {
-      const result = await session.plan(config(), { onProgress: p => {
+      const result = await session.plan(config(), { additionalBudget, onProgress: p => {
         if (serial !== opened) return;
         const bar = shadow.querySelector('progress');
         if (p.phase === 'inventory-reload') {
@@ -686,8 +713,10 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       } });
       if (serial !== opened) return;
       node('status').textContent = streamlinedPurchaseResumeMessage(result) ?? (result.status === 'cancelled' ? '已停止。'
-        : result.reason === 'FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT'
+        : ['FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT', 'FC27_STREAMLINED_BUDGET_ADDITION_UNAVAILABLE', 'FC27_STREAMLINED_BUDGET_ADDITION_INVALID'].includes(result.reason)
           ? streamlinedExecutionMessage(result.reason)
+        : result.plan && result.budgetAddition
+          ? '追加预算预览已生成，尚未购买或贡献。'
         : result.plan?.execution?.quoteLimited === true ? '部分报价可用：请核对库存消耗和价格，再确认是否执行。'
         : result.reason === 'FC27_STREAMLINED_FSU_NOT_READY'
           ? 'FSU 尚未就绪，请按上方提示检查后重试。'
@@ -699,7 +728,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     } catch (error) { if (serial === opened) node('status').textContent = safeReason(error); }
     finally { setBusy(false); }
   };
-  on('solve', solve);
+  on('solve', () => solve());
   const showOutcome = result => {
     if (result.reason === 'FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED' && !result.record) resetProgress();
     const canArchive = result.historyAction?.canArchive === true && typeof session.archiveHistory === 'function';
@@ -740,7 +769,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       executionProgress.active = false; executionProgress.endedAt = now(); refreshClock();
       const record = result.record;
       if (record) {
-        const spent = Number.isSafeInteger(record.spent) ? ` · 已花费 ${number(record.spent)} / ${number(record.budget)} 金币` : '';
+        const spent = Number.isSafeInteger(record.spent) ? ` · 已花费 ${number(record.spent)} / ${number(record.budget)} 金币${record.plan?.execution?.priorPurchaseSpent ? ` · 累计 ${number(streamlinedTotalPurchaseSpent(record))}` : ''}` : '';
         node('final-progress').textContent = `${previousCycle ? '上一轮已确认' : '已确认'} ${number(confirmed?.submittedScore ?? record.submittedScore)} / ${number(confirmed?.targetScore ?? record.plan?.challenge.targetScore)} 分${spent}`;
         node('final-progress').hidden = false;
         const bar = shadow.querySelector('progress'); bar.max = record.plan?.challenge.targetScore || 1;
@@ -789,7 +818,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     try {
       const outcome = await session.contribute({ fingerprint: result.plan.fingerprint, batchIndices: indices, allowPartial: result.plan.status === 'partial',
         ...(marketRun ? { budget: Number(shadow.querySelector('[data-purchase-budget]').value) } : {}),
-        acknowledgeQuoteCoverage: true }, {
+        acknowledgeQuoteCoverage: true, acknowledgeBudgetAddition: marketRun && !!result.plan.execution?.budgetAddition }, {
         onProgress: p => {
           if (serial !== opened) return;
           executionStep(p);

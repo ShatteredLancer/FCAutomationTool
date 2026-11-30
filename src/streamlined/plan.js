@@ -25,12 +25,18 @@ function validReplacements(items, batches, plan) {
 
 function validPlanContents(plan) {
   const { challenge, items, batches } = plan;
+  const addition = plan.execution?.budgetAddition;
   if (plan.execution && (!integer(plan.execution.purchaseAttempts, 1)
       || plan.execution.purchaseScope !== undefined && !validStreamlinedPurchaseScope(plan.execution.purchaseScope)
       || plan.execution.scarcityRetries !== undefined && !integer(plan.execution.scarcityRetries, 0, 3)
       || plan.execution.retryWaitMs !== undefined && !integer(plan.execution.retryWaitMs, 1000, 60000)
       || plan.execution.quoteLimited !== undefined && typeof plan.execution.quoteLimited !== 'boolean'
       || plan.execution.replanBudget !== undefined && (!integer(plan.execution.replanBudget) || typeof plan.execution.replannedAfter !== 'string')
+      || plan.execution.priorPurchaseSpent !== undefined && (!integer(plan.execution.priorPurchaseSpent)
+        || !integer(plan.execution.replanBudget) || !integer(plan.execution.replanBudget + plan.execution.priorPurchaseSpent))
+      || addition !== undefined && (!integer(addition?.amount, 1) || !integer(addition.priorRevision, 1)
+        || !integer(addition.priorRemaining) || !integer(plan.execution.priorPurchaseSpent)
+        || addition.priorRemaining + addition.amount !== plan.execution.replanBudget)
       || plan.execution.budgetPartial !== undefined && (plan.execution.budgetPartial !== true || plan.status !== 'partial'
         || !integer(plan.execution.replanBudget, 1) || plan.purchaseCost > plan.execution.replanBudget
         || !plan.route?.groups?.some(group => group.source === 'market'))

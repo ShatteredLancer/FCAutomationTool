@@ -1,7 +1,8 @@
 import { integer, same, fail } from './contract.js';
 import { nextStreamlinedWave } from './waves.js';
 import { isolatedStreamlinedQuotes } from './routes.js';
-import { carriesStreamlinedPurchaseBudget, streamlinedPurchaseNeedsRecovery } from './purchase-journal.js';
+import { carriesStreamlinedPurchaseBudget, streamlinedBudgetAdditionOffer, streamlinedPurchaseNeedsRecovery,
+  streamlinedTotalPurchaseSpent } from './purchase-journal.js';
 import { approvedStreamlinedPurchaseRoute, initialStreamlinedPurchaseDemand, streamlinedDemandRoute, replanStreamlinedPurchaseDemand } from './purchase-scope.js';
 
 // One explicitly approved target. Injected adapters own native read/buy/move/
@@ -35,6 +36,8 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
       reason: /^FC27_[A-Z0-9_]+$/.test(result?.reason) ? result.reason : 'FC27_STREAMLINED_PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED',
       record, ...(result?.confirmation ? { confirmation: result.confirmation } : {}) });
     try {
+      const addition = plan.execution?.budgetAddition;
+      if (!reconcileOnly && addition && approval?.acknowledgeBudgetAddition !== true) fail('BUDGET_ADDITION_CONFIRMATION_REQUIRED');
       if (!reconcileOnly && (approval?.approved !== true || approval.fingerprint !== (plan.fingerprint ?? JSON.stringify(plan)) || !integer(approval.budget)
           || !integer(approval.attempts, 1) || !integer(approval.expiresAt)
           || plan.execution?.budgetPartial === true && approval.allowPartial !== true
@@ -45,14 +48,23 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
       record = await journal.read(plan.context);
       const fingerprint = plan.fingerprint ?? JSON.stringify(plan);
       if (reconcileOnly && !record) return { status: 'absent' };
+      const sameTarget = record?.challenge.setId === plan.challenge.setId && record.challenge.id === plan.challenge.id
+        && record.challenge.targetScore === plan.challenge.targetScore;
+      if (addition && !reconcileOnly && !sameTarget) fail('PURCHASE_APPROVAL_CHANGED');
       let replace = false;
       if (record && record.fingerprint !== fingerprint) {
         if (reconcileOnly || streamlinedPurchaseNeedsRecovery(record) && !await journal.isRetired?.(record)) fail('PURCHASE_RECOVERY_REQUIRED');
-        const sameTarget = record.challenge.setId === plan.challenge.setId && record.challenge.id === plan.challenge.id
-          && record.challenge.targetScore === plan.challenge.targetScore;
+        const retired = addition ? await journal.retirementReason(record) : null;
+        if (addition) {
+          const offer = streamlinedBudgetAdditionOffer(record, retired);
+          if (!offer || !integer(addition.amount, 1) || addition.priorRevision !== record.revision
+              || addition.priorRemaining !== offer.remaining || plan.execution.priorPurchaseSpent !== offer.spent) fail('PURCHASE_APPROVAL_CHANGED');
+        }
         if (sameTarget && carriesStreamlinedPurchaseBudget(record)) {
           if (plan.execution?.replannedAfter !== record.operationId
-              || plan.execution.replanBudget !== record.budget - record.spent) fail('PURCHASE_APPROVAL_CHANGED');
+              || plan.execution.replanBudget !== record.budget - record.spent + (addition?.amount ?? 0)
+              || (plan.execution.priorPurchaseSpent !== undefined || record.plan?.execution?.priorPurchaseSpent !== undefined)
+                && plan.execution.priorPurchaseSpent !== streamlinedTotalPurchaseSpent(record)) fail('PURCHASE_APPROVAL_CHANGED');
           if (plan.challenge.submittedScore < record.submittedScore) fail('PROGRESS_CHANGED');
           const consumed = new Set(record.consumedIds);
           if (plan.route.groups.some(group => group.source === 'inventory'
@@ -60,7 +72,15 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
         }
         // A plan with no dispatched writes is not an unresolved trade. Archive
         // it durably before replacing it under a new explicit approval.
-        await journal.archive(record); replace = true;
+        if (addition) {
+          await adapter.assertCurrent(record);
+          await adapter.assertBudgetProgress(plan.challenge);
+          if (stopped) throw stoppedError();
+          if (now() >= approval.expiresAt) fail('PURCHASE_APPROVAL_EXPIRED');
+          // Fence the exact consumed IDs across subsequent forecasts/reloads.
+          if (!retired) await journal.retire(record, null, 'user-replanned');
+        } else await journal.archive(record);
+        replace = true;
       }
       if (record?.completed && record.fingerprint === fingerprint) return { status: 'completed', record };
       const hasPending = record?.entries?.some(entry => ['buy-pending', 'bought', 'move-pending'].includes(entry.state))

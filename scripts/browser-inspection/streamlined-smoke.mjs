@@ -1067,5 +1067,19 @@ async function exerciseStreamlinedMarket(page) {
   await page.getByText('原购卡预算剩余 325 金币，本轮没有预算内的可用补卡。未买卡、未贡献。', { exact: true }).waitFor();
   assert.equal(await confirm.isVisible(), false);
   assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 7, 'Generating again never dispatches a purchase');
+  await page.locator('[data-budget-addition-entry]').click();
+  await page.locator('[data-additional-budget]').fill('500');
+  await page.getByRole('button', { name: '按追加金额预览', exact: true }).click();
+  const approveTopUp = page.getByRole('button', { name: '确认追加并购买贡献', exact: true });
+  await approveTopUp.waitFor();
+  assert.match(await page.locator('[data-result]').innerText(), /已记录购卡 300 金币 · 原剩余 325 \+ 拟追加 500 = 新可用上限 825 金币/);
+  assert.match(await page.locator('[data-result]').innerText(), /追加预算后预计可补 10 分 · 预计购卡 650 金币 · 执行后还差 70 分/);
+  assert.equal(await page.locator('[data-purchase-budget]').isDisabled(), true);
+  await approveTopUp.evaluate(node => node.click());
+  assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 7, 'Extra budget preview never executes without a trusted click');
+  await approveTopUp.click();
+  await page.waitForFunction(() => globalThis.marketSmoke.calls === 8);
+  assert.equal(await page.evaluate(() => globalThis.marketSmoke.approval.acknowledgeBudgetAddition), true);
+  assert.equal(await page.evaluate(() => globalThis.marketSmoke.approval.budget), 825);
   assert.equal(requests, 0, 'The synthetic market UI must never make network requests');
 }

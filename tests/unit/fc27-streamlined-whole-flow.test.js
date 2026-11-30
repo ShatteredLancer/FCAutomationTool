@@ -120,7 +120,7 @@ async function fixture({ fault = null, innerState = 'rejected', reloadDelta = nu
       options.assertTarget();
       expect(f.state.players.some(raw => raw.resourceId === definitionId)).toBe(false);
       if (definitionId === 207 || fault === 'no-supply') return null;
-      const price = budgetReplay ? definitionId < 205 ? 5400 : 5500 : definitionId < 205 ? 850 : 900;
+      const price = budgetReplay === 'top-up' ? 1100 : budgetReplay ? definitionId < 205 ? 5400 : 5500 : definitionId < 205 ? 850 : 900;
       if (cap < price) return null;
       const itemId = ++serial;
       return { definitionId, itemId, tradeId: String(itemId + 10000), price };
@@ -157,7 +157,7 @@ async function fixture({ fault = null, innerState = 'rejected', reloadDelta = nu
     },
     lockManager: { request: async (name, options, task) => { held = true; try { return await task({ name, mode: options.mode }); } finally { held = false; } } },
     prices: { load: async ids => ({ references: Object.fromEntries(ids.map(id => [id, { quotes: { futbin: quote(id,
-      id === 207 ? 2600 : budgetReplay ? id < 205 ? 5400 : 5500 : id < 205 ? 850 : 900) } }])) }) },
+      budgetReplay === 'top-up' ? 1100 : id === 207 ? 2600 : budgetReplay ? id < 205 ? 5400 : 5500 : id < 205 ? 850 : 900) } }])) }) },
     createPurchaseAdapter: (root, options) => createFc27StreamlinedPurchaseAdapter(root, { ...options, createBuyer: async (_root, callbacks) => buyer(callbacks) }),
     createProvider: (root, options) => createFc27StreamlinedProvider(root, { ...options,
       createTransport: async () => ({ request: async (_action, target, before) => {
@@ -354,8 +354,8 @@ it('233/316 at 30,030/85,000 previews maximum affordable progress, then buys and
   expect(f.report()).toMatchObject({ score: 42330, buys: 3, moves: 3 });
 });
 
-it('233/316 at 54,270 keeps the settled 325-coin balance on direct Generate, including after reopening', async () => {
-  const f = await fixture({ incident233: true });
+it.each([false, true])('233/316 keeps 325 coins and only tops up the 25,230-point remainder after fresh approval (retired=%s)', async retired => {
+  const f = await fixture({ incident233: true, budgetReplay: 'top-up' });
   const root = f.f.root, now = Date.now();
   const market = Array.from({ length: 18 }, (_, i) => {
     const definitionId = 201 + i, price = 1100;
@@ -409,6 +409,41 @@ it('233/316 at 54,270 keeps the settled 325-coin balance on direct Generate, inc
   expect(affordable.plan.items.map(item => item.definitionId)).toEqual([299]);
   expect(await f.outer.read(f.context)).toEqual(checkpoint);
   expect(f.report()).toMatchObject({ score: 54270, buys: 0, moves: 0, contributedIds: [] });
+  market.pop(); // Continue with the original 1,100-coin quotes.
+  f.f.challenge.submittedScore = f.f.replies.rows[0].submittedScore = 59770;
+  f.f.set.totalSubmittedScore = f.f.replies.set.totalSubmittedScore = 59770;
+  root.crypto.randomUUID = () => 'synthetic-explicit-top-up';
+  const previewTopUp = () => finishNativeIo(session.plan({ sources: ['club'] }, { additionalBudget: 1000 }));
+  const preview = await previewTopUp();
+  expect([preview.status, preview.purchaseCost, preview.progress?.submitted, preview.progress?.remaining])
+    .toEqual(['partial', 1100, 59770, 24400]);
+  expect(preview.plan.execution).toMatchObject({ replanBudget: 1325, priorPurchaseSpent: 19800,
+    budgetAddition: { amount: 1000, priorRevision: checkpoint.revision, priorRemaining: 325 } });
+  const approve = (p, acknowledgeBudgetAddition, budget = 1325) => finishNativeIo(session.contribute({
+    fingerprint: p.plan.fingerprint, budget, batchIndices: [0], allowPartial: true, acknowledgeBudgetAddition }));
+  expect(await approve(preview, false)).toMatchObject({ reason: 'FC27_STREAMLINED_BUDGET_ADDITION_CONFIRMATION_REQUIRED' });
+  expect(await approve(preview, true, 1326)).toMatchObject({ reason: 'FC27_STREAMLINED_PURCHASE_APPROVAL_REQUIRED' });
+  expect(await f.outer.read(f.context)).toEqual(checkpoint);
+  expect(f.report()).toMatchObject({ score: 59770, buys: 0, moves: 0, contributedIds: [] });
+  await f.outer.write(checkpoint); // A concurrent journal revision invalidates approval.
+  expect(await approve(preview, true)).toMatchObject({ reason: 'FC27_STREAMLINED_PURCHASE_APPROVAL_CHANGED' });
+  expect(f.report()).toMatchObject({ score: 59770, buys: 0, moves: 0, contributedIds: [] });
+  if (retired) await f.outer.retire(await f.outer.read(f.context), null, 'user-replanned');
+  const reviewed = await previewTopUp();
+  f.f.replies.rows[0].submittedScore = 60000; // Live score changed while the preview stayed open.
+  f.f.replies.set.totalSubmittedScore = 60000;
+  expect(await approve(reviewed, true)).toMatchObject({ reason: 'FC27_STREAMLINED_PROGRESS_CHANGED' });
+  expect(f.report()).toMatchObject({ buys: 0, moves: 0, contributedIds: [] });
+  f.f.replies.rows[0].submittedScore = f.f.replies.set.totalSubmittedScore = 59770;
+  expect(await approve(reviewed, true)).toMatchObject({ status: 'partial', record: {
+    submittedScore: 60600, spent: 1100, budget: 1325, plan: { execution: { priorPurchaseSpent: 19800 } } } });
+  expect(await approve(reviewed, true)).toMatchObject({ reason: 'FC27_STREAMLINED_BUDGET_PARTIAL_DONE' });
+  expect(f.report()).toMatchObject({ score: 60600, buys: 1, moves: 1, spentNew: 1100 });
+  expect(f.contributions.flat()).toHaveLength(1);
+  expect(entries.map(row => row.itemId)).not.toContain(f.contributions.flat()[0]);
+  f.f.challenge.submittedScore = 60600;
+  expect(await finishNativeIo(open().plan({ sources: ['club'] }))).toMatchObject({
+    remainingBudget: 225, budgetOffer: { remaining: 225, spent: 20900 } });
 });
 
 it('ends a checked plan for this SBC, releases its two Club purchases and fences the old approval across reload', async () => {
