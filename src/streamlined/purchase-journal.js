@@ -8,6 +8,11 @@ import { createCompactStorage } from '../runtime/compact-storage.js';
 export const streamlinedPurchaseNeedsRecovery = record => !!record?.contribution || record?.inventoryReplanRequired === true
   || record?.entries?.some(entry => ['buy-pending', 'bought', 'move-pending', 'club'].includes(entry.state));
 
+// A committed purchase or an explicitly budget-bound retry keeps its balance
+// while that same SBC is incomplete. A completed repeatable cycle is separate.
+export const carriesStreamlinedPurchaseBudget = record => !!record && !record.completed
+  && (record.spent > 0 || record.inventoryReplanRequired === true || record.plan?.execution?.replanBudget !== undefined);
+
 export const streamlinedPurchaseKey = context => contextKey(context, 'streamlined-market-run');
 export const streamlinedRetiredPurchaseKey = context => `${streamlinedPurchaseKey(context)}:retired`;
 

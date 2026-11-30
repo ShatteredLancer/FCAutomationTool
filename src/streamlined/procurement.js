@@ -1,7 +1,7 @@
 import { integer, same, fail } from './contract.js';
 import { nextStreamlinedWave } from './waves.js';
 import { isolatedStreamlinedQuotes } from './routes.js';
-import { streamlinedPurchaseNeedsRecovery } from './purchase-journal.js';
+import { carriesStreamlinedPurchaseBudget, streamlinedPurchaseNeedsRecovery } from './purchase-journal.js';
 import { approvedStreamlinedPurchaseRoute, initialStreamlinedPurchaseDemand, streamlinedDemandRoute, replanStreamlinedPurchaseDemand } from './purchase-scope.js';
 
 // One explicitly approved target. Injected adapters own native read/buy/move/
@@ -28,7 +28,7 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
       excludedUnavailable: record?.supplyMisses?.length ?? 0,
       remainingScore: Math.max(0, (record?.challenge.targetScore ?? 0) - (record?.submittedScore ?? 0)), ...extra }); } catch { /* UI only. */ } };
     const save = async () => { record = await journal.write(record); };
-    const budgetPartialDone = () => !record.completed && record.plan.execution?.budgetPartial
+    const budgetPartialDone = () => !record.completed && record.plan?.execution?.budgetPartial
       && record.route.groups.every((group, index) => record.fulfilled[index] >= (record.demand?.[index] ?? group.quantity));
     const partialDoneResult = () => ({ status: 'partial', reason: 'FC27_STREAMLINED_BUDGET_PARTIAL_DONE', record });
     const unsettledContribution = result => ({ status: 'recovery-required',
@@ -50,9 +50,14 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
         if (reconcileOnly || streamlinedPurchaseNeedsRecovery(record) && !await journal.isRetired?.(record)) fail('PURCHASE_RECOVERY_REQUIRED');
         const sameTarget = record.challenge.setId === plan.challenge.setId && record.challenge.id === plan.challenge.id
           && record.challenge.targetScore === plan.challenge.targetScore;
-        if (sameTarget && (record.inventoryReplanRequired === true || record.plan?.execution?.replanBudget !== undefined)
-            && (plan.execution?.replannedAfter !== record.operationId
-            || plan.execution.replanBudget !== record.budget - record.spent)) fail('PURCHASE_APPROVAL_CHANGED');
+        if (sameTarget && carriesStreamlinedPurchaseBudget(record)) {
+          if (plan.execution?.replannedAfter !== record.operationId
+              || plan.execution.replanBudget !== record.budget - record.spent) fail('PURCHASE_APPROVAL_CHANGED');
+          if (plan.challenge.submittedScore < record.submittedScore) fail('PROGRESS_CHANGED');
+          const consumed = new Set(record.consumedIds);
+          if (plan.route.groups.some(group => group.source === 'inventory'
+              && group.items.slice(0, group.quantity).some(item => consumed.has(item.id)))) fail('PURCHASE_IDENTITY_CONFLICT');
+        }
         // A plan with no dispatched writes is not an unresolved trade. Archive
         // it durably before replacing it under a new explicit approval.
         await journal.archive(record); replace = true;

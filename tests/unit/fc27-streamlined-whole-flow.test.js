@@ -354,6 +354,63 @@ it('233/316 at 30,030/85,000 previews maximum affordable progress, then buys and
   expect(f.report()).toMatchObject({ score: 42330, buys: 3, moves: 3 });
 });
 
+it('233/316 at 54,270 keeps the settled 325-coin balance on direct Generate, including after reopening', async () => {
+  const f = await fixture({ incident233: true });
+  const root = f.f.root, now = Date.now();
+  const market = Array.from({ length: 18 }, (_, i) => {
+    const definitionId = 201 + i, price = 1100;
+    return { ...safeItem({ source: 'market', definitionId, points: 830, rating: 84, price,
+      quote: { source: 'futbin', definitionId, price, fetchedAt: now, expiresAt: now + 3600000 } }),
+    purchaseMaxBuy: price, pricePolicy: { source: 'futbin' } };
+  });
+  const prior = await f.outer.read(f.context);
+  const challenge = { ...f.plan.challenge, submittedScore: 39330, remainingScore: 45670 };
+  const input = { challenge, policy: f.plan.policy, eligibility, market, mode: 'market', quoteSource: 'futbin', quoteAt: now };
+  const { routes: [selected] } = await runStreamlinedRoutes(input, { budget: 20125, allowBudgetPartial: true });
+  const plan = createStreamlinedPlan({ context: f.context, challenge, policy: input.policy,
+    result: { ...expandStreamlinedRoute(selected, challenge), route: selected },
+    execution: { purchaseAttempts: 3, partialWaitMs: 0, replannedAfter: prior.operationId,
+      replanBudget: 20125, budgetPartial: true, purchaseScope: createStreamlinedPurchaseScope(input) } });
+  const route = approvedStreamlinedPurchaseRoute(plan);
+  const entries = market.map((item, index) => ({ key: `bought:${index}`, source: 'market', groupIndex: 0,
+    itemId: 5000 + index, definitionId: item.definitionId, tradeId: String(6000 + index), price: 1100, cap: 1100, state: 'consumed' }));
+  await f.outer.write({ ...prior, operationId: 'synthetic-settled-233-316', fingerprint: plan.fingerprint,
+    plan, challenge, route, entries, demand: [18], fulfilled: [18], consumedIds: entries.map(e => e.itemId),
+    submittedScore: 54270, spent: 19800, contribution: null, confirmedBatches: 1 });
+  f.f.challenge.submittedScore = f.f.replies.rows[0].submittedScore = 54270;
+  // The old account cache may briefly contain an exact consumed identity.
+  f.f.state.players = [{ id: entries[0].itemId, resourceId: entries[0].definitionId },
+    ...f.f.state.players.filter(raw => [401, 402].includes(raw.id))];
+  root.repositories.Item.club.items._collection = Object.fromEntries(f.f.state.players.map(raw => [raw.id, root.factories.Item.createItem(raw)]));
+  const open = () => createFc27StreamlinedSession({ get: f.get, set: f.set, createExecution: f.execution,
+    readClubForReplan: async () => Object.values(root.repositories.Item.club.items._collection),
+    readMarketCandidates: async ({ input }) => {
+      for (const item of market) input.registerMarketEntity(item, { _rating: 84, definitionId: item.definitionId, concept: true });
+      return { market, pricePolicy: { source: 'futbin' } };
+    },
+    inspect: () => ({ context: f.context, challenge: readFc27StreamlinedInputs(root).challenge }),
+    readInputs: (config, club) => readFc27StreamlinedInputs(root, config, club) });
+  const checkpoint = await f.outer.read(f.context);
+  const session = open();
+  for (const [tab, mode] of [[session, 'inventory-market'], [session, 'market'], [open(), 'inventory-market']]) {
+    const result = await finishNativeIo(tab.plan({ mode, sources: ['club'] }));
+    expect([result.status, result.reason, result.remainingBudget, result.plan === null, result.liveExecutionEnabled])
+      .toEqual(['unavailable', 'FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT', 325, true, false]);
+    expect(await tab.contribute({ fingerprint: plan.fingerprint, budget: 20125, allowPartial: true }))
+      .toMatchObject({ reason: 'FC27_STREAMLINED_PLAN_CHANGED' });
+  }
+  // If a valid affordable quote does exist, still preview it under the same
+  // cap, without the stale consumed entity or any actual market write.
+  market.push({ ...market[0], definitionId: 299, key: 'market:299:0', price: 300,
+    purchaseMaxBuy: 300, quote: { ...market[0].quote, definitionId: 299, price: 300 } });
+  const affordable = await finishNativeIo(session.plan({ sources: ['club'] }));
+  expect(affordable).toMatchObject({ status: 'partial', purchaseCost: 300, remainingBudget: 325,
+    plan: { execution: { replannedAfter: checkpoint.operationId, replanBudget: 325 } } });
+  expect(affordable.plan.items.map(item => item.definitionId)).toEqual([299]);
+  expect(await f.outer.read(f.context)).toEqual(checkpoint);
+  expect(f.report()).toMatchObject({ score: 54270, buys: 0, moves: 0, contributedIds: [] });
+});
+
 it('ends a checked plan for this SBC, releases its two Club purchases and fences the old approval across reload', async () => {
   const f = await fixture(), { previous } = await withMissingClubStock(f, { exhaustedBudget: true });
   const before = f.report();

@@ -795,7 +795,8 @@ async function exerciseStreamlinedMarket(page) {
   await page.route('**/*', route => { requests++; return route.abort(); });
   await page.evaluate(() => {
     globalThis.streamlinedMount.dispose();
-    const a = globalThis.StreamlinedSmoke, c = a.challenge({ scoreRequirement: 100 });
+    const a = globalThis.StreamlinedSmoke;
+    let c = a.challenge({ scoreRequirement: 100 });
     const saved = new Map(), evidence = { calls: 0, mode: 'stopped', saved: [], record: null, now: 1000, holdPreflight: true, holdHoldings: true };
     globalThis.marketSmoke = evidence;
     let finish;
@@ -852,7 +853,7 @@ async function exerciseStreamlinedMarket(page) {
       readMarketCandidates: async () => ({ pricePolicy: { source: 'futgg', purchaseAttempts: 7 },
         ...(evidence.quoteLimited ? { quoteReadError: 'FC27_BUY_REFERENCE_TIMEOUT',
           quoteCoverage: { requested: 3, valid: 2, failed: 1, missing: 0 } } : {}),
-        market: [[101, 10, 150], [102, 100, 2000]].map(([definitionId, points, price]) => ({ ...a.safeItem({
+        market: [[101, 10, evidence.settledBudget ? 650 : 150], [102, 100, 2000]].map(([definitionId, points, price]) => ({ ...a.safeItem({
           source: 'market', definitionId, points, price,
           quote: { definitionId, source: 'futgg', price, fetchedAt: 1, expiresAt: 1000 },
         }), purchaseMaxBuy: price })) }),
@@ -877,6 +878,18 @@ async function exerciseStreamlinedMarket(page) {
       evidence.archiveChecked = () => journal.retire(evidence.resumeRecord, null, 'user-replanned');
       evidence.requireReplan = async () => {
         evidence.resumeRecord = await journal.write({ ...evidence.resumeRecord, inventoryReplanRequired: true });
+      };
+      evidence.seedSettledBudget = async () => {
+        const old = evidence.resumeRecord, groupIndex = old.route.groups.findIndex(group => group.item.definitionId === 101);
+        const entries = old.entries.map(entry => ({ ...entry, groupIndex, definitionId: 101, cap: 150, state: 'consumed' }));
+        const fulfilled = old.route.groups.map((_, index) => index === groupIndex ? entries.length : 0);
+        const { inventoryReplanRequired: _inventoryReplanRequired, ...base } = old;
+        await journal.write({ ...base, operationId: 'offline-settled-budget', budget: 625, submittedScore: 20,
+          entries, fulfilled, demand: old.demand.map((count, index) => Math.max(count, fulfilled[index])),
+          consumedIds: entries.map(entry => entry.itemId) });
+        c = a.challenge({ scoreRequirement: 100, submittedScore: 20 });
+        evidence.quoteLimited = false;
+        evidence.settledBudget = true;
       };
     };
     globalThis.streamlinedMount = a.mountFc27StreamlinedPanel({ document: globalThis.document, session, now: () => evidence.now,
@@ -1049,5 +1062,10 @@ async function exerciseStreamlinedMarket(page) {
   assert.equal(await page.evaluate(() => globalThis.marketSmoke.approval.budget), 1300);
   assert.equal(await page.evaluate(() => globalThis.marketSmoke.approval.allowPartial), true);
   await page.getByText('已确认本次部分方案的贡献。未继续购卡；如要再规划，请先核对并按原预算余量重算。', { exact: true }).waitFor();
+  await page.evaluate(() => globalThis.marketSmoke.seedSettledBudget());
+  await page.getByRole('button', { name: '生成方案', exact: true }).click();
+  await page.getByText('原购卡预算剩余 325 金币，本轮没有预算内的可用补卡。未买卡、未贡献。', { exact: true }).waitFor();
+  assert.equal(await confirm.isVisible(), false);
+  assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 7, 'Generating again never dispatches a purchase');
   assert.equal(requests, 0, 'The synthetic market UI must never make network requests');
 }

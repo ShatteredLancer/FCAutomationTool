@@ -421,7 +421,9 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       };
       if (!result.plan) {
         const output = node('result');
-        if (result.reason === 'FC27_STREAMLINED_QUOTES_UNAVAILABLE') {
+        if (result.reason === 'FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT' && Number.isSafeInteger(result.remainingBudget)) {
+          add(output, 'div', `原购卡预算剩余 ${number(result.remainingBudget)} 金币，本轮没有预算内的可用补卡。未买卡、未贡献。`).className = 'result-summary';
+        } else if (result.reason === 'FC27_STREAMLINED_QUOTES_UNAVAILABLE') {
           add(output, 'div', '报价读取失败或已过期，未生成方案。请检查所选报价来源连接后重新生成。').className = 'result-summary';
           add(output, 'small', `${String(result.quoteSource).toUpperCase()} · ${result.quoteReadError}`);
         } else if (result.reason === 'FC27_STREAMLINED_MARKET_UNAVAILABLE') {
@@ -524,6 +526,9 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
         : budgetPartial ? `${result.searchComplete ? '原预算内可补' : '原预算内已找到'} ${number(p.added)} 分 · 预计购卡 ${number(result.purchaseCost)} 金币 · 执行后还差 ${number(p.remaining)} 分`
           : `${result.status === 'ready' ? '预计达标' : '部分方案'} · ${number(p.submitted)} 已提交 + ${number(p.added)} 本次 · 还差 ${number(p.remaining)} / 超额 ${number(p.excess)}`).className = 'result-summary';
       if (budgetPartial && !result.record) add(output, 'small', '基于本轮合规库存和参考报价；供货和成交价未确认。点击执行只授权本部分方案，不会自动加买其他批次。');
+      if (!marketRun && result.marketBudgetLimited && Number.isSafeInteger(result.remainingBudget)) {
+        add(output, 'small', `原购卡预算剩余 ${number(result.remainingBudget)} 金币，本方案只用合规库存，不买卡。`);
+      }
       renderTransfer(output);
       const total = result.materialValue == null ? null : result.purchaseCost + result.materialValue;
       const inventoryFirst = result.plan.objective === 'inventory-first';
@@ -681,6 +686,8 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       } });
       if (serial !== opened) return;
       node('status').textContent = streamlinedPurchaseResumeMessage(result) ?? (result.status === 'cancelled' ? '已停止。'
+        : result.reason === 'FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT'
+          ? streamlinedExecutionMessage(result.reason)
         : result.plan?.execution?.quoteLimited === true ? '部分报价可用：请核对库存消耗和价格，再确认是否执行。'
         : result.reason === 'FC27_STREAMLINED_FSU_NOT_READY'
           ? 'FSU 尚未就绪，请按上方提示检查后重试。'
@@ -722,7 +729,8 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
         node('archive-history').textContent = result.record?.inventoryReplanRequired ? '按最新库存重算' : '结束本方案';
         node('history-note').textContent = result.record?.inventoryReplanRequired
           ? '已确认原批未发送。按当前库存和剩余积分重算，旧回执与预算保留；这里只出方案，不买卡、不贡献。'
-          : '要重新选卡，可结束本方案。已确认积分与购卡记录保留，已入库的卡可按当前库存规则重新选择。新方案的预算由你重新确认。';
+          : `要重新选卡，可结束本方案。已确认积分与购卡记录保留，已入库的卡可按当前库存规则重新选择。${result.record?.spent > 0 || result.record?.plan?.execution?.replanBudget !== undefined
+            ? '同一 SBC 仍使用原剩余预算。' : '新方案的预算由你重新确认。'}`;
       }
       if (contribution && old?.replacementPending) node('history-note').textContent += ' 此记录还有外部卡待移入 Club。结束余批会取消后续移卡，可在原生库存手动移入。';
     }

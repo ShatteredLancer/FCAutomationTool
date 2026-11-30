@@ -332,7 +332,7 @@ it('rejects an injected runtime pool or quantity beyond the approved journal env
     validateStreamlinedPurchase({ ...result.record, supplyMisses }, f.plan.context)).toThrow('PURCHASE_JOURNAL_INVALID');
 });
 
-it('does not require a plan recovery for settled contributions; archives receipts before a new explicit approval', async () => {
+it('does not require a plan recovery for settled contributions; a replacement archives receipts and carries only the remaining budget', async () => {
   const f = await fixture();
   f.adapter.contribute.mockImplementationOnce(async batch => { f.driver.stop(); return { confirmed: true, submittedScore: batch.material.reduce((sum, row) => sum + row.item.points, 0) }; });
   const stopped = await f.driver.execute(f.plan, f.approval);
@@ -340,7 +340,14 @@ it('does not require a plan recovery for settled contributions; archives receipt
   const next = await fixture({ submittedScore: 20 });
   f.adapter.readState.mockImplementation(async r => ({ submittedScore: r.submittedScore, freeSlots: 30, heldDefinitions: [], blockedDefinitions: [] }));
   f.adapter.find.mockResolvedValue(null);
-  expect((await f.driver.execute(next.plan, next.approval)).status).toBe('paused');
+  expect(await f.driver.execute(next.plan, next.approval))
+    .toMatchObject({ reason: 'FC27_STREAMLINED_PURCHASE_APPROVAL_CHANGED', record: { spent: 200 } });
+  const remainder = createStreamlinedPlan({ ...next.plan, result: next.plan, execution: {
+    ...next.plan.execution, replannedAfter: stopped.record.operationId, replanBudget: 900 } });
+  expect(await f.driver.execute(remainder, { ...next.approval, fingerprint: remainder.fingerprint, budget: 900 }))
+    .toMatchObject({ status: 'paused', record: { submittedScore: 20, budget: 900, spent: 0 } });
+  expect(f.adapter.buy).toHaveBeenCalledOnce();
+  expect(f.adapter.contribute).toHaveBeenCalledOnce();
   expect([...f.values.keys()].some(key => key.includes(':history:'))).toBe(true);
 });
 
