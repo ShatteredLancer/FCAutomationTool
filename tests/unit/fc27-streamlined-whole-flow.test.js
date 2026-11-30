@@ -9,7 +9,8 @@ import { createFc27StreamlinedExecution } from '../../src/adapters/browser/fc27-
 import { createFc27StreamlinedSession } from '../../src/adapters/browser/fc27-streamlined-session.js';
 import { createFc27StreamlinedProvider } from '../../src/adapters/ea/fc27-streamlined-provider.js';
 import { createFc27StreamlinedPurchaseAdapter } from '../../src/adapters/ea/fc27-streamlined-purchase.js';
-import { createStreamlinedPurchaseJournal, streamlinedPurchaseKey } from '../../src/streamlined/purchase-journal.js';
+import { createStreamlinedPurchaseJournal, streamlinedPurchaseAudit, streamlinedPurchaseKey,
+  streamlinedPurchaseReservedIds } from '../../src/streamlined/purchase-journal.js';
 import { decodeStoredValue } from '../../src/runtime/compact-storage.js';
 import { createFc27StreamlinedPageMaintenance } from '../../src/adapters/ea/fc27-streamlined-page.js';
 import { createStreamlinedJournal } from '../../src/streamlined/journal.js';
@@ -506,6 +507,60 @@ it('233/316 at 74,400 does not offer the 1,000-coin empty version again on Gener
   expect(f.buys).toHaveLength(1); expect(f.contributions.flat()).toHaveLength(1);
 });
 
+it.each([
+  { points: [830, 4100], picks: [1] },
+  { points: [4100, 830, 830, 830], picks: [1, 2, 3] },
+  { points: [830, 830, 830], picks: [0, 1, 2] },
+])('233/316 resumes at 82,700 and contributes only necessary holdings ($points)', async ({ points, picks }) => {
+  const f = await fixture({ incident233: true }), root = f.f.root, now = Date.now();
+  const challenge = { ...f.plan.challenge, submittedScore: 80000, remainingScore: 5000 };
+  const cards = points.map((score, index) => ({ id: 600 + index, resourceId: 700 + index, score, price: score === 4100 ? 2000 : 1000 }));
+  const market = cards.map(({ resourceId: definitionId, score, price }) => ({
+    ...safeItem({ source: 'market', definitionId, price, points: score, rating: score === 4100 ? 86 : 84,
+      quote: { definitionId, source: 'futbin', price, fetchedAt: now, expiresAt: now + 3600000 } }),
+    purchaseMaxBuy: price, pricePolicy: { source: 'futbin' },
+  }));
+  const input = { challenge, policy: f.plan.policy, eligibility, market, mode: 'market', quoteSource: 'futbin', quoteAt: now };
+  const { routes: [selected] } = await runStreamlinedRoutes(input, { budget: 5525, allowBudgetPartial: true });
+  const plan = createStreamlinedPlan({ context: f.context, challenge, policy: input.policy,
+    result: { ...expandStreamlinedRoute(selected, challenge), route: selected },
+    execution: { purchaseAttempts: 3, partialWaitMs: 0, purchaseScope: createStreamlinedPurchaseScope(input) } });
+  const route = approvedStreamlinedPurchaseRoute(plan), prior = await f.outer.read(f.context);
+  const spent = cards.reduce((sum, card) => sum + card.price, 0);
+  const entries = cards.map(({ id, resourceId: definitionId, price }) => ({ key: `already-bought:${id}`, itemId: id, definitionId, price,
+    source: 'market', groupIndex: route.groups.findIndex(group => group.items.some(item => item.definitionId === definitionId)),
+    cap: price, tradeId: String(7000 + id), state: 'club' }));
+  const demand = initialStreamlinedPurchaseDemand(plan, route).map((n, i) => Math.max(n, entries.filter(row => row.groupIndex === i).length));
+  const seed = await f.outer.write({ ...prior, fingerprint: plan.fingerprint, plan, challenge,
+    route, spent, budget: 5525, submittedScore: 82700, confirmedBatches: 1, contribution: null,
+    demand, fulfilled: route.groups.map(() => 0), entries });
+  f.f.challenge.submittedScore = f.f.replies.rows[0].submittedScore = 82700;
+  f.f.set.totalSubmittedScore = f.f.replies.set.totalSubmittedScore = 82700;
+  f.f.state.players = [...f.f.state.players.filter(raw => [401, 402].includes(raw.id)), ...cards];
+  f.f.state.playerFactsById = Object.fromEntries(cards.map(card => [card.id, { sbsScore: card.score, _rating: card.score === 4100 ? 86 : 84 }]));
+  root.repositories.Item.club.items._collection = Object.fromEntries(f.f.state.players.map(raw => [raw.id, root.factories.Item.createItem(raw)]));
+  const purchase = { approved: true, fingerprint: plan.fingerprint, budget: 5525 };
+  const execution = await f.execution();
+  const recovery = await finishNativeIo(execution.recoverPurchase(challenge));
+  expect(recovery, recovery.reason).toMatchObject({ status: 'recovered', record: { submittedScore: 82700, spent } });
+  expect(f.report()).toMatchObject({ buys: 0, moves: 0, contributedIds: [] });
+  const result = await finishNativeIo(execution.purchase(plan, purchase));
+  const ids = picks.map(i => cards[i].id), kept = cards.filter(card => !ids.includes(card.id)).map(card => card.id);
+  expect(result, result.reason).toMatchObject({ status: 'completed', record: { spent, budget: 5525, consumedIds: ids, confirmedBatches: 2 } });
+  expect(f.allAttempts).toEqual([ids]);
+  expect(f.contributions).toEqual([ids]);
+  expect(f.f.state.players.map(card => card.id)).toEqual([401, 402, ...kept]);
+  expect(await f.outer.read(f.context)).toEqual(result.record);
+  expect(result.record.entries.filter(row => row.state === 'club')).toEqual(seed.entries.filter(row => kept.includes(row.itemId)));
+  expect(streamlinedPurchaseAudit(result.record)).toMatchObject({ pendingWriteCount: 0, unconsumedPurchaseCount: kept.length, purchasesSettled: true });
+  expect(streamlinedPurchaseReservedIds(result.record)).toEqual([]);
+  const reload = await f.execution();
+  expect(await finishNativeIo(reload.recoverPurchase({ ...challenge, setId: 234, id: 317 }))).toMatchObject({ status: 'absent' });
+  expect(await finishNativeIo(reload.purchase(plan, purchase))).toMatchObject({ status: 'completed', record: { spent, consumedIds: ids } });
+  expect(f.report()).toMatchObject({ buys: 0, moves: 0, contributedIds: ids });
+  expect(f.allAttempts).toEqual([ids]);
+});
+
 it('ends a checked plan for this SBC, releases its two Club purchases and fences the old approval across reload', async () => {
   const f = await fixture(), { previous } = await withMissingClubStock(f, { exhaustedBudget: true });
   const before = f.report();
@@ -550,9 +605,12 @@ it('recovers a missing-stock checkpoint interruption without sending the origina
   const failed = await finishNativeIo((await f.execution()).purchase(f.plan, approval));
   expect(failed).toMatchObject({ status: 'recovery-required', reason: 'FC27_STREAMLINED_PURCHASE_JOURNAL_WRITE_FAILED' });
   const old = await f.outer.read(f.context);
-  expect(old.contribution.material).toHaveLength(4);
+  expect(old.contribution.material.map(row => row.item.id)).toHaveLength(3);
+  expect(old.contribution.material.map(row => row.item.id)).toContain(stock.itemId);
   expect(old.entries.find(entry => entry.itemId === stock.itemId).state).toBe('ready');
-  expect((await f.inner.read(f.context)).batches[0].state).toBe('waiting');
+  const [unsent] = (await f.inner.read(f.context)).batches;
+  expect(unsent.state).toBe('waiting');
+  expect(unsent.refs.map(ref => ref.id)).toEqual(old.contribution.material.map(row => row.item.id));
   const resumed = await f.execution();
   expect(await finishNativeIo(resumed.recoverPurchase(f.plan.challenge))).toMatchObject({ status: 'recovered' });
   const stopped = await finishNativeIo(resumed.purchase(f.plan, approval));

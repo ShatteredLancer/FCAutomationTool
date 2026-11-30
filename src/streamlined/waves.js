@@ -1,5 +1,21 @@
 import { integer, fail, deepFreeze } from './contract.js';
 
+// Trim only an unsent final batch. Leave partial waves and the order of kept
+// cards alone. If the lower-scoring material suffices, keep the bigger card.
+export function trimStreamlinedContribution(material, remainingScore) {
+  if (!integer(remainingScore, 1) || material.some(row => !integer(row.item?.points, 1))) fail('WAVE_INPUT_INVALID');
+  let excess = material.reduce((sum, row) => sum + row.item.points, 0) - remainingScore;
+  if (excess <= 0) return material;
+  const removable = material.map(({ item }, index) => ({ index, points: item.points }))
+    .sort((a, b) => b.points - a.points || b.index - a.index);
+  const retained = new Set();
+  for (const { points, index } of removable) {
+    if (points > excess) retained.add(index);
+    else excess -= points;
+  }
+  return material.filter((_, index) => retained.has(index));
+}
+
 // Pure just-in-time allocation. Callers supply reconciled holdings and settled
 // group counts, not guessed ownership or market availability. A market demand
 // never reserves a duplicate Club version twice in the same wave.

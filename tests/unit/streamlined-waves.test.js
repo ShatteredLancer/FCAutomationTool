@@ -1,10 +1,18 @@
 import { expect, it } from 'vitest';
-import { nextStreamlinedWave, streamlinedWaveDisposition } from '../../src/streamlined/waves.js';
+import { nextStreamlinedWave, streamlinedWaveDisposition, trimStreamlinedContribution } from '../../src/streamlined/waves.js';
 import { safeItem } from '../helpers/streamlined.js';
 const group = (quantity, versions = 30, source = 'market') => ({ source, quantity,
   item: safeItem({ points: 830 }), items: Array.from({ length: versions }, (_, n) => safeItem({ id: n + 1,
     definitionId: n + 100, points: 830, source })) });
 const state = { limit: 30, submittedScore: 0, targetScore: 1124650, freeSlots: 100 };
+
+it('trims only when enough points remain, preserving order and the earlier card on a tie', () => {
+  const material = [830, 830, 830, 830, 4100].map((points, index) => ({ item: safeItem({ id: index + 1, points }) }));
+  expect(trimStreamlinedContribution(material, 7421)).toBe(material);
+  expect(trimStreamlinedContribution(material, 7420)).toBe(material);
+  expect(trimStreamlinedContribution(material, 2300).map(row => row.item.id)).toEqual([1, 2, 3]);
+  expect(trimStreamlinedContribution(material, 5000).map(row => row.item.id)).toEqual([1, 2, 5]);
+});
 
 it('allocates 1355 copies as distinct-version waves and never buys the whole demand upfront', () => {
   const route = { groups: [group(1355)] }; let fulfilled = 0, waves = 0;

@@ -5,8 +5,12 @@ import { approvedStreamlinedPurchaseRoute } from './purchase-scope.js';
 import { validateStreamlinedJournal } from './journal.js';
 import { createCompactStorage } from '../runtime/compact-storage.js';
 
+const hasConfirmedCompletion = record => record?.completed === true && integer(record.challenge?.targetScore, 1)
+  && integer(record.submittedScore, record.challenge.targetScore);
 export const streamlinedPurchaseNeedsRecovery = record => !!record?.contribution || record?.inventoryReplanRequired === true
-  || record?.entries?.some(entry => ['buy-pending', 'bought', 'move-pending', 'club'].includes(entry.state));
+  || record?.entries?.some(entry => ['buy-pending', 'bought', 'move-pending'].includes(entry.state)
+    || entry.state === 'club' && !hasConfirmedCompletion(record));
+const releasedCompletedHoldings = record => hasConfirmedCompletion(record) && !streamlinedPurchaseNeedsRecovery(record);
 
 // A committed purchase or an explicitly budget-bound retry keeps its balance
 // while that same SBC is incomplete. A completed repeatable cycle is separate.
@@ -62,6 +66,9 @@ export function streamlinedPurchaseReservedIds(record) {
       return !entry || entry.groupIndex !== groupIndex || entry.definitionId !== item.definitionId;
     })) fail('FOREIGN_PURCHASE_SCOPE_UNVERIFIED');
   }
+  // Extra Club cards are still paid holdings, not pending transactions. Keep
+  // their receipts but release the inventory reservation on confirmed closure.
+  if (releasedCompletedHoldings(record)) return [];
   const ids = record.entries.filter(entry => ['ready', 'buy-pending', 'bought', 'move-pending', 'club'].includes(entry.state))
     .map(entry => entry.itemId);
   if (ids.some(id => !integer(id, 1))) fail('FOREIGN_PURCHASE_SCOPE_UNVERIFIED');
@@ -114,7 +121,8 @@ export function streamlinedPurchaseAudit(record) {
     && ['buy-pending', 'bought', 'move-pending', 'club'].includes(entry.state)).length;
   return { pendingWriteCount, unconsumedPurchaseCount, contributedCount: record.consumedIds.length,
     ...(Array.isArray(record.supplyMisses) ? { excludedUnavailable: record.supplyMisses.length } : {}),
-    confirmedBatches: record.confirmedBatches, purchasesSettled: pendingWriteCount === 0 && unconsumedPurchaseCount === 0 };
+    confirmedBatches: record.confirmedBatches, purchasesSettled: pendingWriteCount === 0
+      && (unconsumedPurchaseCount === 0 || releasedCompletedHoldings(record)) };
 }
 
 export function validateStreamlinedPurchase(record, context) {

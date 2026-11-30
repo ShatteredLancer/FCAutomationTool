@@ -1,5 +1,5 @@
 import { integer, same, fail } from './contract.js';
-import { nextStreamlinedWave } from './waves.js';
+import { nextStreamlinedWave, trimStreamlinedContribution } from './waves.js';
 import { isolatedStreamlinedQuotes } from './routes.js';
 import { carriesStreamlinedPurchaseBudget, streamlinedBudgetAdditionOffer, streamlinedPurchaseNeedsRecovery,
   streamlinedTotalPurchaseSpent, STREAMLINED_SUPPLY_RECHECK_MS } from './purchase-journal.js';
@@ -119,6 +119,7 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
         }
         else { if (!result?.confirmed) return unsettledContribution(result); await settleContribution(result); }
       }
+      if (record.completed && !streamlinedPurchaseNeedsRecovery(record)) return { status: 'completed', record };
       // A pending contribution may already have consumed the receipt, so
       // settle it before requiring any unconsumed market item to be located.
       for (let index = 0; index < record.entries.length; index++) {
@@ -333,9 +334,12 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
         }
         if (stopped) break;
         await check();
-        const batchPlan = await adapter.prepareContribution(material, record);
+        // The previous contribution has already been reconciled. Narrow only
+        // this new batch, never a saved payload that may already have been sent.
+        const selectedMaterial = trimStreamlinedContribution(material, record.challenge.targetScore - state.submittedScore);
+        const batchPlan = await adapter.prepareContribution(selectedMaterial, record);
         await check();
-        record.contribution = { batchPlan, material, dispatched: true }; await save(); report('contribution');
+        record.contribution = { batchPlan, material: selectedMaterial, dispatched: true }; await save(); report('contribution');
         await check();
         const result = await adapter.contribute(batchPlan, {
           onProgress: progress => report(progress?.phase ?? 'contribution', progress),
@@ -344,7 +348,7 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
         if (result?.notDispatched === true) {
           if (result.missingStockIds && result.reason === 'FC27_STREAMLINED_MATERIAL_MISSING') {
             const missing = new Set(result.missingStockIds);
-            const selected = material.filter(({ item }) => missing.has(item.id));
+            const selected = selectedMaterial.filter(({ item }) => missing.has(item.id));
             if (record.schema !== 2 || !missing.size || selected.length !== result.missingStockIds.length
                 || selected.length !== missing.size || selected.some(({ item, groupIndex }) =>
                   item.purchaseReceipt || !record.entries.some(entry => entry.source === 'inventory' && entry.state === 'ready'

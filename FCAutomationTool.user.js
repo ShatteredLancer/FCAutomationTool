@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC Automation Tool
 // @namespace    https://github.com/ShatteredLancer/FCAutomationTool
-// @version      27.0.134
+// @version      27.0.135
 // @description  FC27 traditional SBC preparation, confirmed single submission and recovery.
 // @homepageURL  https://github.com/ShatteredLancer/FCAutomationTool
 // @supportURL   https://github.com/ShatteredLancer/FCAutomationTool/issues
@@ -30,7 +30,7 @@
   };
   try {
     root = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-    state = { version: "27.0.134", at: Date.now(), status: 'started',
+    state = { version: "27.0.135", at: Date.now(), status: 'started',
       readyState: document.readyState, top: window.top === window,
       grants: { unsafeWindow: typeof unsafeWindow !== 'undefined',
         get: typeof GM_getValue === 'function', set: typeof GM_setValue === 'function',
@@ -44625,7 +44625,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   }
 
   // src/streamlined/purchase-journal.js
-  var streamlinedPurchaseNeedsRecovery = (record) => !!record?.contribution || record?.inventoryReplanRequired === true || record?.entries?.some((entry) => ["buy-pending", "bought", "move-pending", "club"].includes(entry.state));
+  var hasConfirmedCompletion = (record) => record?.completed === true && integer7(record.challenge?.targetScore, 1) && integer7(record.submittedScore, record.challenge.targetScore);
+  var streamlinedPurchaseNeedsRecovery = (record) => !!record?.contribution || record?.inventoryReplanRequired === true || record?.entries?.some((entry) => ["buy-pending", "bought", "move-pending"].includes(entry.state) || entry.state === "club" && !hasConfirmedCompletion(record));
+  var releasedCompletedHoldings = (record) => hasConfirmedCompletion(record) && !streamlinedPurchaseNeedsRecovery(record);
   var carriesStreamlinedPurchaseBudget = (record) => !!record && !record.completed && (record.spent > 0 || record.inventoryReplanRequired === true || record.plan?.execution?.replanBudget !== void 0);
   var streamlinedTotalPurchaseSpent = (record) => record.spent + (record.plan?.execution?.priorPurchaseSpent ?? 0);
   function streamlinedBudgetAdditionOffer(record, retired) {
@@ -44670,6 +44672,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         return !entry || entry.groupIndex !== groupIndex || entry.definitionId !== item2.definitionId;
       })) fail11("FOREIGN_PURCHASE_SCOPE_UNVERIFIED");
     }
+    if (releasedCompletedHoldings(record)) return [];
     const ids2 = record.entries.filter((entry) => ["ready", "buy-pending", "bought", "move-pending", "club"].includes(entry.state)).map((entry) => entry.itemId);
     if (ids2.some((id16) => !integer7(id16, 1))) fail11("FOREIGN_PURCHASE_SCOPE_UNVERIFIED");
     if (record.contribution) {
@@ -44715,7 +44718,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       contributedCount: record.consumedIds.length,
       ...Array.isArray(record.supplyMisses) ? { excludedUnavailable: record.supplyMisses.length } : {},
       confirmedBatches: record.confirmedBatches,
-      purchasesSettled: pendingWriteCount === 0 && unconsumedPurchaseCount === 0
+      purchasesSettled: pendingWriteCount === 0 && (unconsumedPurchaseCount === 0 || releasedCompletedHoldings(record))
     };
   }
   function validateStreamlinedPurchase(record, context) {
@@ -54166,6 +54169,18 @@ ${detail.join(" \xB7 ")}`;
   }
 
   // src/streamlined/waves.js
+  function trimStreamlinedContribution(material, remainingScore) {
+    if (!integer7(remainingScore, 1) || material.some((row) => !integer7(row.item?.points, 1))) fail11("WAVE_INPUT_INVALID");
+    let excess = material.reduce((sum2, row) => sum2 + row.item.points, 0) - remainingScore;
+    if (excess <= 0) return material;
+    const removable = material.map(({ item: item2 }, index) => ({ index, points: item2.points })).sort((a, b) => b.points - a.points || b.index - a.index);
+    const retained = /* @__PURE__ */ new Set();
+    for (const { points, index } of removable) {
+      if (points > excess) retained.add(index);
+      else excess -= points;
+    }
+    return material.filter((_, index) => retained.has(index));
+  }
   function nextStreamlinedWave(route, {
     limit,
     submittedScore,
@@ -54396,6 +54411,7 @@ ${detail.join(" \xB7 ")}`;
             await settleContribution(result);
           }
         }
+        if (record.completed && !streamlinedPurchaseNeedsRecovery(record)) return { status: "completed", record };
         for (let index = 0; index < record.entries.length; index++) {
           if (!["buy-pending", "bought", "move-pending", "club"].includes(record.entries[index].state)) continue;
           const entry = record.entries[index];
@@ -54648,9 +54664,10 @@ ${detail.join(" \xB7 ")}`;
           }
           if (stopped) break;
           await check();
-          const batchPlan = await adapter.prepareContribution(material, record);
+          const selectedMaterial = trimStreamlinedContribution(material, record.challenge.targetScore - state.submittedScore);
+          const batchPlan = await adapter.prepareContribution(selectedMaterial, record);
           await check();
-          record.contribution = { batchPlan, material, dispatched: true };
+          record.contribution = { batchPlan, material: selectedMaterial, dispatched: true };
           await save();
           report("contribution");
           await check();
@@ -54661,7 +54678,7 @@ ${detail.join(" \xB7 ")}`;
           if (result?.notDispatched === true) {
             if (result.missingStockIds && result.reason === "FC27_STREAMLINED_MATERIAL_MISSING") {
               const missing = new Set(result.missingStockIds);
-              const selected = material.filter(({ item: item2 }) => missing.has(item2.id));
+              const selected = selectedMaterial.filter(({ item: item2 }) => missing.has(item2.id));
               if (record.schema !== 2 || !missing.size || selected.length !== result.missingStockIds.length || selected.length !== missing.size || selected.some(({ item: item2, groupIndex }) => item2.purchaseReceipt || !record.entries.some((entry) => entry.source === "inventory" && entry.state === "ready" && entry.groupIndex === groupIndex && entry.itemId === item2.id && entry.definitionId === item2.definitionId))) {
                 return unsettledContribution(result);
               }
@@ -55200,7 +55217,7 @@ ${detail.join(" \xB7 ")}`;
     lockManager: unsafeWindow.navigator.locks,
     liveEnabled: true
   };
-  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.134" });
+  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.135" });
   var bootFailures = [];
   var safeBoot = (label, action, fallback = null) => {
     try {
@@ -55615,8 +55632,8 @@ ${detail.join(" \xB7 ")}`;
   var acceptancePanel = safeBoot("acceptance-panel", () => mountFc27AcceptancePanel({
     document: unsafeWindow.document,
     hostId: "fcat-fc27-production",
-    title: `FC Automation Tool ${"27.0.134"}`,
-    version: "27.0.134",
+    title: `FC Automation Tool ${"27.0.135"}`,
+    version: "27.0.135",
     liveEnabled: dependencies.liveEnabled,
     galleryCatalog,
     galleryAccountScope: galleryProgress.scope,
