@@ -20,7 +20,7 @@ import rarity11502 from '../fixtures/fc27-item-rarity-11502.json';
 
 afterEach(() => vi.useRealTimers());
 
-async function fixture({ fault = null, innerState = 'rejected', reloadDelta = null, useNativeRarity = false, incident233 = false } = {}) {
+async function fixture({ fault = null, innerState = 'rejected', reloadDelta = null, useNativeRarity = false, incident233 = false, budgetReplay = false } = {}) {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-08T03:01:00Z'));
   const targetScore = incident233 ? 85000 : 16000, submittedScore = incident233 ? 0 : 10550;
   const setId = incident233 ? 233 : 31, challengeId = incident233 ? 316 : 61;
@@ -120,7 +120,7 @@ async function fixture({ fault = null, innerState = 'rejected', reloadDelta = nu
       options.assertTarget();
       expect(f.state.players.some(raw => raw.resourceId === definitionId)).toBe(false);
       if (definitionId === 207 || fault === 'no-supply') return null;
-      const price = definitionId < 205 ? 850 : 900;
+      const price = budgetReplay ? definitionId < 205 ? 5400 : 5500 : definitionId < 205 ? 850 : 900;
       if (cap < price) return null;
       const itemId = ++serial;
       return { definitionId, itemId, tradeId: String(itemId + 10000), price };
@@ -157,7 +157,7 @@ async function fixture({ fault = null, innerState = 'rejected', reloadDelta = nu
     },
     lockManager: { request: async (name, options, task) => { held = true; try { return await task({ name, mode: options.mode }); } finally { held = false; } } },
     prices: { load: async ids => ({ references: Object.fromEntries(ids.map(id => [id, { quotes: { futbin: quote(id,
-      id === 207 ? 2600 : id < 205 ? 850 : 900) } }])) }) },
+      id === 207 ? 2600 : budgetReplay ? id < 205 ? 5400 : 5500 : id < 205 ? 850 : 900) } }])) }) },
     createPurchaseAdapter: (root, options) => createFc27StreamlinedPurchaseAdapter(root, { ...options, createBuyer: async (_root, callbacks) => buyer(callbacks) }),
     createProvider: (root, options) => createFc27StreamlinedProvider(root, { ...options,
       createTransport: async () => ({ request: async (_action, target, before) => {
@@ -289,6 +289,69 @@ it('233/316 does not open the replan path when the 30-card batch may have been d
   expect(saved).toMatchObject({ submittedScore: 0, spent: 0, contribution: { dispatched: true } });
   expect(saved.inventoryReplanRequired).toBeUndefined();
   expect(f.allAttempts).toHaveLength(0); expect(f.buys).toHaveLength(0);
+});
+
+it('233/316 at 30,030/85,000 previews maximum affordable progress, then buys and submits only once approved', async () => {
+  const f = await fixture({ incident233: true, budgetReplay: true });
+  const root = f.f.root;
+  root.crypto.randomUUID = () => 'synthetic-approved-budget-partial';
+  const readClubForReplan = async check => {
+    check(); return f.f.state.players.map(raw => root.factories.Item.createItem(raw));
+  };
+  const market = [201, 202, 203, 204, 205, 206].map(definitionId => {
+    const price = definitionId < 205 ? 5400 : 5500;
+    return { ...safeItem({ source: 'market', definitionId, points: 4100, rating: 86, price,
+      quote: { source: 'futbin', definitionId, price, fetchedAt: Date.now(), expiresAt: Date.now() + 3600000 } }),
+    purchaseMaxBuy: price, pricePolicy: { source: 'futbin' } };
+  });
+  const session = createFc27StreamlinedSession({ get: f.get, set: f.set, createExecution: f.execution, readClubForReplan,
+    readMarketCandidates: async ({ input }) => {
+      for (const item of market) input.registerMarketEntity(item, {
+        ...root.factories.Item.createItem({ id: 0, resourceId: item.definitionId }), concept: true });
+      return { market, pricePolicy: { source: 'futbin' } };
+    },
+    inspect: () => ({ context: f.context, challenge: readFc27StreamlinedInputs(root).challenge }),
+    readInputs: (config, freshClub) => readFc27StreamlinedInputs(root, config, freshClub) });
+  expect(await finishNativeIo(session.recover())).toMatchObject({ status: 'replan-required' });
+  expect(await finishNativeIo(session.archiveHistory())).toMatchObject({ status: 'archived' });
+  // First settle a separate stock-only contribution, as in the incident.
+  const priorStock = 400;
+  f.f.state.players = f.f.state.players.filter(raw => [priorStock, 401, 402].includes(raw.id));
+  Object.assign(f.f.state.playerFacts, { sbsScore: 30030 });
+  root.repositories.Item.club.items._collection = Object.fromEntries(f.f.state.players.map(raw => [raw.id, root.factories.Item.createItem(raw)]));
+  const prior = await finishNativeIo(session.plan({ mode: 'inventory', sources: ['club'] }));
+  expect(prior.plan.items.map(item => item.id)).toEqual([priorStock]);
+  expect(await finishNativeIo(session.contribute({ fingerprint: prior.plan.fingerprint, batchIndices: [0], allowPartial: true })))
+    .toMatchObject({ status: 'partial', record: { submittedScore: 30030 } });
+  // The fixture advances the live page projection as EA does after reopening.
+  f.f.challenge.submittedScore = 30030;
+  Object.assign(f.f.state.playerFacts, { _rating: 86, sbsScore: 4100 });
+  f.f.state.players = f.f.state.players.filter(raw => [401, 402].includes(raw.id));
+  root.repositories.Item.club.items._collection = Object.fromEntries(f.f.state.players.map(raw => [raw.id, root.factories.Item.createItem(raw)]));
+  const solve = () => finishNativeIo(session.plan({ sources: ['club'] }));
+  const fresh = await solve();
+  expect(fresh).toMatchObject({ status: 'partial', purchaseCost: 16200,
+    progress: { submitted: 30030, added: 12300, remaining: 42670 },
+    plan: { execution: { replanBudget: 20125, budgetPartial: true } } });
+  expect(fresh.plan.items.every(item => item.source === 'market')).toBe(true);
+  expect(f.report()).toMatchObject({ score: 30030, buys: 0, moves: 0, contributedIds: [priorStock] });
+  const execute = (budget = 20125, allowPartial = true) => finishNativeIo(session.contribute({
+    fingerprint: fresh.plan.fingerprint, batchIndices: [0], allowPartial, budget }));
+  for (const rejected of [[20126, true], [20125, false]]) {
+    expect(await execute(...rejected)).toMatchObject({ reason: 'FC27_STREAMLINED_PURCHASE_APPROVAL_REQUIRED' });
+  }
+  expect(f.report()).toMatchObject({ score: 30030, buys: 0, moves: 0, contributedIds: [priorStock] });
+  expect(await execute()).toMatchObject({ status: 'partial', reason: 'FC27_STREAMLINED_BUDGET_PARTIAL_DONE',
+    record: { spent: 16200, submittedScore: 42330 } });
+  expect(f.report()).toMatchObject({ score: 42330, buys: 3, moves: 3 });
+  expect(new Set(f.buys.map(row => row.tradeId)).size).toBe(3);
+  expect(new Set(f.contributions.flat()).size).toBe(4);
+  expect(f.contributions.flat()).toHaveLength(4);
+  expect(await execute()).toMatchObject({ status: 'partial', reason: 'FC27_STREAMLINED_BUDGET_PARTIAL_DONE' });
+  expect(await finishNativeIo(session.recover())).toMatchObject({ historyAction: { kind: 'restart' } });
+  expect(await finishNativeIo(session.archiveHistory())).toMatchObject({ status: 'archived' });
+  expect((await solve()).plan).toBeNull();
+  expect(f.report()).toMatchObject({ score: 42330, buys: 3, moves: 3 });
 });
 
 it('ends a checked plan for this SBC, releases its two Club purchases and fences the old approval across reload', async () => {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC Automation Tool
 // @namespace    https://github.com/ShatteredLancer/FCAutomationTool
-// @version      27.0.130
+// @version      27.0.131
 // @description  FC27 traditional SBC preparation, confirmed single submission and recovery.
 // @homepageURL  https://github.com/ShatteredLancer/FCAutomationTool
 // @supportURL   https://github.com/ShatteredLancer/FCAutomationTool/issues
@@ -30,7 +30,7 @@
   };
   try {
     root = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-    state = { version: "27.0.130", at: Date.now(), status: 'started',
+    state = { version: "27.0.131", at: Date.now(), status: 'started',
       readyState: document.readyState, top: window.top === window,
       grants: { unsafeWindow: typeof unsafeWindow !== 'undefined',
         get: typeof GM_getValue === 'function', set: typeof GM_setValue === 'function',
@@ -43642,6 +43642,99 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       unknownValue: state.unknownValue + (group.source === "inventory" && group.item.price == null ? count3 : 0)
     };
   };
+  function* budgetProgressSteps(groups, challenge, budget, { maxNodes, maxStates, maxMs, now }, excluded) {
+    const started = now(), target = challenge.remainingScore;
+    const market = [], stock = [];
+    for (const [i, g] of groups.entries()) (g.source === "market" ? market : stock).push({ g, i });
+    const rank3 = (a, b) => Math.min(target, b.score) - Math.min(target, a.score) || a.purchaseCost - b.purchaseCost || a.count - b.count || a.score - b.score;
+    let owned2 = empty();
+    for (const { g, i } of stock.sort((a, b) => b.g.item.points - a.g.item.points)) {
+      if (owned2.score >= target) break;
+      owned2 = add2(owned2, g, i, Math.min(g.quantity, Math.ceil((target - owned2.score) / g.item.points)));
+    }
+    let best = owned2, nodes = 0, stop6 = null;
+    const buckets = market.sort((a, b) => a.g.item.price / a.g.item.points - b.g.item.price / b.g.item.points);
+    for (const { g, i } of buckets) {
+      if (best.score >= target) break;
+      const count3 = Math.min(
+        g.quantity,
+        Math.floor((budget - best.purchaseCost) / g.item.price),
+        Math.ceil((target - best.score) / g.item.points)
+      );
+      if (count3) best = add2(best, g, i, count3);
+    }
+    let states5 = /* @__PURE__ */ new Map([[0, owned2]]);
+    search: for (const { g, i } of buckets) {
+      let quantity = Math.min(g.quantity, Math.floor(budget / g.item.price));
+      for (let chunk = 1; quantity > 0; chunk *= 2) {
+        const count3 = Math.min(chunk, quantity);
+        quantity -= count3;
+        const next = new Map(states5);
+        for (const state of states5.values()) {
+          if (state.score < target && state.purchaseCost + count3 * g.item.price <= budget) {
+            const candidate = add2(state, g, i, count3);
+            if (rank3(candidate, best) < 0) best = candidate;
+            const old = next.get(candidate.purchaseCost);
+            if (candidate.score < target && (!old || rank3(candidate, old) < 0)) next.set(candidate.purchaseCost, candidate);
+          }
+          if (++nodes % 128 === 0 || nodes >= maxNodes || next.size > maxStates) {
+            if (yield {
+              phase: "routes",
+              nodes,
+              maxNodes,
+              candidates: groups.length,
+              elapsedMs: now() - started,
+              routeCount: best.count ? 1 : 0,
+              bestPurchaseCost: best.purchaseCost
+            }) stop6 = "cancelled";
+            else if (nodes >= maxNodes) stop6 = "nodes";
+            else if (now() - started >= maxMs) stop6 = "time";
+            else if (next.size > maxStates) stop6 = "states";
+            if (stop6) break search;
+          }
+        }
+        let highest = -1;
+        states5 = new Map([...next].sort(([a], [b]) => a - b).filter(([, state]) => {
+          if (state.score <= highest) return false;
+          highest = state.score;
+          return true;
+        }));
+      }
+    }
+    const selected = best.counts.flatMap((count3, i) => count3 ? [{ ...groups[i], quantity: count3 }] : []);
+    const marketRows = selected.filter((group) => group.source === "market");
+    const marketCount = marketRows.reduce((sum2, g) => sum2 + g.quantity, 0);
+    const route = {
+      id: "budget-progress",
+      score: best.score,
+      excess: best.score - target,
+      count: best.count,
+      purchaseCost: best.purchaseCost,
+      materialValue: best.unknownValue ? null : best.materialValue,
+      totalValue: best.unknownValue ? null : streamlinedResourceCost(best),
+      unknownValueCount: best.unknownValue,
+      inventoryCount: best.count - marketCount,
+      marketCount,
+      groups: selected,
+      minBatches: Math.max(Math.ceil(best.count / challenge.selectionLimit), ...marketRows.map((g) => Math.ceil(g.quantity / g.items.length))),
+      repeatPurchaseCount: marketRows.reduce((sum2, g) => sum2 + Math.max(0, g.quantity - g.items.length), 0),
+      budgetPartial: best.score < target && marketCount > 0,
+      searchComplete: stop6 === null,
+      supplyVerified: false
+    };
+    return deepFreeze({
+      status: stop6 === "cancelled" ? "cancelled" : best.score >= target ? "ready" : best.count ? "partial" : "unavailable",
+      reason: stop6 ? `FC27_STREAMLINED_SEARCH_${stop6.toUpperCase()}` : best.score >= target ? "FC27_STREAMLINED_ROUTES" : best.count ? "FC27_STREAMLINED_POOL_SHORTAGE" : "FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT",
+      routes: best.count && stop6 !== "cancelled" ? [route] : [],
+      excluded,
+      nodes,
+      searchComplete: stop6 === null,
+      candidateCount: groups.length,
+      elapsedMs: now() - started,
+      poolComplete: false,
+      liveExecutionEnabled: false
+    });
+  }
   function groupStreamlinedCandidates({
     inventory = [],
     market = [],
@@ -43680,7 +43773,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     maxStates = 2e4,
     maxMs = 4e3,
     now = () => Date.now(),
-    budget = null
+    budget = null,
+    allowBudgetPartial = false
   } = {}) {
     const { challenge, objective = "lowest-value" } = input;
     if (!integer7(maxNodes, 1, 5e6) || !integer7(maxStates, 1, 1e5) || !integer7(maxMs, 1, 6e4) || budget !== null && !integer7(budget) || !integer7(challenge?.selectionLimit, 1, 1e3) || !["inventory-first", "lowest-value", "lowest-coins", "fewest-cards"].includes(objective)) fail11("ROUTE_INPUT_INVALID");
@@ -43689,7 +43783,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       input,
       groups,
       excluded,
-      { maxNodes, maxStates, maxMs, now, budget }
+      { maxNodes, maxStates, maxMs, now, budget, allowBudgetPartial }
     );
     const rank3 = (a, b) => compareStreamlinedPlans(a, b, objective);
     const target = challenge.remainingScore, started = now(), frontier2 = [];
@@ -43718,6 +43812,13 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         g.quantity = Math.min(g.quantity, capacity);
       }
       boundedFamilies.push(family);
+    }
+    const progressOptions = { maxNodes, maxStates, maxMs, now };
+    if (allowBudgetPartial && budget !== null) {
+      const upperBound = marketEntries.length ? marketEntries.reduce((best, { g }) => Math.max(best, Math.floor(budget * g.item.points / g.item.price)), 0) : 0;
+      if (stock.reduce((sum2, { g }) => sum2 + g.item.points * g.quantity, 0) + upperBound < target) {
+        return yield* budgetProgressSteps(groups, challenge, budget, progressOptions, excluded);
+      }
     }
     const stockByScore = /* @__PURE__ */ new Map();
     for (const entry of stock) {
@@ -43896,6 +43997,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
           if (yield* checkpoint()) break search;
         }
       }
+    }
+    if (allowBudgetPartial && budget !== null && !frontier2.length && stopped !== "cancelled") {
+      return yield* budgetProgressSteps(groups, challenge, budget, progressOptions, excluded);
     }
     frontier2.sort(rank3);
     const diversified = [];
@@ -44178,7 +44282,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   }
   async function replanStreamlinedPurchaseDemand(record, { heldDefinitions = [], blockedDefinitions = [], now, stopped } = {}) {
     const scope2 = record.plan.execution?.purchaseScope;
-    if (!scope2) return null;
+    if (!scope2 || record.plan.execution.budgetPartial) return null;
     const blocked12 = /* @__PURE__ */ new Set([...heldDefinitions, ...blockedDefinitions]);
     const originalIsolatedQuotes = isolatedStreamlinedQuotes(scope2.groups);
     for (const entry of record.entries) {
@@ -44230,7 +44334,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   }
   function validPlanContents(plan) {
     const { challenge, items, batches } = plan;
-    if (plan.execution && (!integer7(plan.execution.purchaseAttempts, 1) || plan.execution.purchaseScope !== void 0 && !validStreamlinedPurchaseScope(plan.execution.purchaseScope) || plan.execution.scarcityRetries !== void 0 && !integer7(plan.execution.scarcityRetries, 0, 3) || plan.execution.retryWaitMs !== void 0 && !integer7(plan.execution.retryWaitMs, 1e3, 6e4) || plan.execution.quoteLimited !== void 0 && typeof plan.execution.quoteLimited !== "boolean" || plan.execution.replanBudget !== void 0 && (!integer7(plan.execution.replanBudget) || typeof plan.execution.replannedAfter !== "string") || !integer7(plan.execution.partialWaitMs, 0, 36e5))) return false;
+    if (plan.execution && (!integer7(plan.execution.purchaseAttempts, 1) || plan.execution.purchaseScope !== void 0 && !validStreamlinedPurchaseScope(plan.execution.purchaseScope) || plan.execution.scarcityRetries !== void 0 && !integer7(plan.execution.scarcityRetries, 0, 3) || plan.execution.retryWaitMs !== void 0 && !integer7(plan.execution.retryWaitMs, 1e3, 6e4) || plan.execution.quoteLimited !== void 0 && typeof plan.execution.quoteLimited !== "boolean" || plan.execution.replanBudget !== void 0 && (!integer7(plan.execution.replanBudget) || typeof plan.execution.replannedAfter !== "string") || plan.execution.budgetPartial !== void 0 && (plan.execution.budgetPartial !== true || plan.status !== "partial" || !integer7(plan.execution.replanBudget, 1) || plan.purchaseCost > plan.execution.replanBudget || !plan.route?.groups?.some((group) => group.source === "market")) || !integer7(plan.execution.partialWaitMs, 0, 36e5))) return false;
     if (!challenge || challenge.mechanism !== "streamlined" || !integer7(challenge.targetScore, 1) || !integer7(challenge.submittedScore) || challenge.remainingScore !== Math.max(0, challenge.targetScore - challenge.submittedScore) || !integer7(challenge.selectionLimit, 1, 1e3) || !["inventory-first", "lowest-value", "lowest-coins", "fewest-cards"].includes(plan.objective) || !["ready", "partial"].includes(plan.status) || !Array.isArray(items) || !items.length || items.length > 2e4 || !Array.isArray(batches) || batches.some((b) => !Array.isArray(b) || !b.length || b.length > challenge.selectionLimit) || !same6(batches.flat(), items) || new Set(items.map((i) => i?.key)).size !== items.length) return false;
     if (items.some((i) => !integer7(i?.definitionId, 1) || !integer7(i.points, 1) || i.scoreVerified !== true || (i.source === "inventory" ? !integer7(i.id, 1) || i.key !== `item:${i.id}` || !["club", "storage", "unassigned", "transfer"].includes(i.pile) || ["unassigned", "transfer"].includes(i.pile) && i.executionPile !== "club" || ["club", "storage"].includes(i.pile) && i.executionPile !== void 0 : i.source !== "market" || i.id !== null || !new RegExp(`^market:${i.definitionId}:(0|[1-9]\\d*)$`).test(i.key) || !integer7(i.price, 1, 15e6)))) return false;
     const score2 = scoreStreamlinedItems(items).total, progress = streamlinedProgress(challenge, score2);
@@ -48783,6 +48887,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
     const messages2 = {
       FC27_STREAMLINED_IDENTITY_CONFLICT: "\u5E93\u5B58\u4E2D\u6709\u91CD\u590D\u7684\u5361\u7247\u7269\u54C1\u7F16\u53F7\u6216\u65E0\u6CD5\u8BC6\u522B\u7684\u5361\u7247\u3002\u8BF7\u5728 FSU \u4F7F\u7528 Reload Data \u540E\u91CD\u65B0\u751F\u6210\u65B9\u6848\u3002",
       FC27_STREAMLINED_INVENTORY_RELOAD_FAILED: "FSU \u5E93\u5B58\u91CD\u8F7D\u672A\u6210\u529F\u3002\u8BF7\u5728 FSU \u70B9\u51FB Reload Data\uFF0C\u7B49\u5F85\u52A0\u8F7D\u5B8C\u6210\u540E\u91CD\u65B0\u751F\u6210\u65B9\u6848\u3002",
+      FC27_STREAMLINED_TRANSFER_READ_UNVERIFIED: "\u8F6C\u4F1A\u5217\u8868\u672A\u8BFB\u6210\u529F\uFF0C\u672A\u6309\u7A7A\u5E93\u5B58\u8BA1\u7B97\u3002\u8BF7\u5148\u6253\u5F00 EA \u7684\u8F6C\u4F1A\u5217\u8868\u786E\u8BA4\u80FD\u52A0\u8F7D\uFF0C\u518D\u91CD\u65B0\u751F\u6210\u3002",
       FC27_STREAMLINED_EXTERNAL_SELECTION_CHANGED: "\u6240\u9009\u5361\u3001Club \u524D\u7F6E\u5361\u6216\u6750\u6599\u8BBE\u7F6E\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u5217\u8868\u540E\u91CD\u65B0\u9009\u62E9\uFF1B\u672A\u79FB\u52A8\u6216\u8D21\u732E\u3002",
       FC27_STREAMLINED_EXTERNAL_SELECTION_INVALID: "\u8BF7\u9009\u62E9\u5F53\u524D\u5217\u8868\u4E2D\u53EF\u7528\u7684\u5916\u90E8\u5361\u3002",
       FC27_STREAMLINED_EXTERNAL_SELECTION_LEGACY: "\u65E7\u9884\u89C8\u4F1A\u591A\u6D88\u8017\u540C\u7248\u672C\u7684\u5361\u3002\u8BF7\u7ED3\u675F\u65E7\u8D21\u732E\u4F59\u6279\uFF08\u5982\u6709\uFF09\uFF0C\u518D\u56DE\u5230 Transfer / Unassigned \u91CD\u65B0\u9009\u5361\u3002",
@@ -48792,7 +48897,8 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       FC27_STREAMLINED_PURCHASE_NO_SUPPLY: "\u6309\u5DF2\u786E\u8BA4\u79EF\u5206\u91CD\u7B97\u540E\uFF0C\u539F\u6388\u6743\u5185\u4ECD\u6CA1\u6709\u53EF\u6267\u884C\u7684\u9650\u4EF7\u65B9\u6848\uFF0C\u5DF2\u6682\u505C\u3002\u5DF2\u786E\u8BA4\u7684\u8D2D\u5361\u548C\u8D21\u732E\u4FDD\u7559\uFF1B\u8BF7\u70B9\u51FB\u201C\u751F\u6210\u65B9\u6848\u201D\u5BA1\u6838\u65B0\u7684\u5019\u9009\u3002\u4E0D\u9700\u8981\u6838\u5BF9\u4EA4\u6613\u56DE\u6267\u3002",
       FC27_STREAMLINED_PURCHASE_CAPACITY_FULL: "\u672A\u5206\u914D\u533A\u5DF2\u6EE1\u3002\u8BF7\u624B\u52A8\u817E\u51FA\u7A7A\u95F4\u540E\u91CD\u8BD5\uFF1B\u672A\u641C\u7D22\u5E02\u573A\uFF0C\u4E5F\u672A\u81EA\u52A8\u4E22\u5F03\u5361\u7247\u3002",
       FC27_STREAMLINED_PURCHASE_VERSION_HELD: "\u5269\u4F59\u7248\u672C\u5DF2\u5728 Club \u6301\u6709\uFF0C\u4F46\u672A\u88AB\u9009\u4E3A\u672C\u6B21\u5E93\u5B58\u6750\u6599\u3002\u8BF7\u9009\u62E9\u5176\u4ED6\u8DEF\u7EBF\uFF0C\u6216\u91CD\u65B0\u751F\u6210\u65B9\u6848\u660E\u786E\u9009\u62E9\u8FD9\u4E9B\u5E93\u5B58\u5361\uFF1B\u4E0D\u4F1A\u81EA\u52A8\u6D88\u8017\u3002",
-      FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT: "\u5269\u4F59\u9884\u7B97\u4E0D\u8DB3\u4EE5\u5B8C\u6210\u672C\u6B21\u8D2D\u4E70\uFF0C\u672A\u63D0\u9AD8\u9650\u4EF7\u3002\u8BF7\u91CD\u65B0\u751F\u6210\u65B9\u6848\u5E76\u660E\u786E\u8C03\u6574\u9884\u7B97\u3002",
+      FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT: "\u5269\u4F59\u9884\u7B97\u5185\u6CA1\u6709\u53EF\u7528\u7684\u8865\u5361\u7EC4\u5408\uFF0C\u672A\u63D0\u9AD8\u9884\u7B97\u6216\u9650\u4EF7\u3002",
+      FC27_STREAMLINED_BUDGET_PARTIAL_DONE: "\u5DF2\u786E\u8BA4\u672C\u6B21\u90E8\u5206\u65B9\u6848\u7684\u8D21\u732E\u3002\u672A\u7EE7\u7EED\u8D2D\u5361\uFF1B\u5982\u8981\u518D\u89C4\u5212\uFF0C\u8BF7\u5148\u6838\u5BF9\u5E76\u6309\u539F\u9884\u7B97\u4F59\u91CF\u91CD\u7B97\u3002",
       FC27_STREAMLINED_PURCHASE_PRICE_UNVERIFIED: "\u8D2D\u4E70\u62A5\u4EF7\u672A\u901A\u8FC7\u6838\u9A8C\uFF0C\u672A\u6309\u8BE5\u62A5\u4EF7\u4E70\u5165\u3002\u8BF7\u5237\u65B0\u65B9\u6848\uFF0C\u6301\u7EED\u51FA\u9519\u65F6\u5BFC\u51FA\u8BCA\u65AD\u3002",
       FC27_STREAMLINED_PURCHASE_HOLDINGS_UNVERIFIED: "Club \u7248\u672C\u6301\u6709\u8BFB\u53D6\u672A\u901A\u8FC7\u6838\u9A8C\uFF0C\u5DF2\u6682\u505C\uFF1B\u672C\u6B21\u68C0\u67E5\u672A\u53D1\u51FA\u8D2D\u4E70\u6216\u732E\u796D\u8BF7\u6C42\u3002\u53EF\u76F4\u63A5\u91CD\u8BD5\uFF0C\u6301\u7EED\u51FA\u9519\u65F6\u5BFC\u51FA\u8BCA\u65AD\uFF1B\u5DF2\u6709\u672A\u51B3\u4EA4\u6613\u4ECD\u987B\u5148\u6838\u5BF9\u3002",
       FC27_BUY_SEARCH_FAILED: "EA \u62D2\u7EDD\u4E86\u5E02\u573A\u641C\u7D22\uFF1B\u672A\u4E3A\u8FD9\u6B21\u641C\u7D22\u53D1\u9001\u4E70\u5165\u8BF7\u6C42\u3002\u8BF7\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6301\u7EED\u51FA\u9519\u65F6\u5BFC\u51FA\u8BCA\u65AD\u3002",
@@ -49223,6 +49329,12 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       node("contribute").hidden = true;
       shown = null;
       node("review-stock").hidden = true;
+      const renderTransfer = (output2) => {
+        const transfer = result.inventorySelection?.transfer;
+        if (!transfer) return;
+        const used = result.items?.filter((item2) => item2.source === "inventory" && item2.pile === "transfer").length ?? 0;
+        add3(output2, "small", transfer.selected ? `\u8F6C\u4F1A\u5217\u8868\uFF1A\u8BFB\u53D6 ${number4(transfer.readCount)} \u5F20 \xB7 \u5408\u89C4 ${number4(transfer.eligibleCount)} \u5F20 \xB7 \u672C\u65B9\u6848\u91C7\u7528 ${number4(used)} \u5F20\u3002\u4ECD\u5728\u62CD\u5356\u4E2D\u6216\u5DF2\u552E\u7684\u5361\u4E0D\u8BA1\u5165\u3002` : "\u8F6C\u4F1A\u5217\u8868\u672A\u7EB3\u5165\uFF1A\u5982\u8981\u8BA1\u7B97\u81EA\u5DF1\u7684\u5F85\u552E/\u6D41\u62CD\u5E93\u5B58\uFF0C\u8BF7\u52FE\u9009\u300C\u8F6C\u4F1A\u5217\u8868\u300D\u540E\u91CD\u65B0\u751F\u6210\u3002\u4ECD\u5728\u62CD\u5356\u4E2D\u6216\u5DF2\u552E\u7684\u5361\u4E0D\u8BA1\u5165\u3002");
+      };
       if (!result.plan) {
         const output2 = node("result");
         if (result.reason === "FC27_STREAMLINED_QUOTES_UNAVAILABLE") {
@@ -49235,6 +49347,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
           add3(output2, "div", `\u672A\u751F\u6210\u65B9\u6848\uFF1A${streamlinedExecutionMessage(result.reason, null, result.protectionFailure)}`).className = "result-summary";
           if (["FC27_STREAMLINED_PROTECTION_UNVERIFIED", "FC27_STREAMLINED_FSU_NOT_READY"].includes(result.reason)) add3(output2, "small", `${result.reason}${result.protectionFailure?.phase ? ` \xB7 ${result.protectionFailure.phase}` : ""}`);
         }
+        renderTransfer(output2);
         return;
       }
       shown = result;
@@ -49242,6 +49355,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       const orderedExternal = result.externalSelection === true;
       node("contribute").textContent = marketRun ? result.record ? "\u7EE7\u7EED\u539F\u65B9\u6848\u8D2D\u4E70\u5E76\u8D21\u732E" : "\u6309\u65B9\u6848\u8D2D\u4E70\u5E76\u8D21\u732E" : orderedExternal ? "\u6309\u987A\u5E8F\u8D21\u732E" : "\u8D21\u732E\u6240\u9009\u6279\u6B21";
       const output = node("result"), p = result.progress;
+      const budgetPartial = result.plan.execution?.budgetPartial === true;
       if (result.plan.execution?.quoteLimited === true) {
         const warning = add3(output, "section");
         warning.className = "inventory-warning";
@@ -49349,7 +49463,9 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         const waiting = result.record.submittedScore >= p.target ? [] : result.record.batches.flatMap((batch, index) => batch.state === "waiting" ? result.plan.batches[index] : []);
         const uncertain2 = result.record.batches.filter((batch) => ["pending", "unknown"].includes(batch.state)).length;
         add3(output, "div", `\u5DF2\u786E\u8BA4 ${number4(result.record.submittedScore)} \u5206 \xB7 \u5F85\u8D21\u732E ${number4(waiting.length)} \u5F20 / ${number4(waiting.reduce((sum2, ref) => sum2 + ref.points, 0))} \u5206 \xB7 \u5F53\u524D\u8FD8\u5DEE ${number4(Math.max(0, p.target - result.record.submittedScore))} \u5206${uncertain2 ? ` \xB7 ${number4(uncertain2)} \u6279\u5F85\u6838\u5BF9` : ""}`).className = "result-summary";
-      } else add3(output, "div", marketRun && result.record ? `\u539F\u65B9\u6848\u7EED\u505A \xB7 \u5DF2\u786E\u8BA4 ${number4(result.record.submittedScore)} / ${number4(result.plan.challenge.targetScore)} \u5206 \xB7 \u8FD8\u5DEE ${number4(Math.max(0, result.plan.challenge.targetScore - result.record.submittedScore))} \u5206` : `${result.status === "ready" ? "\u9884\u8BA1\u8FBE\u6807" : "\u90E8\u5206\u65B9\u6848"} \xB7 ${number4(p.submitted)} \u5DF2\u63D0\u4EA4 + ${number4(p.added)} \u672C\u6B21 \xB7 \u8FD8\u5DEE ${number4(p.remaining)} / \u8D85\u989D ${number4(p.excess)}`).className = "result-summary";
+      } else add3(output, "div", marketRun && result.record ? `\u539F\u65B9\u6848\u7EED\u505A \xB7 \u5DF2\u786E\u8BA4 ${number4(result.record.submittedScore)} / ${number4(result.plan.challenge.targetScore)} \u5206 \xB7 \u8FD8\u5DEE ${number4(Math.max(0, result.plan.challenge.targetScore - result.record.submittedScore))} \u5206` : budgetPartial ? `${result.searchComplete ? "\u539F\u9884\u7B97\u5185\u53EF\u8865" : "\u539F\u9884\u7B97\u5185\u5DF2\u627E\u5230"} ${number4(p.added)} \u5206 \xB7 \u9884\u8BA1\u8D2D\u5361 ${number4(result.purchaseCost)} \u91D1\u5E01 \xB7 \u6267\u884C\u540E\u8FD8\u5DEE ${number4(p.remaining)} \u5206` : `${result.status === "ready" ? "\u9884\u8BA1\u8FBE\u6807" : "\u90E8\u5206\u65B9\u6848"} \xB7 ${number4(p.submitted)} \u5DF2\u63D0\u4EA4 + ${number4(p.added)} \u672C\u6B21 \xB7 \u8FD8\u5DEE ${number4(p.remaining)} / \u8D85\u989D ${number4(p.excess)}`).className = "result-summary";
+      if (budgetPartial && !result.record) add3(output, "small", "\u57FA\u4E8E\u672C\u8F6E\u5408\u89C4\u5E93\u5B58\u548C\u53C2\u8003\u62A5\u4EF7\uFF1B\u4F9B\u8D27\u548C\u6210\u4EA4\u4EF7\u672A\u786E\u8BA4\u3002\u70B9\u51FB\u6267\u884C\u53EA\u6388\u6743\u672C\u90E8\u5206\u65B9\u6848\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u52A0\u4E70\u5176\u4ED6\u6279\u6B21\u3002");
+      renderTransfer(output);
       const total = result.materialValue == null ? null : result.purchaseCost + result.materialValue;
       const inventoryFirst = result.plan.objective === "inventory-first";
       const quoteLabel = inventoryFirst && !marketRun ? "\u5E93\u5B58\u4F18\u5148 \xB7 \u672A\u67E5\u8BE2\u5E02\u573A\u62A5\u4EF7" : String(result.quoteSource).toUpperCase();
@@ -49522,7 +49638,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
             node("status").textContent = "\u53D1\u73B0\u5E93\u5B58\u5361\u7247\u6807\u8BC6\u51B2\u7A81\uFF0C\u6B63\u5728\u901A\u8FC7 FSU \u91CD\u65B0\u52A0\u8F7D Club \u548C SBC \u4ED3\u5E93\u2026";
             return;
           }
-          const stage = p.phase === "market-quotes" && p.refresh ? "\u5237\u65B0\u8FC7\u671F\u8865\u5361\u62A5\u4EF7" : { quotes: "\u5E93\u5B58\u62A5\u4EF7", "replan-club": "\u91CD\u8BFB Club \u5E93\u5B58", catalog: "\u5019\u9009\u5206\u7EC4", "market-validation": "\u6838\u5BF9\u5019\u9009\u79EF\u5206", "market-quotes": "\u8865\u5361\u62A5\u4EF7" }[p.phase];
+          const stage = p.phase === "market-quotes" && p.refresh ? "\u5237\u65B0\u8FC7\u671F\u8865\u5361\u62A5\u4EF7" : { quotes: "\u5E93\u5B58\u62A5\u4EF7", "replan-club": "\u91CD\u8BFB Club \u5E93\u5B58", "transfer-inventory": "\u8BFB\u53D6\u8F6C\u4F1A\u5217\u8868", catalog: "\u5019\u9009\u5206\u7EC4", "market-validation": "\u6838\u5BF9\u5019\u9009\u79EF\u5206", "market-quotes": "\u8865\u5361\u62A5\u4EF7" }[p.phase];
           bar.max = stage ? p.total || 1 : p.maxNodes || 1;
           bar.value = stage ? p.completed : p.nodes;
           node("status").textContent = stage ? `${stage} ${number4(p.completed)} / ${number4(p.total)}${p.source ? ` \xB7 ${String(p.source).toUpperCase()}` : ""}${Number.isFinite(p.elapsedMs) ? ` \xB7 \u5DF2\u7B49\u5F85 ${Math.floor(p.elapsedMs / 1e3)} \u79D2` : ""}` : `\u641C\u7D22\u8282\u70B9 ${number4(p.nodes)} / ${number4(p.maxNodes)} \xB7 \u5019\u9009 ${number4(p.candidates)} \xB7 ${number4(p.elapsedMs)} ms`;
@@ -49674,7 +49790,7 @@ ${detail.join(" \xB7 ")}`;
           record: outcome.record,
           confirmation: outcome.confirmation,
           executionReason: outcome.reason ?? (outcome.status === "completed" ? "FC27_STREAMLINED_COMPLETED" : result.executionReason),
-          liveExecutionEnabled: result.liveExecutionEnabled && ["partial", "stopped", "paused"].includes(outcome.status) && outcome.reason !== "FC27_STREAMLINED_PURCHASE_NO_SUPPLY"
+          liveExecutionEnabled: result.liveExecutionEnabled && ["partial", "stopped", "paused"].includes(outcome.status) && !["FC27_STREAMLINED_PURCHASE_NO_SUPPLY", "FC27_STREAMLINED_BUDGET_PARTIAL_DONE"].includes(outcome.reason)
         });
         showOutcome(outcome);
       } catch (error2) {
@@ -49822,6 +49938,7 @@ ${detail.join(" \xB7 ")}`;
     inspect,
     readInputs,
     refreshSquad = null,
+    refreshTransfer,
     reloadInventory,
     readClubForReplan,
     readMarketCandidates = null,
@@ -50280,7 +50397,7 @@ ${detail.join(" \xB7 ")}`;
           unchanged(origin);
           const sameTarget3 = saved && saved.challenge.setId === origin.challenge.setId && saved.challenge.id === origin.challenge.id && saved.challenge.targetScore === origin.challenge.targetScore;
           const retired = sameTarget3 ? await purchaseJournal.retirementReason(saved) : null;
-          const replanBudget = retired === "user-replanned" && saved.inventoryReplanRequired ? saved.budget - saved.spent : null;
+          const replanBudget = retired === "user-replanned" && (saved.inventoryReplanRequired || saved.plan?.execution?.replanBudget !== void 0) ? saved.budget - saved.spent : null;
           unchanged(origin);
           if (stopRequested || run !== planningRun) fail11("CANCELLED");
           if (sameTarget3 && streamlinedPurchaseNeedsRecovery(saved) && !retired) {
@@ -50295,11 +50412,17 @@ ${detail.join(" \xB7 ")}`;
             unchanged(origin);
             if (stopRequested || run !== planningRun) fail11("CANCELLED");
           };
+          const transferSelected = config2.mode !== "market" && config2.sources.includes("transfer");
           const readInventory = async () => {
             let freshClub;
             if (retired === "user-replanned" && config2.sources.includes("club") && config2.mode !== "market") {
               progress({ phase: "replan-club", completed: 0, total: 0 });
               freshClub = await readClubForReplan(checkRun, (completed, total) => progress({ phase: "replan-club", completed, total }));
+              checkRun();
+            }
+            if (transferSelected && refreshTransfer) {
+              progress({ phase: "transfer-inventory" });
+              await refreshTransfer(checkRun);
               checkRun();
             }
             return withRosterRefresh(origin, () => readInputs(config2, freshClub));
@@ -50402,6 +50525,21 @@ ${detail.join(" \xB7 ")}`;
             excluded: { ...filtered.excluded },
             buckets: [...exclusionBuckets.values()].sort((a, b) => b.count - a.count || String(a.reason).localeCompare(String(b.reason))).slice(0, 24)
           };
+          if (config2.mode !== "market") {
+            inventorySelection.transfer = {
+              selected: transferSelected,
+              readCount: transferSelected ? input.inventoryStats?.byPile?.transfer ?? 0 : 0,
+              eligibleCount: transferSelected ? filtered.items.filter((item2) => item2.pile === "transfer").length : 0
+            };
+            log({
+              event: "planning-read",
+              phase: "transfer-inventory",
+              source: "transfer",
+              status: transferSelected ? "completed" : "skipped",
+              count: inventorySelection.transfer.readCount,
+              eligibleInventoryCount: inventorySelection.transfer.eligibleCount
+            });
+          }
           for (const bucket of inventorySelection.buckets) {
             log({
               event: "inventory-exclusion",
@@ -50516,6 +50654,7 @@ ${detail.join(" \xB7 ")}`;
               liveExecutionEnabled: false,
               policy: input.policy,
               inventoryStats: input.inventoryStats ?? null,
+              inventorySelection,
               quoteSource,
               quoteReadError
             };
@@ -50592,7 +50731,12 @@ ${detail.join(" \xB7 ")}`;
               objective: config2.objective,
               quoteSource,
               quoteAt
-            }, { ...options, now });
+            }, {
+              ...options,
+              now,
+              budget: replanBudget,
+              allowBudgetPartial: replanBudget !== null
+            });
             routes = replanBudget === null ? output.routes : output.routes.filter((route) => route.purchaseCost <= replanBudget);
             if (routes.length && output.status !== "cancelled") {
               const selected = config2.objective === "fewest-cards" ? routes.reduce((a, b) => a.count <= b.count ? a : b) : routes[0];
@@ -50608,7 +50752,7 @@ ${detail.join(" \xB7 ")}`;
                 quoteAt,
                 now
               }, options);
-            } else result = replanBudget !== null && output.routes.length && output.status !== "cancelled" ? { status: "blocked", reason: "FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT" } : output;
+            } else result = output;
           } else {
             result = await runStreamlinedPlan({
               ...input,
@@ -50630,6 +50774,7 @@ ${detail.join(" \xB7 ")}`;
               reason: "FC27_STREAMLINED_QUOTES_UNAVAILABLE",
               quoteSource,
               quoteReadError,
+              inventorySelection,
               quoteCoverage,
               plan: null,
               liveExecutionEnabled: false
@@ -50647,6 +50792,7 @@ ${detail.join(" \xB7 ")}`;
               partialWaitMs: config2.partialWaitMs,
               ...retired === "user-replanned" ? { replannedAfter: saved.operationId } : {},
               ...replanBudget !== null ? { replanBudget } : {},
+              ...result.route?.budgetPartial ? { budgetPartial: true } : {},
               ...purchaseScope ? { purchaseScope } : {},
               ...quoteCoverage.limited ? { quoteLimited: true } : {}
             }
@@ -54002,6 +54148,8 @@ ${detail.join(" \xB7 ")}`;
       const save = async () => {
         record = await journal.write(record);
       };
+      const budgetPartialDone = () => !record.completed && record.plan.execution?.budgetPartial && record.route.groups.every((group, index) => record.fulfilled[index] >= (record.demand?.[index] ?? group.quantity));
+      const partialDoneResult = () => ({ status: "partial", reason: "FC27_STREAMLINED_BUDGET_PARTIAL_DONE", record });
       const unsettledContribution = (result) => ({
         status: "recovery-required",
         reason: /^FC27_[A-Z0-9_]+$/.test(result?.reason) ? result.reason : "FC27_STREAMLINED_PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED",
@@ -54009,7 +54157,7 @@ ${detail.join(" \xB7 ")}`;
         ...result?.confirmation ? { confirmation: result.confirmation } : {}
       });
       try {
-        if (!reconcileOnly && (approval?.approved !== true || approval.fingerprint !== (plan.fingerprint ?? JSON.stringify(plan)) || !integer7(approval.budget) || !integer7(approval.attempts, 1) || !integer7(approval.expiresAt) || plan.execution?.replanBudget !== void 0 && approval.budget !== plan.execution.replanBudget || !plan?.route?.groups?.length || !integer7(plan.challenge?.selectionLimit, 1, 1e3))) fail11("PURCHASE_APPROVAL_REQUIRED");
+        if (!reconcileOnly && (approval?.approved !== true || approval.fingerprint !== (plan.fingerprint ?? JSON.stringify(plan)) || !integer7(approval.budget) || !integer7(approval.attempts, 1) || !integer7(approval.expiresAt) || plan.execution?.budgetPartial === true && approval.allowPartial !== true || plan.execution?.replanBudget !== void 0 && approval.budget !== plan.execution.replanBudget || !plan?.route?.groups?.length || !integer7(plan.challenge?.selectionLimit, 1, 1e3))) fail11("PURCHASE_APPROVAL_REQUIRED");
         release = await lock.acquire(plan.context);
         if (typeof release !== "function") fail11("BUSY");
         if (!reconcileOnly) await journal.assertPlanAvailable?.(plan);
@@ -54020,7 +54168,7 @@ ${detail.join(" \xB7 ")}`;
         if (record && record.fingerprint !== fingerprint) {
           if (reconcileOnly || streamlinedPurchaseNeedsRecovery(record) && !await journal.isRetired?.(record)) fail11("PURCHASE_RECOVERY_REQUIRED");
           const sameTarget3 = record.challenge.setId === plan.challenge.setId && record.challenge.id === plan.challenge.id && record.challenge.targetScore === plan.challenge.targetScore;
-          if (sameTarget3 && record.inventoryReplanRequired === true && (plan.execution?.replannedAfter !== record.operationId || plan.execution.replanBudget !== record.budget - record.spent)) fail11("PURCHASE_APPROVAL_CHANGED");
+          if (sameTarget3 && (record.inventoryReplanRequired === true || record.plan?.execution?.replanBudget !== void 0) && (plan.execution?.replannedAfter !== record.operationId || plan.execution.replanBudget !== record.budget - record.spent)) fail11("PURCHASE_APPROVAL_CHANGED");
           await journal.archive(record);
           replace = true;
         }
@@ -54103,6 +54251,7 @@ ${detail.join(" \xB7 ")}`;
         }
         if (reconcileOnly) return { status: record.completed ? "completed" : "recovered", record };
         if (record.inventoryReplanRequired) return { status: "replan-required", reason: "FC27_STREAMLINED_INVENTORY_REPLAN_REQUIRED", record };
+        if (budgetPartialDone()) return partialDoneResult();
         if (now() >= approval.expiresAt) return { status: "paused", reason: "FC27_STREAMLINED_PURCHASE_APPROVAL_EXPIRED", record };
         const isolated = isolatedStreamlinedQuotes(record.plan.execution?.purchaseScope?.groups ?? []);
         while (!stopped && record.submittedScore < record.challenge.targetScore) {
@@ -54124,6 +54273,7 @@ ${detail.join(" \xB7 ")}`;
             const result2 = await adapter.recoverContribution(record.contribution);
             if (!result2?.confirmed) return unsettledContribution(result2);
             await settleContribution(result2);
+            if (budgetPartialDone()) return partialDoneResult();
             continue;
           }
           report("checking-state");
@@ -54358,6 +54508,7 @@ ${detail.join(" \xB7 ")}`;
           }
           if (!result?.confirmed) return unsettledContribution(result);
           await settleContribution(result);
+          if (budgetPartialDone()) return partialDoneResult();
         }
         record.completed = record.submittedScore >= record.challenge.targetScore;
         await save();
@@ -54853,6 +55004,20 @@ ${detail.join(" \xB7 ")}`;
     }
   }
 
+  // src/adapters/ea/fc27-streamlined-transfer-read.js
+  async function refreshFc27StreamlinedTransfer(root, check) {
+    check();
+    let reply;
+    try {
+      const service = fc27TrafficRuntime(root)?.services?.Item;
+      reply = await observeFc27TrafficResult(service?.requestTransferItems?.());
+    } catch {
+      fail11("TRANSFER_READ_UNVERIFIED");
+    }
+    check();
+    if (reply?.success !== true) fail11("TRANSFER_READ_UNVERIFIED");
+  }
+
   // src/fc27/production-entry.js
   var dependencies = {
     root: unsafeWindow,
@@ -54863,7 +55028,7 @@ ${detail.join(" \xB7 ")}`;
     lockManager: unsafeWindow.navigator.locks,
     liveEnabled: true
   };
-  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.130" });
+  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.131" });
   var bootFailures = [];
   var safeBoot = (label, action, fallback = null) => {
     try {
@@ -55278,8 +55443,8 @@ ${detail.join(" \xB7 ")}`;
   var acceptancePanel = safeBoot("acceptance-panel", () => mountFc27AcceptancePanel({
     document: unsafeWindow.document,
     hostId: "fcat-fc27-production",
-    title: `FC Automation Tool ${"27.0.130"}`,
-    version: "27.0.130",
+    title: `FC Automation Tool ${"27.0.131"}`,
+    version: "27.0.131",
     liveEnabled: dependencies.liveEnabled,
     galleryCatalog,
     galleryAccountScope: galleryProgress.scope,
@@ -55393,6 +55558,7 @@ ${detail.join(" \xB7 ")}`;
       return { context, challenge: projectFc27StreamlinedChallenge(page, context) };
     },
     readInputs: (settings, club) => readFc27StreamlinedInputs(unsafeWindow, settings, club),
+    refreshTransfer: (check) => refreshFc27StreamlinedTransfer(unsafeWindow, check),
     reloadInventory: (check) => reloadFc27StreamlinedInventory(unsafeWindow, check),
     readClubForReplan: async (assertCurrent, onProgress) => {
       const inventory = createFc27GalleryListingInventory(unsafeWindow, { assertCurrent });

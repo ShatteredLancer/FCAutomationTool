@@ -31,6 +31,9 @@ function validPlanContents(plan) {
       || plan.execution.retryWaitMs !== undefined && !integer(plan.execution.retryWaitMs, 1000, 60000)
       || plan.execution.quoteLimited !== undefined && typeof plan.execution.quoteLimited !== 'boolean'
       || plan.execution.replanBudget !== undefined && (!integer(plan.execution.replanBudget) || typeof plan.execution.replannedAfter !== 'string')
+      || plan.execution.budgetPartial !== undefined && (plan.execution.budgetPartial !== true || plan.status !== 'partial'
+        || !integer(plan.execution.replanBudget, 1) || plan.purchaseCost > plan.execution.replanBudget
+        || !plan.route?.groups?.some(group => group.source === 'market'))
       || !integer(plan.execution.partialWaitMs, 0, 3600000))) return false;
   if (!challenge || challenge.mechanism !== 'streamlined' || !integer(challenge.targetScore, 1)
       || !integer(challenge.submittedScore) || challenge.remainingScore !== Math.max(0, challenge.targetScore - challenge.submittedScore)

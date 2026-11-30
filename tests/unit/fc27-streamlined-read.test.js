@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { executionRuntime } from '../helpers/fc27-execution-runtime.js';
 import { locateFc27StreamlinedPage, readFc27StreamlinedInputs, reloadFc27StreamlinedInventory, inspectFc27Streamlined, createFc27StreamlinedMatcher,
   readFc27StreamlinedProtection, assertFc27StreamlinedPolicy } from '../../src/adapters/ea/fc27-streamlined-read.js';
+import { refreshFc27StreamlinedTransfer } from '../../src/adapters/ea/fc27-streamlined-transfer-read.js';
 import { challenge as fixtureChallenge } from '../helpers/streamlined.js';
 import { inspectStreamlined } from '../../scripts/browser-inspection/streamlined-inspection.mjs';
 import { runInNewContext } from 'node:vm';
@@ -95,6 +96,39 @@ it('recognizes native expired unsold Transfer material without changing the shar
   expect(snapshotFc27ClubPlayer(card, f.root).activeTrade).toBeNull();
   expect(readStreamlinedExternalRows(input).rows[0]).toMatchObject({ selectable: true });
   expect(f.calls).toEqual([]);
+});
+
+it('refreshes selected Transfer before planning, includes expired unsold stock, and distinguishes an unselected or failed read', async () => {
+  const { root, calls } = runtime();
+  root.info.build.untradeable = false;
+  Object.assign(root.AuctionTradeStateEnum, expiredTransfer.enums);
+  const card = { ...root.repositories.Item.club.items._collection[1], ...structuredClone(expiredTransfer.item),
+    id: 901, definitionId: 1901, utasPile: 5, sbsScore: 205, tradable: true };
+  root.repositories.Item.getTransferItems = () => [];
+  const request = vi.fn(async () => {
+    root.repositories.Item.getTransferItems = () => [card,
+      { ...card, id: 902, _auction: { ...card._auction, _tradeState: 'active' } },
+      { ...card, id: 903, _auction: { ...card._auction, _tradeState: 'closed' } }];
+    return { success: true, status: 200 };
+  });
+  root.services.Item = { requestTransferItems: request };
+  const session = createFc27StreamlinedSession({
+    inspect: () => { const { context, challenge } = readFc27StreamlinedInputs(root); return { context, challenge }; },
+    readInputs: settings => readFc27StreamlinedInputs(root, settings),
+    refreshTransfer: check => refreshFc27StreamlinedTransfer(root, check),
+    get: async () => null, set: async () => { throw Error('Unexpected write'); },
+  });
+  expect(await session.plan({ mode: 'inventory', sources: ['club'] })).toMatchObject({
+    inventorySelection: { transfer: { selected: false, readCount: 0, eligibleCount: 0 } } });
+  expect(request).not.toHaveBeenCalled();
+  const selected = await session.plan({ mode: 'inventory', sources: ['transfer'] });
+  expect(selected).toMatchObject({ status: 'partial', inventorySelection: { transfer: { selected: true, readCount: 3, eligibleCount: 1 } },
+    progress: { added: 205 }, plan: { items: [{ id: 901, pile: 'transfer', executionPile: 'club' }] } });
+  request.mockResolvedValueOnce({ success: false, status: 500 });
+  expect(await session.plan({ mode: 'inventory', sources: ['transfer'] })).toMatchObject({
+    status: 'blocked', reason: 'FC27_STREAMLINED_TRANSFER_READ_UNVERIFIED', liveExecutionEnabled: false });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(calls).toEqual([]);
 });
 
 it.each(['active', 'closed', 'unknown', 'bid', 'owner', 'enum', 'state'])

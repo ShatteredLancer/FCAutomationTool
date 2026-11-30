@@ -63,7 +63,9 @@ export function streamlinedDemandRoute(record) {
 // exact candidates already admitted by the live eligibility/policy projection.
 export async function replanStreamlinedPurchaseDemand(record, { heldDefinitions = [], blockedDefinitions = [], now, stopped } = {}) {
   const scope = record.plan.execution?.purchaseScope;
-  if (!scope) return null;
+  // A reviewed budget-partial plan authorizes its shown quantities only.
+  // In-group substitutes still work; a new recipe needs a fresh approval.
+  if (!scope || record.plan.execution.budgetPartial) return null;
   const blocked = new Set([...heldDefinitions, ...blockedDefinitions]);
   const originalIsolatedQuotes = isolatedStreamlinedQuotes(scope.groups);
   for (const entry of record.entries) {

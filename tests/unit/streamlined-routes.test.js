@@ -10,6 +10,24 @@ const input = (target, versions, inventory = []) => ({ challenge: challenge({ sc
 const solve = (value, options) => { const iterator = planStreamlinedRoutesSteps(value, options); let step;
   do { step = iterator.next(); } while (!step.done); return step.value; };
 
+it('finds the affordable maximum rather than taking the best ratio first, and retains eligible Transfer stock', () => {
+  // Buying the 5,400 card first leaves 2,000; the 7,400 card alone gives more points.
+  const stock = [safeItem({ id: 1, definitionId: 900, pile: 'transfer', points: 830 })];
+  const result = solve({ ...input(54970, [market(101, 4100, 5400, 86), market(102, 5500, 7400, 87)], stock),
+    objective: 'inventory-first' }, { budget: 7400, allowBudgetPartial: true });
+  expect(result).toMatchObject({ status: 'partial', searchComplete: true, routes: [{ score: 6330, purchaseCost: 7400,
+    budgetPartial: true, inventoryCount: 1, marketCount: 1 }] });
+  expect(expandStreamlinedRoute(result.routes[0], challenge({ scoreRequirement: 54970 })).items.map(item => item.definitionId))
+    .toEqual([900, 102]);
+});
+
+it('does not multiply isolated cheap quotes while maximizing affordable points', () => {
+  const result = solve(input(54970, [market(101, 830, 700), market(102, 830, 1400), market(103, 830, 1400)]),
+    { budget: 2100, allowBudgetPartial: true });
+  expect(result).toMatchObject({ status: 'partial', searchComplete: true, routes: [{ score: 1660, purchaseCost: 2100 }] });
+  expect(result.routes[0].groups.find(group => group.item.price === 700).quantity).toBe(1);
+});
+
 it('spreads bulk demand across actual quoted versions and uses competitive owned stock at a bounded search cutoff', () => {
   // Reported single-version lows and score gap; other per-version prices are synthetic.
   const versions = [market(100, 830, 700), market(200, 2100, 2000, 85)];

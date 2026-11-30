@@ -97,6 +97,7 @@ export async function exerciseStreamlined(context) {
     assert.match(text, /Club · 已有/);
     assert.match(text, /FSU 金卡上限 83/);
     assert.match(text, /读取 81 张 · 可用 80 张 · 本方案使用 80 张/);
+    assert.match(text, /转会列表未纳入/);
     assert.match(text, /库存筛选排除 1 张/);
     await page.getByText('库存筛选排除 1 张', { exact: true }).click();
     assert.match(await page.getByRole('dialog').innerText(), /不在 FSU 金卡评分范围 ×1/);
@@ -834,6 +835,10 @@ async function exerciseStreamlinedMarket(page) {
         if (['no-supply', 'holdings'].includes(evidence.mode)) return { status: 'paused',
           reason: evidence.mode === 'holdings' ? 'FC27_STREAMLINED_PURCHASE_HOLDINGS_UNVERIFIED'
             : 'FC27_STREAMLINED_PURCHASE_NO_SUPPLY', record: evidence.record };
+        if (plan.execution?.budgetPartial) {
+          evidence.record = { ...evidence.record, submittedScore: plan.progress.total, spent: plan.purchaseCost };
+          return { status: 'partial', reason: 'FC27_STREAMLINED_BUDGET_PARTIAL_DONE', record: evidence.record };
+        }
         evidence.record = { ...evidence.record, completed: true, submittedScore: 100 };
         return { status: 'completed', record: evidence.record };
       },
@@ -847,7 +852,7 @@ async function exerciseStreamlinedMarket(page) {
       readMarketCandidates: async () => ({ pricePolicy: { source: 'futgg', purchaseAttempts: 7 },
         ...(evidence.quoteLimited ? { quoteReadError: 'FC27_BUY_REFERENCE_TIMEOUT',
           quoteCoverage: { requested: 3, valid: 2, failed: 1, missing: 0 } } : {}),
-        market: [[101, evidence.resumeRecord?.inventoryReplanRequired ? 20 : 10, 150], [102, 100, 2000]].map(([definitionId, points, price]) => ({ ...a.safeItem({
+        market: [[101, 10, 150], [102, 100, 2000]].map(([definitionId, points, price]) => ({ ...a.safeItem({
           source: 'market', definitionId, points, price,
           quote: { definitionId, source: 'futgg', price, fetchedAt: 1, expiresAt: 1000 },
         }), purchaseMaxBuy: price })) }),
@@ -1035,11 +1040,14 @@ async function exerciseStreamlinedMarket(page) {
   await confirm.waitFor();
   assert.equal(await page.locator('[data-purchase-budget]').inputValue(), '1300');
   assert.equal(await page.locator('[data-purchase-budget]').isDisabled(), true);
+  assert.match(await page.locator('[data-result]').innerText(), /原预算内可补 80 分 · 预计购卡 1,200 金币 · 执行后还差 20 分/);
   assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 6);
   await confirm.evaluate(node => node.click());
   assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 6, 'Synthetic click is not renewed approval');
   await confirm.click();
   await page.waitForFunction(() => globalThis.marketSmoke.calls === 7);
   assert.equal(await page.evaluate(() => globalThis.marketSmoke.approval.budget), 1300);
+  assert.equal(await page.evaluate(() => globalThis.marketSmoke.approval.allowPartial), true);
+  await page.getByText('已确认本次部分方案的贡献。未继续购卡；如要再规划，请先核对并按原预算余量重算。', { exact: true }).waitFor();
   assert.equal(requests, 0, 'The synthetic market UI must never make network requests');
 }

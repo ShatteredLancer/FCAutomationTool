@@ -84,6 +84,7 @@ import { createFc27StreamlinedExecution } from '../adapters/browser/fc27-streaml
 import { recoverFc27Streamlined } from '../adapters/browser/fc27-streamlined-recovery.js';
 import { maintainFc27PuzzlePurchases } from '../adapters/browser/fc27-puzzle-buy-lifecycle.js';
 import { locateFc27StreamlinedPage, projectFc27StreamlinedChallenge, readFc27StreamlinedInputs, reloadFc27StreamlinedInventory } from '../adapters/ea/fc27-streamlined-read.js';
+import { refreshFc27StreamlinedTransfer } from '../adapters/ea/fc27-streamlined-transfer-read.js';
 
 // A new Tampermonkey identity: no legacy or Acceptance storage migration.
 const dependencies = { root: unsafeWindow, gmGetValue: GM_getValue, gmSetValue: GM_setValue,
@@ -474,6 +475,7 @@ const streamlinedSession = createFc27StreamlinedSession({
   inspect: () => { const page = locateFc27StreamlinedPage(unsafeWindow); if (!page) return null;
     const context = readFc27Context(unsafeWindow); return { context, challenge: projectFc27StreamlinedChallenge(page, context) }; },
   readInputs: (settings, club) => readFc27StreamlinedInputs(unsafeWindow, settings, club),
+  refreshTransfer: check => refreshFc27StreamlinedTransfer(unsafeWindow, check),
   reloadInventory: check => reloadFc27StreamlinedInventory(unsafeWindow, check),
   readClubForReplan: async (assertCurrent, onProgress) => {
     const inventory = createFc27GalleryListingInventory(unsafeWindow, { assertCurrent });

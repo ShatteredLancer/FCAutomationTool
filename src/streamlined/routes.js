@@ -38,6 +38,75 @@ const add = (state, group, index, count) => {
     unknownValue: state.unknownValue + (group.source === 'inventory' && group.item.price == null ? count : 0) };
 };
 
+// Compare affordable progress, then coins, then card count. All eligible stock
+// is useful when we cannot reach the target; it costs no coins. For a given
+// price, a lower-scoring market prefix cannot improve a later combination.
+function* budgetProgressSteps(groups, challenge, budget, { maxNodes, maxStates, maxMs, now }, excluded) {
+  const started = now(), target = challenge.remainingScore;
+  const market = [], stock = [];
+  for (const [i, g] of groups.entries()) (g.source === 'market' ? market : stock).push({ g, i });
+  const rank = (a, b) => Math.min(target, b.score) - Math.min(target, a.score)
+    || a.purchaseCost - b.purchaseCost || a.count - b.count || a.score - b.score;
+  let owned = empty();
+  for (const { g, i } of stock.sort((a, b) => b.g.item.points - a.g.item.points)) {
+    if (owned.score >= target) break;
+    owned = add(owned, g, i, Math.min(g.quantity, Math.ceil((target - owned.score) / g.item.points)));
+  }
+  let best = owned, nodes = 0, stop = null;
+  const buckets = market.sort((a, b) => a.g.item.price / a.g.item.points - b.g.item.price / b.g.item.points);
+  // A valid seed keeps a useful preview even if the bounded exact pass stops.
+  for (const { g, i } of buckets) {
+    if (best.score >= target) break;
+    const count = Math.min(g.quantity, Math.floor((budget - best.purchaseCost) / g.item.price),
+      Math.ceil((target - best.score) / g.item.points));
+    if (count) best = add(best, g, i, count);
+  }
+  let states = new Map([[0, owned]]);
+  search: for (const { g, i } of buckets) {
+    let quantity = Math.min(g.quantity, Math.floor(budget / g.item.price));
+    for (let chunk = 1; quantity > 0; chunk *= 2) {
+      const count = Math.min(chunk, quantity); quantity -= count;
+      const next = new Map(states);
+      for (const state of states.values()) {
+        if (state.score < target && state.purchaseCost + count * g.item.price <= budget) {
+          const candidate = add(state, g, i, count);
+          if (rank(candidate, best) < 0) best = candidate;
+          const old = next.get(candidate.purchaseCost);
+          if (candidate.score < target && (!old || rank(candidate, old) < 0)) next.set(candidate.purchaseCost, candidate);
+        }
+        if (++nodes % 128 === 0 || nodes >= maxNodes || next.size > maxStates) {
+          if (yield { phase: 'routes', nodes, maxNodes, candidates: groups.length, elapsedMs: now() - started,
+            routeCount: best.count ? 1 : 0, bestPurchaseCost: best.purchaseCost }) stop = 'cancelled';
+          else if (nodes >= maxNodes) stop = 'nodes';
+          else if (now() - started >= maxMs) stop = 'time';
+          else if (next.size > maxStates) stop = 'states';
+          if (stop) break search;
+        }
+      }
+      let highest = -1;
+      states = new Map([...next].sort(([a], [b]) => a - b).filter(([, state]) => {
+        if (state.score <= highest) return false;
+        highest = state.score; return true;
+      }));
+    }
+  }
+  const selected = best.counts.flatMap((count, i) => count ? [{ ...groups[i], quantity: count }] : []);
+  const marketRows = selected.filter(group => group.source === 'market');
+  const marketCount = marketRows.reduce((sum, g) => sum + g.quantity, 0);
+  const route = { id: 'budget-progress', score: best.score, excess: best.score - target, count: best.count,
+    purchaseCost: best.purchaseCost, materialValue: best.unknownValue ? null : best.materialValue,
+    totalValue: best.unknownValue ? null : streamlinedResourceCost(best), unknownValueCount: best.unknownValue,
+    inventoryCount: best.count - marketCount, marketCount, groups: selected,
+    minBatches: Math.max(Math.ceil(best.count / challenge.selectionLimit), ...marketRows.map(g => Math.ceil(g.quantity / g.items.length))),
+    repeatPurchaseCount: marketRows.reduce((sum, g) => sum + Math.max(0, g.quantity - g.items.length), 0),
+    budgetPartial: best.score < target && marketCount > 0, searchComplete: stop === null, supplyVerified: false };
+  return deepFreeze({ status: stop === 'cancelled' ? 'cancelled' : best.score >= target ? 'ready' : best.count ? 'partial' : 'unavailable',
+    reason: stop ? `FC27_STREAMLINED_SEARCH_${stop.toUpperCase()}` : best.score >= target ? 'FC27_STREAMLINED_ROUTES'
+      : best.count ? 'FC27_STREAMLINED_POOL_SHORTAGE' : 'FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT',
+    routes: best.count && stop !== 'cancelled' ? [route] : [], excluded, nodes, searchComplete: stop === null,
+    candidateCount: groups.length, elapsedMs: now() - started, poolComplete: false, liveExecutionEnabled: false });
+}
+
 // Quantities describe demand, never auction supply. A group retains its exact
 // eligible versions; only the selected execution wave is turned into entities.
 export function groupStreamlinedCandidates({ inventory = [], market = [], mode = 'inventory-market',
@@ -70,14 +139,14 @@ export function groupStreamlinedCandidates({ inventory = [], market = [], mode =
 }
 
 export function* planStreamlinedRoutesSteps(input, { maxNodes = 300000, maxStates = 20000, maxMs = 4000,
-  now = () => Date.now(), budget = null } = {}) {
+  now = () => Date.now(), budget = null, allowBudgetPartial = false } = {}) {
   const { challenge, objective = 'lowest-value' } = input;
   if (!integer(maxNodes, 1, 5000000) || !integer(maxStates, 1, 100000) || !integer(maxMs, 1, 60000)
       || budget !== null && !integer(budget) || !integer(challenge?.selectionLimit, 1, 1000)
       || !['inventory-first', 'lowest-value', 'lowest-coins', 'fewest-cards'].includes(objective)) fail('ROUTE_INPUT_INVALID');
   const { groups, excluded } = groupStreamlinedCandidates(input);
   if (objective === 'inventory-first') return yield* planInventoryFirstRoutesSteps(input, groups, excluded,
-    { maxNodes, maxStates, maxMs, now, budget });
+    { maxNodes, maxStates, maxMs, now, budget, allowBudgetPartial });
   const rank = (a, b) => compareStreamlinedPlans(a, b, objective);
   const target = challenge.remainingScore, started = now(), frontier = [];
   const stock = groups.map((g, i) => ({ g, i })).filter(v => v.g.source === 'inventory');
@@ -105,6 +174,16 @@ export function* planStreamlinedRoutesSteps(input, { maxNodes = 300000, maxState
       g.quantity = Math.min(g.quantity, capacity);
     }
     boundedFamilies.push(family);
+  }
+  const progressOptions = { maxNodes, maxStates, maxMs, now };
+  if (allowBudgetPartial && budget !== null) {
+    // Even unlimited copies at the best rate could not finish. Avoid spending
+    // the full-cover search budget before looking for useful progress.
+    const upperBound = marketEntries.length ? marketEntries.reduce((best, { g }) =>
+      Math.max(best, Math.floor(budget * g.item.points / g.item.price)), 0) : 0;
+    if (stock.reduce((sum, { g }) => sum + g.item.points * g.quantity, 0) + upperBound < target) {
+      return yield* budgetProgressSteps(groups, challenge, budget, progressOptions, excluded);
+    }
   }
   const stockByScore = new Map();
   for (const entry of stock) {
@@ -274,6 +353,9 @@ export function* planStreamlinedRoutesSteps(input, { maxNodes = 300000, maxState
         if (yield* checkpoint()) break search;
       }
     }
+  }
+  if (allowBudgetPartial && budget !== null && !frontier.length && stopped !== 'cancelled') {
+    return yield* budgetProgressSteps(groups, challenge, budget, progressOptions, excluded);
   }
   frontier.sort(rank);
   // Compare quicker, explicitly priced alternatives within the same capacities.

@@ -28,12 +28,16 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
       excludedUnavailable: record?.supplyMisses?.length ?? 0,
       remainingScore: Math.max(0, (record?.challenge.targetScore ?? 0) - (record?.submittedScore ?? 0)), ...extra }); } catch { /* UI only. */ } };
     const save = async () => { record = await journal.write(record); };
+    const budgetPartialDone = () => !record.completed && record.plan.execution?.budgetPartial
+      && record.route.groups.every((group, index) => record.fulfilled[index] >= (record.demand?.[index] ?? group.quantity));
+    const partialDoneResult = () => ({ status: 'partial', reason: 'FC27_STREAMLINED_BUDGET_PARTIAL_DONE', record });
     const unsettledContribution = result => ({ status: 'recovery-required',
       reason: /^FC27_[A-Z0-9_]+$/.test(result?.reason) ? result.reason : 'FC27_STREAMLINED_PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED',
       record, ...(result?.confirmation ? { confirmation: result.confirmation } : {}) });
     try {
       if (!reconcileOnly && (approval?.approved !== true || approval.fingerprint !== (plan.fingerprint ?? JSON.stringify(plan)) || !integer(approval.budget)
           || !integer(approval.attempts, 1) || !integer(approval.expiresAt)
+          || plan.execution?.budgetPartial === true && approval.allowPartial !== true
           || plan.execution?.replanBudget !== undefined && approval.budget !== plan.execution.replanBudget
           || !plan?.route?.groups?.length || !integer(plan.challenge?.selectionLimit, 1, 1000))) fail('PURCHASE_APPROVAL_REQUIRED');
       release = await lock.acquire(plan.context); if (typeof release !== 'function') fail('BUSY');
@@ -46,7 +50,8 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
         if (reconcileOnly || streamlinedPurchaseNeedsRecovery(record) && !await journal.isRetired?.(record)) fail('PURCHASE_RECOVERY_REQUIRED');
         const sameTarget = record.challenge.setId === plan.challenge.setId && record.challenge.id === plan.challenge.id
           && record.challenge.targetScore === plan.challenge.targetScore;
-        if (sameTarget && record.inventoryReplanRequired === true && (plan.execution?.replannedAfter !== record.operationId
+        if (sameTarget && (record.inventoryReplanRequired === true || record.plan?.execution?.replanBudget !== undefined)
+            && (plan.execution?.replannedAfter !== record.operationId
             || plan.execution.replanBudget !== record.budget - record.spent)) fail('PURCHASE_APPROVAL_CHANGED');
         // A plan with no dispatched writes is not an unresolved trade. Archive
         // it durably before replacing it under a new explicit approval.
@@ -106,6 +111,7 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
       }
       if (reconcileOnly) return { status: record.completed ? 'completed' : 'recovered', record };
       if (record.inventoryReplanRequired) return { status: 'replan-required', reason: 'FC27_STREAMLINED_INVENTORY_REPLAN_REQUIRED', record };
+      if (budgetPartialDone()) return partialDoneResult();
       if (now() >= approval.expiresAt) return { status: 'paused', reason: 'FC27_STREAMLINED_PURCHASE_APPROVAL_EXPIRED', record };
       const isolated = isolatedStreamlinedQuotes(record.plan.execution?.purchaseScope?.groups ?? []);
       while (!stopped && record.submittedScore < record.challenge.targetScore) {
@@ -124,7 +130,9 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
         if (record.contribution) {
           const result = await adapter.recoverContribution(record.contribution);
           if (!result?.confirmed) return unsettledContribution(result);
-          await settleContribution(result); continue;
+          await settleContribution(result);
+          if (budgetPartialDone()) return partialDoneResult();
+          continue;
         }
         report('checking-state');
         const state = await adapter.readState(record, { onProgress: row => report(row.phase ?? 'checking-state', row), stopped: () => stopped }); await check();
@@ -330,6 +338,7 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
         }
         if (!result?.confirmed) return unsettledContribution(result);
         await settleContribution(result);
+        if (budgetPartialDone()) return partialDoneResult();
       }
       record.completed = record.submittedScore >= record.challenge.targetScore; await save();
       return { status: record.completed ? 'completed' : 'stopped', record };
