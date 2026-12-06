@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【FSU】EAFC FUT WEB 增强器
 // @namespace    https://futcd.com/
-// @version      26.09.11
+// @version      26.09.12
 // @description  Local maintained FSU 26.09 build with validated Club cache and scoped payload optimizations.
 // @author       Futcd_kcka
 // @contributor  ShatteredLancer
@@ -4918,8 +4918,40 @@
         }
 
         //26.02 进化：进行排序按照到期时间
+        // A full Academy cache can satisfy getHub locally even after enrollment.
+        // Only the fresh hub response updates the slot IDs and clears EA's refresh flag.
+        const nativeAcademyRequestHub = UTAcademyViewModel.prototype.requestHub;
+        UTAcademyViewModel.prototype.requestHub = function(...args) {
+            const repo = this.service?.academyDAO?.academyRepo;
+            if(repo?.requiresHubCall && !repo.isCacheExpired()){
+                repo.setCacheTimestamp(0);
+            }
+            return nativeAcademyRequestHub.apply(this, args);
+        };
+
+        const pendingAcademyCategoryReads = new WeakMap();
+        function detachAcademyCategoryRead(controller) {
+            pendingAcademyCategoryReads.get(controller)?.unobserve(controller);
+            pendingAcademyCategoryReads.delete(controller);
+        }
+        const nativeAcademyViewWillDisappear = UTAcademyHubViewController.prototype.viewWillDisappear;
+        UTAcademyHubViewController.prototype.viewWillDisappear = function(...args) {
+            detachAcademyCategoryRead(this);
+            return nativeAcademyViewWillDisappear.apply(this, args);
+        };
+        const nativeAcademySetActiveTab = UTAcademyHubViewController.prototype.setActiveTab;
+        UTAcademyHubViewController.prototype.setActiveTab = function(tab, ...args) {
+            detachAcademyCategoryRead(this);
+            const result = nativeAcademySetActiveTab.call(this, tab, ...args);
+            // EA resets slotStatus for its virtual tabs, but leaves STARTED on a category ID.
+            if(tab !== AcademyDisplayGroup.SLOTTED && this.viewmodel.searchCriteria.slotStatus === AcademySlotState.STARTED){
+                this.viewmodel.searchCriteria.slotStatus = AcademySlotState.NOT_STARTED;
+            }
+            return result;
+        };
+
         const UTAcademyHubViewController_onRequestHubDataComplete = UTAcademyHubViewController.prototype.onRequestHubDataComplete;
-        UTAcademyHubViewController.prototype.onRequestHubDataComplete = function(e, t) {
+        function finishAcademyRead(controller, e, t) {
             if(t.success && Array.isArray(t.data?.slots)){
                 t.data.slots = _.orderBy(t.data.slots, [
                     item => info.evolutions.new.includes(item.id) ? 0 : 1,
@@ -4927,8 +4959,29 @@
                     item => item.endTime === 0 ? Infinity : item.endTime
                 ], ['asc', 'asc', 'asc']);
             }
-            return UTAcademyHubViewController_onRequestHubDataComplete.call(this, e, t);
+            return UTAcademyHubViewController_onRequestHubDataComplete.call(controller, e, t);
         }
+        UTAcademyHubViewController.prototype.onRequestHubDataComplete = function(e, t) {
+            const model = this.viewmodel;
+            const tab = model?.activeTab;
+            if(t.success && tab !== AcademyDisplayGroup.SLOTTED && Array.isArray(t.data?.disabledSlotIds)
+                && t.data.categories?.some(category => category.id === tab)){
+                // Process hub notifications and rebuild the native tabs now, even if the
+                // user leaves before the selected category's own slots arrive.
+                this.handleNotifications(t.data);
+                this.setupTabs(model.getCategories());
+                this.setActiveTab(tab);
+                const request = model.searchSlotsByCategory(model.searchCriteria);
+                pendingAcademyCategoryReads.set(this, request);
+                request.observe(this, (read, result) => {
+                    if(pendingAcademyCategoryReads.get(this) !== request) return;
+                    detachAcademyCategoryRead(this);
+                    finishAcademyRead(this, read, result);
+                });
+                return;
+            }
+            return finishAcademyRead(this, e, t);
+        };
         //26.02 进化：分类选项添加新任务数量
         const UTAcademyHubView_setupTabs = UTAcademyHubView.prototype.setupTabs;
         UTAcademyHubView.prototype.setupTabs = function(e) {
