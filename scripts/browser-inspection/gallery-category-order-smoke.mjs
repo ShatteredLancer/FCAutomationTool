@@ -66,5 +66,42 @@ export async function exerciseGalleryCategoryOrder(context, directory, panelBund
     assert.equal(await page.evaluate(() => globalThis.categoryPoolReads), 0);
     assert.deepEqual(requests, []);
     console.log('Gallery home order passed: all 10 screenshot categories, cached/fresh order, NWSL entry/return, original set order, desktop/390px, zero requests.');
+    // Replay a cold rarity directory, a future set with no match, and an EA image error.
+    await page.route('https://www.ea.com/emblem-test/**', route => route.request().url().endsWith('missing')
+      ? route.fulfill({ status: 404, body: '' })
+      : route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="40"></svg>' }));
+    await page.evaluate(({ catalog }) => {
+      globalThis.categoryOrderPanel.close();
+      const current = { status: 'observed', source: 'futgg', catalog, fetchedAt: Date.now() };
+      const urls = ['https://www.ea.com/emblem-test/first', 'https://www.ea.com/emblem-test/second'];
+      let ready = false;
+      const loading = new Promise(resolve => { globalThis.finishEmblems = () => { ready = true; resolve(true); }; });
+      globalThis.emblemPanel = globalThis.GalleryCardsSmoke.mountFc27AcceptancePanel({
+        document: globalThis.document, hostId: 'emblem-test', targets: () => [], galleryCatalog: { peek: async () => null, load: async () => current },
+        galleryAssets: { category: slug => ready && slug === 'rarities' ? urls : [], loadMissingRarities: () => ready ? null : loading,
+          set: (_name, _category, set) => !ready ? [] : set.slug === 'set-1' ? urls : set.slug === 'set-2' ? ['https://www.ea.com/emblem-test/missing'] : [] },
+      });
+      globalThis.emblemPanel.open();
+    }, { catalog });
+    const preview = page.locator('#emblem-test');
+    await preview.locator('#tab-gallery').click();
+    const rarity = preview.locator('#gallery-categories button').filter({ hasText: 'Rarities' });
+    await rarity.locator('.gallery-category-icon-fallback').waitFor();
+    await rarity.click();
+    const cards = preview.locator('.gallery-set');
+    await cards.first().locator('.gallery-set-icon-fallback').waitFor();
+    await page.evaluate(() => globalThis.finishEmblems());
+    const icon = cards.first().locator('img.gallery-set-icon');
+    await icon.waitFor();
+    const selected = await icon.getAttribute('src');
+    await icon.dispatchEvent('error');
+    assert.notEqual(await icon.getAttribute('src'), selected, 'try the other shell on image failure');
+    await cards.nth(1).locator('.gallery-set-icon-fallback').waitFor();
+    assert.equal(await cards.nth(1).locator('.gallery-set-icon-fallback').innerText(), 'RS');
+    await icon.dispatchEvent('error');
+    await cards.first().locator('.gallery-set-icon-fallback').waitFor();
+    await preview.locator('#gallery-back').click();
+    await rarity.locator('img').first().waitFor();
+    console.log('Gallery emblems passed: asynchronous shell refresh on both pages, candidate failover, and readable badges on HTTP 404 or missing metadata.');
   } finally { await page.close(); }
 }

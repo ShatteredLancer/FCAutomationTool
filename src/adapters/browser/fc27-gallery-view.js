@@ -489,13 +489,24 @@ export function mountFc27GalleryView({ document, shadow, host, provider, loadSet
     const img = document.createElement('img'); img.src = src; img.alt = alt || ''; img.loading = 'lazy'; img.decoding = 'async';
     img.className = className; img.referrerPolicy = 'no-referrer'; parent.append(img); return img;
   };
-  const setEmblem = (parent, src, name) => {
-    const fallback = add(parent, 'span', '▧', 'gallery-set-icon-fallback');
-    fallback.setAttribute('aria-label', `${name} 图标暂缺`); fallback.setAttribute('role', 'img');
-    const img = image(parent, src, name, 'gallery-set-icon');
-    if (img) {
-      fallback.hidden = true;
-      img.addEventListener('error', () => { img.hidden = true; fallback.hidden = false; }, { once: true });
+  const showEmblems = (parent, selected, candidates, name, className, kind) => {
+    const fallback = () => {
+      const words = name.match(/[\p{L}\p{N}]+/gu) ?? [];
+      const initials = words.length > 1 ? words.slice(0, 2).map(word => [...word][0]).join('') : [...name].slice(0, 2).join('');
+      const badge = add(parent, 'span', initials.toLocaleUpperCase(), `${className}-fallback`);
+      badge.dataset.kind = kind; badge.setAttribute('role', 'img');
+      badge.setAttribute('aria-label', `${name} 简称徽标`);
+    };
+    if (!selected.length) { fallback(); return; }
+    const remaining = [...new Set(candidates)].filter(src => !selected.includes(src));
+    for (const src of selected) {
+      const img = image(parent, src, name, className);
+      img.addEventListener('error', () => {
+        if (img.parentNode !== parent) return;
+        if (remaining.length) { img.src = remaining.shift(); return; }
+        img.remove();
+        if (!parent.childElementCount) fallback();
+      });
     }
   };
   const nativeCards = new Map();
@@ -1120,6 +1131,10 @@ export function mountFc27GalleryView({ document, shadow, host, provider, loadSet
     updateFooterGeometry();
   };
   const details = new Map();
+  const emblemPool = set => {
+    const detail = details.get(set.id);
+    return detail?.pool?.items ?? detail?.progress?.rows ?? [];
+  };
   // Display state only; never used to price or authorize a purchase. It must
   // survive detail DOM replacement without extending the market cache TTL.
   const comparisonViews = new Map();
@@ -1936,7 +1951,7 @@ export function mountFc27GalleryView({ document, shadow, host, provider, loadSet
         await restorePlanCache(set, value);
         if (token !== selection || source !== result?.source || startedScope !== currentScope) return;
         if (changed) invalidateJoint('目标材料或报价已更新，请重新生成方案。');
-        renderJoint(); renderSets(); updateCategoryScores({ enqueue: true });
+        renderJoint(); renderSets(); refreshCategoryEmblems(); updateCategoryScores({ enqueue: true });
         const currentSet = result.catalog.categories.flatMap(category => category.sets).find(row => row.id === set.id);
         if (currentSet && !jointMode) {
           stopPreview();
@@ -1979,11 +1994,12 @@ export function mountFc27GalleryView({ document, shadow, host, provider, loadSet
     for (const { set } of filtered) {
       const card = add(list, 'article', '', 'gallery-set'); card.dataset.setId = set.id;
       const title = add(card, 'div', '', 'gallery-set-title');
-      const configuredIcons = assets?.set?.(set.name, category, set, details.get(set.id)?.pool?.items ?? []);
+      const items = emblemPool(set);
+      const configuredIcons = assets?.set?.(set.name, category, set, items);
       const titleIcons = Array.isArray(configuredIcons) && configuredIcons.length
         ? configuredIcons
         : ['leagues', 'rarities'].includes(category.slug) ? []
-          : details.get(set.id)?.pool?.items?.slice(0, 3).map(item => asset('club', item.clubEaId)) ?? [];
+          : items.slice(0, 3).map(item => asset('club', item.clubEaId));
       const iconBox = add(title, 'span', '', 'gallery-set-icons');
       const iconKind = category.slug === 'leagues' ? 'league' : category.slug === 'rarities' ? 'rarity' : 'club';
       const candidates = (Array.isArray(titleIcons) ? titleIcons : [titleIcons]).map(value =>
@@ -1993,7 +2009,7 @@ export function mountFc27GalleryView({ document, shadow, host, provider, loadSet
         chosen = { key: JSON.stringify(candidates), src: selectGallerySetIcon(candidates) };
         setIconSelections.set(set.id, chosen);
       }
-      setEmblem(iconBox, chosen.src, set.name);
+      showEmblems(iconBox, chosen.src ? [chosen.src] : [], candidates, set.name, 'gallery-set-icon', iconKind);
       add(title, 'h4', set.name).title = set.name;
       const watch = add(title, 'button', jointTargets.has(set.id) ? '★' : '☆', 'gallery-watch');
       watch.type = 'button'; watch.title = jointTargets.has(set.id) ? '取消关注' : '关注集合';
@@ -2060,7 +2076,7 @@ export function mountFc27GalleryView({ document, shadow, host, provider, loadSet
     }
     if (!changed) return;
     if (jointChanged) invalidateJoint('目标材料或报价已更新，请重新生成方案。');
-    renderJoint(); renderSets(); updateCategoryScores();
+    renderJoint(); renderSets(); updateCategoryScores(); refreshCategoryEmblems();
     if (selectedChanged && !activePlans && !foregroundSync && !jointMode && selectedSetId != null && details.has(selectedSetId)) {
       const set = result?.catalog?.categories.flatMap(category => category.sets).find(row => row.id === selectedSetId);
       if (set) renderSetDetail(details.get(selectedSetId), set);
@@ -2155,6 +2171,37 @@ export function mountFc27GalleryView({ document, shadow, host, provider, loadSet
   node('gallery-sync-stop').addEventListener('click', () => sync?.stop());
   node('gallery-sync-dialog').addEventListener('cancel', event => { event.preventDefault(); sync?.stop(); });
 
+  const renderCategoryEmblems = (box, row, leagueSets) => {
+    const icons = assets?.category?.(row.slug, row.name, row.sets, leagueSets, emblemPool) ?? [];
+    const candidates = (Array.isArray(icons) ? icons : [icons]).filter(src => typeof src === 'string' && src.startsWith('https://'));
+    const key = JSON.stringify([row.id, candidates]);
+    if (box.dataset.iconKey === key) return;
+    box.dataset.iconKey = key;
+    if (!categoryIconSelections.has(key)) {
+      if (categoryIconSelections.size >= 256) categoryIconSelections.clear();
+      categoryIconSelections.set(key, selectGalleryCategoryIcons(candidates));
+    }
+    box.replaceChildren();
+    showEmblems(box, categoryIconSelections.get(key), candidates, row.name, 'gallery-category-icon', row.slug === 'rarities' ? 'rarity' : 'league');
+  };
+  let emblemRequest;
+  const refreshCategoryEmblems = () => {
+    const categories = result?.catalog?.categories ?? [];
+    const leagueSets = categories.find(row => row.slug === 'leagues')?.sets ?? [];
+    for (const button of node('gallery-categories').children) {
+      const row = categories.find(candidate => candidate.id === button.dataset.categoryId);
+      if (row) renderCategoryEmblems(button.querySelector('.gallery-category-icons'), row, leagueSets);
+    }
+    const pending = assets?.loadMissingRarities?.();
+    if (pending && pending !== emblemRequest) {
+      emblemRequest = pending;
+      pending.then(loaded => {
+        if (!loaded || disposed || !active) return;
+        refreshCategoryEmblems();
+        if (result?.catalog?.categories.find(row => row.id === categoryId)?.slug === 'rarities') renderSets();
+      });
+    }
+  };
   const render = value => {
     if (disposed) return;
     const previous = result;
@@ -2215,14 +2262,7 @@ export function mountFc27GalleryView({ document, shadow, host, provider, loadSet
     for (const row of orderGalleryCategories(catalog.categories)) {
       const button = add(buttons, 'button');
       const top = add(button, 'span', '', 'gallery-category-top');
-      const iconsBox = add(top, 'span', '', 'gallery-category-icons');
-      const icons = assets?.category?.(row.slug, row.name, row.sets) ?? [];
-      const iconKey = JSON.stringify([row.id, icons]);
-      if (!categoryIconSelections.has(iconKey)) {
-        if (categoryIconSelections.size >= 256) categoryIconSelections.clear();
-        categoryIconSelections.set(iconKey, selectGalleryCategoryIcons(Array.isArray(icons) ? icons : [icons]));
-      }
-      for (const src of categoryIconSelections.get(iconKey)) image(iconsBox, src, row.name, 'gallery-category-icon');
+      add(top, 'span', '', 'gallery-category-icons');
       add(top, 'span', `${row.sets.length} 个集合`, 'gallery-category-count');
       renderRewardSummary(top, row.sets, 'gallery-category-rewards');
       add(button, 'strong', row.name, 'gallery-category-name');
@@ -2231,7 +2271,7 @@ export function mountFc27GalleryView({ document, shadow, host, provider, loadSet
       button.type = 'button'; button.dataset.categoryId = row.id;
       button.addEventListener('click', () => { categoryId = row.id; renderSets(); });
     }
-    renderSets(); updateCategoryScores({ enqueue: true });
+    refreshCategoryEmblems(); renderSets(); updateCategoryScores({ enqueue: true });
     updateSyncButton(); void refreshShared();
     // Account collection and public pool mapping run without blocking navigation.
     if (active && !roadmapBusy && sync && value.source === 'futgg') {

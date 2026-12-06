@@ -12,9 +12,10 @@ const assets = runInNewContext(`${source.slice(start, end)}; galleryAssets`, {
     getFilterImage: (kind, id) => `https://ea.test/${kind}/${id}.png`,
     getShellUri: (size, type, id, tier, guid) => `https://ea.test/shell/${size}/${type}/${id}/${tier}/${guid}.png`,
   }, ItemViewSize: { LARGE: 'large' }, ItemRatingTier: { BRONZE: 'bronze', SILVER: 'silver', GOLD: 'gold', NONE: 'none' },
-  repositories: { TeamConfig: { getTeams: () => [{ id: 1, name: 'Arsenal' }, { id: 10, name: 'Premier League' }] },
-    Rarity: { get: id => id === 404 ? null : ({ id, levels: false, getGuid: () => 'guid' }) } },
-  factories: { DataProvider: { getLeagueDP: () => [{ id: 888, label: 'New Local League' }] } } },
+  repositories: { TeamConfig: { getLeagues: () => [], getTeams: () => [{ id: 1, name: 'Arsenal' }, { id: 10, name: 'Premier League' }] },
+    Rarity: { values: () => [{ id: 901 }], get: id => id === 404 ? null : ({ id, levels: false, getGuid: () => 'guid' }) } },
+  services: { Localization: { localize: key => key === 'item.raretype901' ? 'Future Promo' : key } },
+  factories: { DataProvider: { getLeagueDP: () => [{ id: 888, label: 'Néw Local League (NEW 1)' }] } } },
 });
 
 // Public FUT.GG Gallery client yR: Bundesliga=19, Frauen-Bundesliga=2215.
@@ -102,4 +103,58 @@ it('resolves new league sets from a uniform loaded pool and leaves unknown/mixed
 it('uses public condition IDs and falls back to text for missing EA rarity definitions', () => {
   expect(assets.set('Localized league', { slug: 'leagues' }, { conditions: { leagues: [777] } })).toEqual(['https://ea.test/league/777.png']);
   expect(assets.set('Unknown rarity', { slug: 'rarities' }, { conditions: { rareflags: [404] } })).toEqual([]);
+});
+
+it('loads missing shell GUIDs from EA public season content once and retries a failed read after five minutes', async () => {
+  const season = '27A3C9F1-6B2E-4D7A-8C1F-2E9B5A4D6C7E/2027/fut/items/images/backgrounds/itemBGs/';
+  const base = 'https://www.ea.com/ea-sports-fc/ultimate-team/web-app/content/';
+  const requests = [];
+  let now = 1;
+  const cold = runInNewContext(`${source.slice(start, end)}; galleryAssets`, {
+    Date: { now: () => now },
+    unsafeWindow: { ItemViewSize: { LARGE: 3 }, ItemRatingTier: { NONE: 0 }, AssetLocationUtils: {
+      getRarityFileUri: () => season + 'futcompitemraritytunables.json',
+      getShellUri: (_size, type, id, tier, guid) => `${season}${guid}/cards_bg_e_${type}_${id}_${tier}.png`,
+    }, fetch: async (url, options) => {
+      requests.push([url, options]);
+      return { ok: requests.length > 1, json: async () => ({ rarities: [{ id: 17, levels: false, guid: 'ea-guid' }] }) };
+    } },
+  });
+  expect(cold.loadMissingRarities()).toBeNull();
+  expect(cold.rarity(17)).toBe('');
+  const first = cold.loadMissingRarities();
+  expect(cold.loadMissingRarities()).toBe(first);
+  expect(await first).toBe(false);
+  expect(cold.loadMissingRarities()).toBeNull();
+  now += 300000;
+  expect(await cold.loadMissingRarities()).toBe(true);
+  expect(requests).toEqual(Array(2).fill([base + season + 'futcompitemraritytunables.json', { credentials: 'omit', redirect: 'error' }]));
+  expect(cold.rarity(17)).toBe(base + season + 'ea-guid/cards_bg_e_1_17_0.png');
+  expect(cold.loadMissingRarities()).toBeNull();
+});
+
+it.each([['Liga Portugal', 'liga-portugal', 'portugal', 308], ['Trendyol Süper Lig', 'trendyol-super-lig', 'turkey', 68],
+  ['Liga BBVA MX', 'liga-bbva-mx', 'mexico', 341]])('resolves %s on both homepages and in Leagues before sync', (name, slug, fallbackSlug, id) => {
+  const urls = [`https://ea.test/league/${id}.png`];
+  expect(assets.category(slug, name)).toEqual(urls);
+  expect(assets.category(fallbackSlug, name)).toEqual(urls);
+  expect(assets.set(name, { slug: 'leagues' }, { slug })).toEqual(urls);
+});
+
+it('resolves future categories from a sibling Leagues set or the EA league directory', () => {
+  expect(assets.category('region', 'New Division', [], [{ name: 'New Division', slug: 'new-division', conditions: { leagues: [999] } }]))
+    .toEqual(['https://ea.test/league/999.png']);
+  expect(assets.category('new-local-league', 'New Local League')).toEqual(['https://ea.test/league/888.png']);
+});
+
+it('uses the three published Barclaysmen shells on a cold open', () => {
+  expect(assets.set('Barclaysmen', { slug: 'rarities' }, { slug: 'barclaysmen' })).toEqual(
+    [17, 18, 21].map(id => `https://ea.test/shell/large/1/${id}/none/guid.png`));
+});
+
+it('resolves future rarity sets from the EA name or distinct rarity IDs in a mixed pool', () => {
+  const category = { slug: 'rarities' };
+  expect(assets.set('Future Promo', category, { slug: 'future-promo' })).toEqual(['https://ea.test/shell/large/1/901/none/guid.png']);
+  expect(assets.set('New Family', category, { slug: 'new-family' }, [{ rarityEaId: 902 }, { rarityEaId: 903 }, { rarityEaId: 902 }]))
+    .toEqual([902, 903].map(id => `https://ea.test/shell/large/1/${id}/none/guid.png`));
 });

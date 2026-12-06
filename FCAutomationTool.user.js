@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC Automation Tool
 // @namespace    https://github.com/ShatteredLancer/FCAutomationTool
-// @version      27.0.135
+// @version      27.0.136
 // @description  FC27 traditional SBC preparation, confirmed single submission and recovery.
 // @homepageURL  https://github.com/ShatteredLancer/FCAutomationTool
 // @supportURL   https://github.com/ShatteredLancer/FCAutomationTool/issues
@@ -30,7 +30,7 @@
   };
   try {
     root = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-    state = { version: "27.0.135", at: Date.now(), status: 'started',
+    state = { version: "27.0.136", at: Date.now(), status: 'started',
       readyState: document.readyState, top: window.top === window,
       grants: { unsafeWindow: typeof unsafeWindow !== 'undefined',
         get: typeof GM_getValue === 'function', set: typeof GM_setValue === 'function',
@@ -16867,6 +16867,8 @@ dialog.fcat-purchase-dialog::backdrop{background:#0009}
     .gallery-unknown,.gallery-market-comparison{white-space:normal;overflow-wrap:anywhere;word-break:break-word;max-width:100%}
     .gallery-header{justify-content:flex-start;align-items:center;gap:10px 20px;margin-bottom:6px}.gallery-header h2{flex:0 0 auto}.gallery-header .gallery-toolbar{flex:1;gap:6px}.gallery-header .gallery-toolbar button,.gallery-header .gallery-toolbar select{min-height:32px;height:32px;padding:4px 8px;font-size:12px;line-height:20px}.gallery-header .gallery-toolbar button{min-width:32px}.gallery-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 16px;font-size:12px;color:#bdcbd3}.gallery-meta #gallery-accounting{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%;margin:0}.gallery-meta #gallery-accounting-summary{min-width:0;overflow-wrap:anywhere}.gallery-meta #gallery-accounting-refresh{flex:0 0 28px;min-height:28px;height:28px;padding:0;line-height:1}.gallery-meta .gallery-source-details{margin:0;min-width:0;max-width:100%}.gallery-meta .gallery-source-details summary{padding:2px 0}.gallery-meta .gallery-source-details[open]{flex-basis:100%}.gallery-notices{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 16px;margin-top:4px;font-size:12px}.gallery-notices>*{min-width:0;max-width:100%;overflow-wrap:anywhere;margin:0}.gallery-notices>:empty{display:none}.gallery-notices #gallery-relist-status,.gallery-notices #gallery-purchase-journal-status{color:#e7dbad}.gallery-modes{margin:8px 0 12px}.gallery-modes button{min-height:34px;padding:5px 12px}.gallery-background-progress{margin-top:6px}
     @media(max-width:650px){.gallery-header .gallery-toolbar{flex-basis:100%}.gallery-header .gallery-toolbar button,.gallery-header .gallery-toolbar select{min-height:40px;height:40px}.gallery-meta{gap:4px 12px}.gallery-meta #gallery-accounting{flex-basis:100%}.gallery-modes button{min-height:40px}}
+    .gallery-set-icon-fallback,.gallery-category-icon-fallback{display:inline-grid;place-items:center;box-sizing:border-box;width:30px;height:34px;background:#40596a;color:#f1f7fa;font:700 13px/1 system-ui,sans-serif;clip-path:polygon(0 0,100% 0,100% 65%,88% 82%,50% 100%,12% 82%,0 65%)}
+    [data-kind="rarity"].gallery-set-icon-fallback,[data-kind="rarity"].gallery-category-icon-fallback{clip-path:none;border-radius:5px;border:1px solid #b9a581;background:#554d47;color:#fff2d6}
   </style><div class="workbench"><details open><summary></summary>
     <nav class="module-tabs" role="tablist" aria-label="FCAT \u529F\u80FD\u6A21\u5757">${FC27_WORKBENCH_TABS.map(([id16, label], index) => `<button type="button" role="tab" id="tab-${id16}" aria-controls="page-${id16}" aria-selected="${index === 0}" tabindex="${index === 0 ? 0 : -1}">${label}</button>`).join("")}</nav>
     <div class="body">
@@ -26330,17 +26332,31 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       parent.append(img);
       return img;
     };
-    const setEmblem = (parent, src, name2) => {
-      const fallback = add3(parent, "span", "\u25A7", "gallery-set-icon-fallback");
-      fallback.setAttribute("aria-label", `${name2} \u56FE\u6807\u6682\u7F3A`);
-      fallback.setAttribute("role", "img");
-      const img = image(parent, src, name2, "gallery-set-icon");
-      if (img) {
-        fallback.hidden = true;
+    const showEmblems = (parent, selected, candidates, name2, className, kind) => {
+      const fallback = () => {
+        const words = name2.match(/[\p{L}\p{N}]+/gu) ?? [];
+        const initials = words.length > 1 ? words.slice(0, 2).map((word) => [...word][0]).join("") : [...name2].slice(0, 2).join("");
+        const badge = add3(parent, "span", initials.toLocaleUpperCase(), `${className}-fallback`);
+        badge.dataset.kind = kind;
+        badge.setAttribute("role", "img");
+        badge.setAttribute("aria-label", `${name2} \u7B80\u79F0\u5FBD\u6807`);
+      };
+      if (!selected.length) {
+        fallback();
+        return;
+      }
+      const remaining = [...new Set(candidates)].filter((src) => !selected.includes(src));
+      for (const src of selected) {
+        const img = image(parent, src, name2, className);
         img.addEventListener("error", () => {
-          img.hidden = true;
-          fallback.hidden = false;
-        }, { once: true });
+          if (img.parentNode !== parent) return;
+          if (remaining.length) {
+            img.src = remaining.shift();
+            return;
+          }
+          img.remove();
+          if (!parent.childElementCount) fallback();
+        });
       }
     };
     const nativeCards = /* @__PURE__ */ new Map();
@@ -27153,6 +27169,10 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       updateFooterGeometry();
     };
     const details = /* @__PURE__ */ new Map();
+    const emblemPool = (set) => {
+      const detail = details.get(set.id);
+      return detail?.pool?.items ?? detail?.progress?.rows ?? [];
+    };
     const comparisonViews = /* @__PURE__ */ new Map();
     const overviewCache = /* @__PURE__ */ new Map();
     const planCache = /* @__PURE__ */ new Map();
@@ -28261,6 +28281,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         if (changed) invalidateJoint("\u76EE\u6807\u6750\u6599\u6216\u62A5\u4EF7\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u751F\u6210\u65B9\u6848\u3002");
         renderJoint();
         renderSets();
+        refreshCategoryEmblems();
         updateCategoryScores({ enqueue: true });
         const currentSet = result.catalog.categories.flatMap((category) => category.sets).find((row) => row.id === set.id);
         if (currentSet && !jointMode) {
@@ -28323,8 +28344,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         const card = add3(list3, "article", "", "gallery-set");
         card.dataset.setId = set.id;
         const title = add3(card, "div", "", "gallery-set-title");
-        const configuredIcons = assets?.set?.(set.name, category, set, details.get(set.id)?.pool?.items ?? []);
-        const titleIcons = Array.isArray(configuredIcons) && configuredIcons.length ? configuredIcons : ["leagues", "rarities"].includes(category.slug) ? [] : details.get(set.id)?.pool?.items?.slice(0, 3).map((item2) => asset("club", item2.clubEaId)) ?? [];
+        const items = emblemPool(set);
+        const configuredIcons = assets?.set?.(set.name, category, set, items);
+        const titleIcons = Array.isArray(configuredIcons) && configuredIcons.length ? configuredIcons : ["leagues", "rarities"].includes(category.slug) ? [] : items.slice(0, 3).map((item2) => asset("club", item2.clubEaId));
         const iconBox = add3(title, "span", "", "gallery-set-icons");
         const iconKind = category.slug === "leagues" ? "league" : category.slug === "rarities" ? "rarity" : "club";
         const candidates = (Array.isArray(titleIcons) ? titleIcons : [titleIcons]).map((value) => typeof value === "string" && value.startsWith("https://") ? value : asset(iconKind, value)).filter(Boolean);
@@ -28333,7 +28355,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
           chosen = { key: JSON.stringify(candidates), src: selectGallerySetIcon(candidates) };
           setIconSelections.set(set.id, chosen);
         }
-        setEmblem(iconBox, chosen.src, set.name);
+        showEmblems(iconBox, chosen.src ? [chosen.src] : [], candidates, set.name, "gallery-set-icon", iconKind);
         add3(title, "h4", set.name).title = set.name;
         const watch = add3(title, "button", jointTargets.has(set.id) ? "\u2605" : "\u2606", "gallery-watch");
         watch.type = "button";
@@ -28411,6 +28433,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       renderJoint();
       renderSets();
       updateCategoryScores();
+      refreshCategoryEmblems();
       if (selectedChanged && !activePlans && !foregroundSync && !jointMode && selectedSetId != null && details.has(selectedSetId)) {
         const set = result?.catalog?.categories.flatMap((category) => category.sets).find((row) => row.id === selectedSetId);
         if (set) renderSetDetail(details.get(selectedSetId), set);
@@ -28527,6 +28550,37 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       event.preventDefault();
       sync?.stop();
     });
+    const renderCategoryEmblems = (box, row, leagueSets) => {
+      const icons = assets?.category?.(row.slug, row.name, row.sets, leagueSets, emblemPool) ?? [];
+      const candidates = (Array.isArray(icons) ? icons : [icons]).filter((src) => typeof src === "string" && src.startsWith("https://"));
+      const key2 = JSON.stringify([row.id, candidates]);
+      if (box.dataset.iconKey === key2) return;
+      box.dataset.iconKey = key2;
+      if (!categoryIconSelections.has(key2)) {
+        if (categoryIconSelections.size >= 256) categoryIconSelections.clear();
+        categoryIconSelections.set(key2, selectGalleryCategoryIcons(candidates));
+      }
+      box.replaceChildren();
+      showEmblems(box, categoryIconSelections.get(key2), candidates, row.name, "gallery-category-icon", row.slug === "rarities" ? "rarity" : "league");
+    };
+    let emblemRequest;
+    const refreshCategoryEmblems = () => {
+      const categories = result?.catalog?.categories ?? [];
+      const leagueSets = categories.find((row) => row.slug === "leagues")?.sets ?? [];
+      for (const button of node("gallery-categories").children) {
+        const row = categories.find((candidate) => candidate.id === button.dataset.categoryId);
+        if (row) renderCategoryEmblems(button.querySelector(".gallery-category-icons"), row, leagueSets);
+      }
+      const pending4 = assets?.loadMissingRarities?.();
+      if (pending4 && pending4 !== emblemRequest) {
+        emblemRequest = pending4;
+        pending4.then((loaded) => {
+          if (!loaded || disposed || !active) return;
+          refreshCategoryEmblems();
+          if (result?.catalog?.categories.find((row) => row.id === categoryId)?.slug === "rarities") renderSets();
+        });
+      }
+    };
     const render = (value) => {
       if (disposed) return;
       const previous = result;
@@ -28603,14 +28657,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       for (const row of orderGalleryCategories(catalog.categories)) {
         const button = add3(buttons, "button");
         const top = add3(button, "span", "", "gallery-category-top");
-        const iconsBox = add3(top, "span", "", "gallery-category-icons");
-        const icons = assets?.category?.(row.slug, row.name, row.sets) ?? [];
-        const iconKey = JSON.stringify([row.id, icons]);
-        if (!categoryIconSelections.has(iconKey)) {
-          if (categoryIconSelections.size >= 256) categoryIconSelections.clear();
-          categoryIconSelections.set(iconKey, selectGalleryCategoryIcons(Array.isArray(icons) ? icons : [icons]));
-        }
-        for (const src of categoryIconSelections.get(iconKey)) image(iconsBox, src, row.name, "gallery-category-icon");
+        add3(top, "span", "", "gallery-category-icons");
         add3(top, "span", `${row.sets.length} \u4E2A\u96C6\u5408`, "gallery-category-count");
         renderRewardSummary(top, row.sets, "gallery-category-rewards");
         add3(button, "strong", row.name, "gallery-category-name");
@@ -28624,6 +28671,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
           renderSets();
         });
       }
+      refreshCategoryEmblems();
       renderSets();
       updateCategoryScores({ enqueue: true });
       updateSyncButton();
@@ -55217,7 +55265,7 @@ ${detail.join(" \xB7 ")}`;
     lockManager: unsafeWindow.navigator.locks,
     liveEnabled: true
   };
-  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.135" });
+  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.136" });
   var bootFailures = [];
   var safeBoot = (label, action, fallback = null) => {
     try {
@@ -55254,68 +55302,92 @@ ${detail.join(" \xB7 ")}`;
       try {
         const value = Number(id16), util = unsafeWindow.AssetLocationUtils;
         const type = util?.FILTER?.[String(kind).toUpperCase()];
-        return Number.isSafeInteger(value) && value > 0 && type ? util.getFilterImage(type, value) : "";
+        return Number.isSafeInteger(value) && value > 0 && type ? galleryAssetUrl(util.getFilterImage(type, value)) : "";
       } catch {
         return "";
       }
     },
-    club: (id16) => {
-      try {
-        const u = unsafeWindow.AssetLocationUtils;
-        return u?.getFilterImage(u.FILTER.CLUB, Number(id16)) || "";
-      } catch {
-        return "";
-      }
-    },
-    league: (id16) => {
-      try {
-        const u = unsafeWindow.AssetLocationUtils;
-        return u?.getFilterImage(u.FILTER.LEAGUE, Number(id16)) || "";
-      } catch {
-        return "";
-      }
-    },
+    club: (id16) => galleryAssets.filter("CLUB", id16),
+    league: (id16) => galleryAssets.filter("LEAGUE", id16),
     rarity: (id16) => {
       try {
-        const rarity = unsafeWindow.repositories?.Rarity?.get?.(Number(id16));
+        const rarity = galleryRarityDefinition(Number(id16));
+        if (!rarity) return "";
         const u = unsafeWindow.AssetLocationUtils;
-        if (!rarity || typeof u?.getShellUri !== "function") return "";
+        if (typeof u?.getShellUri !== "function") return "";
         const size = unsafeWindow.ItemViewSize?.LARGE;
         const tier = rarity.levels ? unsafeWindow.ItemRatingTier?.GOLD : unsafeWindow.ItemRatingTier?.NONE;
-        if (size == null || tier == null || typeof rarity.getGuid !== "function") return "";
-        return u.getShellUri(size, 1, Number(rarity.id ?? id16), tier, rarity.getGuid()) || "";
+        if (size == null || tier == null) return "";
+        const guid = typeof rarity.getGuid === "function" ? rarity.getGuid() : rarity.guid;
+        return galleryAssetUrl(u.getShellUri(size, 1, Number(id16), tier, guid));
       } catch {
         return "";
       }
     },
     tier: (name2) => {
       try {
-        const rarity = unsafeWindow.repositories?.Rarity?.get?.(1);
+        const rarity = galleryRarityDefinition(1);
         const tier = unsafeWindow.ItemRatingTier?.[name2];
-        return rarity && tier != null && typeof rarity.getGuid === "function" ? unsafeWindow.AssetLocationUtils?.getShellUri(unsafeWindow.ItemViewSize?.LARGE, 1, 1, tier, rarity.getGuid()) || "" : "";
+        return rarity && tier != null ? galleryAssetUrl(unsafeWindow.AssetLocationUtils?.getShellUri(unsafeWindow.ItemViewSize?.LARGE, 1, 1, tier, rarity.getGuid?.() ?? rarity.guid)) : "";
       } catch {
         return "";
       }
     },
-    nation: (id16) => {
-      try {
-        const u = unsafeWindow.AssetLocationUtils;
-        return u?.getFilterImage(u.FILTER.NATION, Number(id16)) || "";
-      } catch {
-        return "";
-      }
+    nation: (id16) => galleryAssets.filter("NATION", id16),
+    loadMissingRarities: () => {
+      if (galleryRarityRequest) return galleryRarityRequest;
+      if (!galleryNeedsRarityDefinitions || Date.now() < galleryRarityRetryAt) return null;
+      const uri = galleryAssetUrl(unsafeWindow.AssetLocationUtils?.getRarityFileUri?.());
+      if (typeof unsafeWindow.fetch !== "function" || !uri.startsWith("https://www.ea.com/") || !uri.endsWith("/futcompitemraritytunables.json")) return null;
+      galleryRarityRequest = (async () => {
+        const response = await unsafeWindow.fetch(uri, { credentials: "omit", redirect: "error" });
+        if (!response.ok) return false;
+        const { rarities } = await response.json();
+        const oldSize = galleryPublicRarities.size;
+        for (const row of rarities) if (Number.isSafeInteger(row?.id) && typeof row.guid === "string" && row.guid) {
+          galleryPublicRarities.set(row.id, { guid: row.guid, levels: row.levels });
+        }
+        galleryNeedsRarityDefinitions = false;
+        return galleryPublicRarities.size > oldSize;
+      })().catch(() => false).finally(() => {
+        galleryRarityRequest = null;
+        galleryRarityRetryAt = Date.now() + 3e5;
+      });
+      return galleryRarityRequest;
     },
-    category: (slug2, name2 = "", sets2 = []) => {
-      const key2 = `${String(slug2 ?? "")} ${String(name2 ?? "")}`.toLocaleLowerCase();
-      const rarityCategory = key2.includes("rarit");
-      if (rarityCategory) return [...new Set(sets2.flatMap((set) => galleryAssets.set(set.name, { slug: "rarities" }, set)))];
-      const ids2 = key2.includes("england") || key2.includes("premier") || key2.includes("wsl") ? [13, 2216] : key2.includes("spain") || key2.includes("laliga") || key2.includes("liga-f") || key2.includes("la-liga") ? [53, 2222] : key2.includes("germany") || key2.includes("bundesliga") ? [19, 2215] : key2.includes("france") || key2.includes("ligue") || key2.includes("arkema") ? [16, 2218] : key2.includes("italy") || key2.includes("serie-a") || key2.includes("serie a") ? [31] : key2.includes("nwsl") || key2.includes("national-women") || key2.includes("national women's") ? [2221] : key2.includes("mls") ? [39] : key2.includes("roshn") || key2.includes("saudi") ? [350] : key2.includes("leagues") || key2 === "league" ? [13, 53, 19, 2215, 16, 31] : [];
-      return ids2.map((id16) => rarityCategory ? galleryAssets.rarity(id16) : galleryAssets.league(id16)).filter(Boolean);
+    category: (slug2, name2 = "", sets2 = [], leagueSets = [], itemsFor = () => []) => {
+      if ((slug2 === "rarities" || slug2 === "leagues") && sets2.length) {
+        return [...new Set(sets2.flatMap((set) => galleryAssets.set(set.name, { slug: slug2 }, set, itemsFor(set))))];
+      }
+      const groups = {
+        england: [13, 2216],
+        "premier-league": [13, 2216],
+        spain: [53, 2222],
+        laliga: [53, 2222],
+        germany: [19, 2215],
+        bundesliga: [19, 2215],
+        france: [16, 2218],
+        "ligue-1": [16, 2218],
+        italy: [31],
+        "serie-a": [31],
+        leagues: [13, 53, 19, 2215, 16, 31]
+      };
+      if (Object.hasOwn(groups, slug2)) return groups[slug2].map(galleryAssets.league).filter(Boolean);
+      if (slug2 === "rarities") return [];
+      const icons = (name2 || slug2).split("/").flatMap((part) => {
+        const key2 = galleryAssetName(part);
+        const linked = leagueSets.find((set) => galleryAssetName(set.name) === key2 || galleryAssetName(set.slug) === key2);
+        return galleryAssets.set(part, { slug: "leagues" }, linked ?? { slug: slug2 }, linked ? itemsFor(linked) : []);
+      });
+      if (icons.length) return [...new Set(icons)];
+      const observed = /* @__PURE__ */ new Set();
+      for (const set of sets2) for (const item2 of itemsFor(set)) if (item2.leagueEaId > 0) observed.add(item2.leagueEaId);
+      return [...observed].map(galleryAssets.league).filter(Boolean);
     },
     set: (name2, category = {}, set = {}, pool = []) => {
       try {
         const kind = category.slug === "leagues" ? "LEAGUE" : category.slug === "rarities" ? "RARITY" : "CLUB";
-        const idsFor = (values8) => [...new Set((values8 ?? []).map(Number))].filter((id16) => Number.isSafeInteger(id16) && id16 > 0);
+        const idsFor = (values8) => [...new Set((values8 ?? []).filter((id16) => id16 != null && id16 !== "").map(Number))].filter((id16) => Number.isSafeInteger(id16) && (kind === "RARITY" ? id16 >= 0 : id16 > 0));
         const explicit = idsFor(set.conditions?.[kind === "LEAGUE" ? "leagues" : kind === "RARITY" ? "rareflags" : "clubs"]);
         if (kind === "RARITY" && (set.slug === "holographics" || set.conditions?.holo === true)) {
           return [galleryAssets.rarity(12)].filter(Boolean);
@@ -55335,9 +55407,13 @@ ${detail.join(" \xB7 ")}`;
             bundesliga: [19],
             "frauen-bundesliga": [2215],
             "roshn-saudi-pro-league": [350],
+            "roshn-saudi-league": [350],
             mls: [39],
             nwsl: [2221],
-            "national-women-s-soccer-league": [2221]
+            "national-women-s-soccer-league": [2221],
+            "liga-portugal": [308],
+            "trendyol-super-lig": [68],
+            "liga-bbva-mx": [341]
           };
           const rarityIds = {
             totw: [3, 19],
@@ -55347,24 +55423,35 @@ ${detail.join(" \xB7 ")}`;
             "ultimate-scream": [151, 168],
             "hall-of-fut": [10, 9],
             "squad-foundations": [87],
-            "season-1": [150, 22, 71]
+            "season-1": [150, 22, 71],
+            barclaysmen: [17, 18, 21]
           };
-          const known = (kind === "LEAGUE" ? leagueIds : rarityIds)[set.slug];
-          const field = kind === "LEAGUE" ? "leagueEaId" : "rarityEaId";
-          const observed = idsFor(pool.map((item2) => item2[field]));
-          const uniform = observed.length === 1 && pool.every((item2) => Number(item2[field]) === observed[0]);
-          let loaded = [];
-          if (kind === "LEAGUE") {
-            const rows2 = unsafeWindow.factories?.DataProvider?.getLeagueDP?.() ?? unsafeWindow.repositories?.League?.getAll?.() ?? [];
-            const normalize3 = (value) => String(value ?? "").toLocaleLowerCase().replace(/[.'’_-]+/g, " ").replace(/\s+/g, " ").trim();
-            const wanted = normalize3(set.slug), nameValue = normalize3(name2);
-            loaded = (Array.isArray(rows2) ? rows2 : Object.values(rows2)).filter((row) => {
-              const rowName = normalize3(row?.label ?? row?.name ?? row?.sortName);
-              return rowName === nameValue || rowName === wanted;
-            }).map((row) => Number(row?.id ?? row?.leagueId ?? row?.eaId)).filter((id16) => Number.isSafeInteger(id16) && id16 > 0);
+          const aliases = kind === "LEAGUE" ? leagueIds : rarityIds;
+          const keys2 = [galleryAssetName(set.slug), galleryAssetName(name2)].filter(Boolean);
+          const known = keys2.find((key2) => Object.hasOwn(aliases, key2));
+          if (known) return aliases[known].map(kind === "LEAGUE" ? galleryAssets.league : galleryAssets.rarity).filter(Boolean);
+          if (kind === "RARITY") {
+            const observed = idsFor(pool.map((item2) => item2.rarityEaId));
+            if (observed.length) return observed.map(galleryAssets.rarity).filter(Boolean);
+            const rows2 = unsafeWindow.repositories?.Rarity?.values?.() ?? [];
+            const names = Array.from(rows2).filter((row) => keys2.includes(galleryAssetName(
+              unsafeWindow.services?.Localization?.localize?.(`item.raretype${row.id}`)
+            )));
+            return names.map((row) => galleryAssets.rarity(row.id)).filter(Boolean);
           }
-          const ids3 = known ?? (loaded.length ? [...new Set(loaded)] : uniform ? observed : []);
-          return ids3.map((id16) => kind === "RARITY" ? galleryAssets.rarity(id16) : galleryAssets.filter(kind, id16)).filter(Boolean);
+          for (const read of [
+            () => unsafeWindow.repositories?.TeamConfig?.getLeagues?.(),
+            () => unsafeWindow.factories?.DataProvider?.getLeagueDP?.(),
+            () => unsafeWindow.repositories?.League?.getAll?.()
+          ]) {
+            const rows2 = read();
+            if (!rows2) continue;
+            const loaded = Array.from(rows2.values?.() ?? Object.values(rows2)).filter((row) => [row?.name, row?.label, row?.sortName].some((value) => value && keys2.includes(galleryAssetName(value))));
+            const ids3 = idsFor(loaded.map((row) => row.id ?? row.leagueId ?? row.eaId));
+            if (ids3.length) return ids3.map(galleryAssets.league).filter(Boolean);
+          }
+          const first = pool[0]?.leagueEaId;
+          return first > 0 && pool.every((item2) => item2.leagueEaId === first) ? [galleryAssets.league(first)].filter(Boolean) : [];
         }
         const raw = unsafeWindow.repositories?.TeamConfig?.getTeams?.() ?? [];
         const teams = Array.isArray(raw) ? raw : raw && typeof raw[Symbol.iterator] === "function" ? [...raw] : Object.values(raw);
@@ -55379,6 +55466,23 @@ ${detail.join(" \xB7 ")}`;
       }
     }
   });
+  var galleryPublicRarities = /* @__PURE__ */ new Map();
+  var galleryNeedsRarityDefinitions = false;
+  var galleryRarityRetryAt = 0;
+  var galleryRarityRequest = null;
+  function galleryRarityDefinition(id16) {
+    const definition2 = unsafeWindow.repositories?.Rarity?.get?.(id16) ?? galleryPublicRarities.get(id16);
+    if (!definition2) galleryNeedsRarityDefinitions = true;
+    return definition2;
+  }
+  function galleryAssetUrl(path) {
+    if (typeof path !== "string") return "";
+    if (path.startsWith("https://")) return path;
+    return /^[a-f\d-]+\/20\d\d\/fut\//i.test(path) ? `https://www.ea.com/ea-sports-fc/ultimate-team/web-app/content/${path}` : "";
+  }
+  function galleryAssetName(value) {
+    return String(value ?? "").normalize("NFKD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase().replace(/\s*\([a-z]{2,4} \d+\)\s*$/, "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
+  }
   var galleryPrices = (id16) => readCachedGalleryPrice(unsafeWindow, id16);
   var galleryTransport = createFc27GalleryTransport(GM_xmlhttpRequest, { diagnosticLog });
   var publicPrices = createFc27PublicPrices({
@@ -55632,8 +55736,8 @@ ${detail.join(" \xB7 ")}`;
   var acceptancePanel = safeBoot("acceptance-panel", () => mountFc27AcceptancePanel({
     document: unsafeWindow.document,
     hostId: "fcat-fc27-production",
-    title: `FC Automation Tool ${"27.0.135"}`,
-    version: "27.0.135",
+    title: `FC Automation Tool ${"27.0.136"}`,
+    version: "27.0.136",
     liveEnabled: dependencies.liveEnabled,
     galleryCatalog,
     galleryAccountScope: galleryProgress.scope,

@@ -120,59 +120,82 @@ const galleryAssets = Object.freeze({
   filter: (kind, id) => {
     try { const value = Number(id), util = unsafeWindow.AssetLocationUtils;
       const type = util?.FILTER?.[String(kind).toUpperCase()];
-      return Number.isSafeInteger(value) && value > 0 && type ? util.getFilterImage(type, value) : '';
+      return Number.isSafeInteger(value) && value > 0 && type ? galleryAssetUrl(util.getFilterImage(type, value)) : '';
     } catch { return ''; }
   },
-  club: id => { try { const u = unsafeWindow.AssetLocationUtils; return u?.getFilterImage(u.FILTER.CLUB, Number(id)) || ''; } catch { return ''; } },
-  league: id => { try { const u = unsafeWindow.AssetLocationUtils; return u?.getFilterImage(u.FILTER.LEAGUE, Number(id)) || ''; } catch { return ''; } },
+  club: id => galleryAssets.filter('CLUB', id),
+  league: id => galleryAssets.filter('LEAGUE', id),
   rarity: id => {
     try {
-      const rarity = unsafeWindow.repositories?.Rarity?.get?.(Number(id));
+      const rarity = galleryRarityDefinition(Number(id));
+      if (!rarity) return '';
       const u = unsafeWindow.AssetLocationUtils;
-      if (!rarity || typeof u?.getShellUri !== 'function') return '';
+      if (typeof u?.getShellUri !== 'function') return '';
       // Enhancer Qce/getItemShell: player shell, large size, rarity tier/guid.
       const size = unsafeWindow.ItemViewSize?.LARGE;
       const tier = rarity.levels ? unsafeWindow.ItemRatingTier?.GOLD : unsafeWindow.ItemRatingTier?.NONE;
-      if (size == null || tier == null || typeof rarity.getGuid !== 'function') return '';
-      return u.getShellUri(size, 1, Number(rarity.id ?? id), tier, rarity.getGuid()) || '';
+      if (size == null || tier == null) return '';
+      const guid = typeof rarity.getGuid === 'function' ? rarity.getGuid() : rarity.guid;
+      return galleryAssetUrl(u.getShellUri(size, 1, Number(id), tier, guid));
     } catch { return ''; }
   },
   tier: name => {
     try {
       // Enhancer a3t: a standard rare shell with the requested rating tier.
-      const rarity = unsafeWindow.repositories?.Rarity?.get?.(1);
+      const rarity = galleryRarityDefinition(1);
       const tier = unsafeWindow.ItemRatingTier?.[name];
-      return rarity && tier != null && typeof rarity.getGuid === 'function'
-        ? unsafeWindow.AssetLocationUtils?.getShellUri(unsafeWindow.ItemViewSize?.LARGE, 1, 1, tier, rarity.getGuid()) || '' : '';
+      return rarity && tier != null
+        ? galleryAssetUrl(unsafeWindow.AssetLocationUtils?.getShellUri(unsafeWindow.ItemViewSize?.LARGE, 1, 1, tier, rarity.getGuid?.() ?? rarity.guid)) : '';
     } catch { return ''; }
   },
-  nation: id => { try { const u = unsafeWindow.AssetLocationUtils; return u?.getFilterImage(u.FILTER.NATION, Number(id)) || ''; } catch { return ''; } },
-  category: (slug, name = '', sets = []) => {
-    const key = `${String(slug ?? '')} ${String(name ?? '')}`.toLocaleLowerCase();
-    const rarityCategory = key.includes('rarit');
-    if (rarityCategory) return [...new Set(sets.flatMap(set => galleryAssets.set(set.name, { slug: 'rarities' }, set)))];
-    const ids = key.includes('england') || key.includes('premier') || key.includes('wsl')
-      ? [13, 2216]
-      : key.includes('spain') || key.includes('laliga') || key.includes('liga-f') || key.includes('la-liga')
-        ? [53, 2222]
-      : key.includes('germany') || key.includes('bundesliga') ? [19, 2215]
-          : key.includes('france') || key.includes('ligue') || key.includes('arkema') ? [16, 2218]
-            : key.includes('italy') || key.includes('serie-a') || key.includes('serie a') ? [31]
-              : key.includes('nwsl') || key.includes('national-women') || key.includes("national women's") ? [2221]
-                : key.includes('mls') ? [39]
-                  : key.includes('roshn') || key.includes('saudi') ? [350]
-              : key.includes('leagues') || key === 'league' ? [13, 53, 19, 2215, 16, 31]
-                : [];
-    // Enhancer uses the rendered player shell for rarity/foil icons (Qce),
-    // while league categories use the EA filter emblem route.
-    return ids.map(id => rarityCategory ? galleryAssets.rarity(id) : galleryAssets.league(id)).filter(Boolean);
+  nation: id => galleryAssets.filter('NATION', id),
+  loadMissingRarities: () => {
+    if (galleryRarityRequest) return galleryRarityRequest;
+    if (!galleryNeedsRarityDefinitions || Date.now() < galleryRarityRetryAt) return null;
+    const uri = galleryAssetUrl(unsafeWindow.AssetLocationUtils?.getRarityFileUri?.());
+    if (typeof unsafeWindow.fetch !== 'function' || !uri.startsWith('https://www.ea.com/') || !uri.endsWith('/futcompitemraritytunables.json')) return null;
+    // Only fetch the public presentation metadata when EA's in-memory definitions
+    // are missing. Never construct a promotional shell with a guessed GUID.
+    galleryRarityRequest = (async () => {
+      const response = await unsafeWindow.fetch(uri, { credentials: 'omit', redirect: 'error' });
+      if (!response.ok) return false;
+      const { rarities } = await response.json();
+      const oldSize = galleryPublicRarities.size;
+      for (const row of rarities) if (Number.isSafeInteger(row?.id) && typeof row.guid === 'string' && row.guid) {
+        galleryPublicRarities.set(row.id, { guid: row.guid, levels: row.levels });
+      }
+      galleryNeedsRarityDefinitions = false;
+      return galleryPublicRarities.size > oldSize;
+    })().catch(() => false).finally(() => { galleryRarityRequest = null; galleryRarityRetryAt = Date.now() + 300000; });
+    return galleryRarityRequest;
+  },
+  category: (slug, name = '', sets = [], leagueSets = [], itemsFor = () => []) => {
+    if ((slug === 'rarities' || slug === 'leagues') && sets.length) {
+      return [...new Set(sets.flatMap(set => galleryAssets.set(set.name, { slug }, set, itemsFor(set))))];
+    }
+    // Some league home tiles explicitly represent both men's and women's competitions.
+    const groups = { england: [13, 2216], 'premier-league': [13, 2216], spain: [53, 2222], laliga: [53, 2222],
+      germany: [19, 2215], bundesliga: [19, 2215], france: [16, 2218], 'ligue-1': [16, 2218],
+      italy: [31], 'serie-a': [31], leagues: [13, 53, 19, 2215, 16, 31] };
+    if (Object.hasOwn(groups, slug)) return groups[slug].map(galleryAssets.league).filter(Boolean);
+    if (slug === 'rarities') return [];
+    const icons = (name || slug).split('/').flatMap(part => {
+      const key = galleryAssetName(part);
+      const linked = leagueSets.find(set => galleryAssetName(set.name) === key || galleryAssetName(set.slug) === key);
+      return galleryAssets.set(part, { slug: 'leagues' }, linked ?? { slug }, linked ? itemsFor(linked) : []);
+    });
+    if (icons.length) return [...new Set(icons)];
+    const observed = new Set();
+    for (const set of sets) for (const item of itemsFor(set)) if (item.leagueEaId > 0) observed.add(item.leagueEaId);
+    return [...observed].map(galleryAssets.league).filter(Boolean);
   },
   set: (name, category = {}, set = {}, pool = []) => {
     try {
       // Enhancer exe/gPt uses the set's filter kind, not an arbitrary club
       // from its players. Public catalogue aliases bridge FUT.GG's missing IDs.
       const kind = category.slug === 'leagues' ? 'LEAGUE' : category.slug === 'rarities' ? 'RARITY' : 'CLUB';
-      const idsFor = values => [...new Set((values ?? []).map(Number))].filter(id => Number.isSafeInteger(id) && id > 0);
+      const idsFor = values => [...new Set((values ?? []).filter(id => id != null && id !== '').map(Number))]
+        .filter(id => Number.isSafeInteger(id) && (kind === 'RARITY' ? id >= 0 : id > 0));
       const explicit = idsFor(set.conditions?.[kind === 'LEAGUE' ? 'leagues' : kind === 'RARITY' ? 'rareflags' : 'clubs']);
       if (kind === 'RARITY' && (set.slug === 'holographics' || set.conditions?.holo === true)) {
         return [galleryAssets.rarity(12)].filter(Boolean); // Enhancer foil: Qce(12).
@@ -183,26 +206,34 @@ const galleryAssets = Object.freeze({
         const leagueIds = { 'premier-league': [13], 'barclays-wsl': [2216], 'ligue-1-mcdonalds': [16], 'ligue-1-mcdonald-s': [16],
           'arkema-pl': [2218], 'laliga-ea-sports': [53], 'liga-f-moeve': [2222],
           'serie-a-enilive': [31], bundesliga: [19], 'frauen-bundesliga': [2215],
-          'roshn-saudi-pro-league': [350], mls: [39], nwsl: [2221], 'national-women-s-soccer-league': [2221] };
+          'roshn-saudi-pro-league': [350], 'roshn-saudi-league': [350], mls: [39], nwsl: [2221], 'national-women-s-soccer-league': [2221],
+          'liga-portugal': [308], 'trendyol-super-lig': [68], 'liga-bbva-mx': [341] };
         const rarityIds = { totw: [3, 19], heroes: [72], icons: [12, 160],
           potm: [86, 42, 177, 114, 79, 43], 'ultimate-scream': [151, 168], 'hall-of-fut': [10, 9],
-          'squad-foundations': [87], 'season-1': [150, 22, 71] };
-        const known = (kind === 'LEAGUE' ? leagueIds : rarityIds)[set.slug];
-        const field = kind === 'LEAGUE' ? 'leagueEaId' : 'rarityEaId';
-        const observed = idsFor(pool.map(item => item[field]));
-        const uniform = observed.length === 1 && pool.every(item => Number(item[field]) === observed[0]);
-        let loaded = [];
-        if (kind === 'LEAGUE') {
-          const rows = unsafeWindow.factories?.DataProvider?.getLeagueDP?.() ?? unsafeWindow.repositories?.League?.getAll?.() ?? [];
-          const normalize = value => String(value ?? '').toLocaleLowerCase().replace(/[.'’_-]+/g, ' ').replace(/\s+/g, ' ').trim();
-          const wanted = normalize(set.slug), nameValue = normalize(name);
-          loaded = (Array.isArray(rows) ? rows : Object.values(rows)).filter(row => {
-            const rowName = normalize(row?.label ?? row?.name ?? row?.sortName);
-            return rowName === nameValue || rowName === wanted;
-          }).map(row => Number(row?.id ?? row?.leagueId ?? row?.eaId)).filter(id => Number.isSafeInteger(id) && id > 0);
+          'squad-foundations': [87], 'season-1': [150, 22, 71], barclaysmen: [17, 18, 21] };
+        const aliases = kind === 'LEAGUE' ? leagueIds : rarityIds;
+        const keys = [galleryAssetName(set.slug), galleryAssetName(name)].filter(Boolean);
+        const known = keys.find(key => Object.hasOwn(aliases, key));
+        if (known) return aliases[known].map(kind === 'LEAGUE' ? galleryAssets.league : galleryAssets.rarity).filter(Boolean);
+        if (kind === 'RARITY') {
+          const observed = idsFor(pool.map(item => item.rarityEaId));
+          if (observed.length) return observed.map(galleryAssets.rarity).filter(Boolean);
+          const rows = unsafeWindow.repositories?.Rarity?.values?.() ?? [];
+          const names = Array.from(rows).filter(row => keys.includes(galleryAssetName(
+            unsafeWindow.services?.Localization?.localize?.(`item.raretype${row.id}`))));
+          return names.map(row => galleryAssets.rarity(row.id)).filter(Boolean);
         }
-        const ids = known ?? (loaded.length ? [...new Set(loaded)] : uniform ? observed : []);
-        return ids.map(id => kind === 'RARITY' ? galleryAssets.rarity(id) : galleryAssets.filter(kind, id)).filter(Boolean);
+        for (const read of [() => unsafeWindow.repositories?.TeamConfig?.getLeagues?.(),
+          () => unsafeWindow.factories?.DataProvider?.getLeagueDP?.(), () => unsafeWindow.repositories?.League?.getAll?.()]) {
+          const rows = read();
+          if (!rows) continue;
+          const loaded = Array.from(rows.values?.() ?? Object.values(rows)).filter(row =>
+            [row?.name, row?.label, row?.sortName].some(value => value && keys.includes(galleryAssetName(value))));
+          const ids = idsFor(loaded.map(row => row.id ?? row.leagueId ?? row.eaId));
+          if (ids.length) return ids.map(galleryAssets.league).filter(Boolean);
+        }
+        const first = pool[0]?.leagueEaId;
+        return first > 0 && pool.every(item => item.leagueEaId === first) ? [galleryAssets.league(first)].filter(Boolean) : [];
       }
       const raw = unsafeWindow.repositories?.TeamConfig?.getTeams?.() ?? [];
       const teams = Array.isArray(raw) ? raw
@@ -222,6 +253,23 @@ const galleryAssets = Object.freeze({
     } catch { return []; }
   },
 });
+const galleryPublicRarities = new Map();
+let galleryNeedsRarityDefinitions = false, galleryRarityRetryAt = 0, galleryRarityRequest = null;
+function galleryRarityDefinition(id) {
+  const definition = unsafeWindow.repositories?.Rarity?.get?.(id) ?? galleryPublicRarities.get(id);
+  if (!definition) galleryNeedsRarityDefinitions = true;
+  return definition;
+}
+function galleryAssetUrl(path) {
+  if (typeof path !== 'string') return '';
+  if (path.startsWith('https://')) return path;
+  // Before login EA can return its season content key without the CDN base.
+  return /^[a-f\d-]+\/20\d\d\/fut\//i.test(path) ? `https://www.ea.com/ea-sports-fc/ultimate-team/web-app/content/${path}` : '';
+}
+function galleryAssetName(value) {
+  return String(value ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/\s*\([a-z]{2,4} \d+\)\s*$/, '').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
+}
 // Presentation only: use a price already loaded by FSU. Gallery never
 // triggers one price request per card and missing cache entries stay unknown.
 const galleryPrices = id => readCachedGalleryPrice(unsafeWindow, id);

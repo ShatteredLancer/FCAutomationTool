@@ -114,6 +114,10 @@ export async function exerciseGalleryCatalog(context, directory) {
     console.log('Offline Gallery catalogue smoke passed: navigation, source, fallback, unknown progress, no EA/HTTP calls.');
 
     await page.evaluate(() => globalThis.galleryPanel.close());
+    // Serve the fixture emblems locally. The separate image-error smoke covers missing artwork.
+    await page.route(/^https:\/\/www\.ea\.com\/assets\/(club|league)\/\d+\.png$/, route => route.fulfill({
+      contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQWQAAAAASUVORK5CYII=', 'base64'),
+    }));
     const progress = mergeGalleryAccountProgress(normalizeGalleryPool('futgg', futggGalleryPool(), 30), {
       conceptItems: [{definitionId:900001,isCollected:true,gradingScore:100},{definitionId:900002,isCollected:false}],
       // Keep the second version genuinely missing for the selection smoke;

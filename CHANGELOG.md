@@ -5,6 +5,10 @@ All notable user-facing changes are documented here. This project follows
 
 ## [Unreleased]
 
+## [27.0.136] - 2026-12-06
+
+- Gallery 为葡超、土超、墨超和 Barclaysmen 显示 EA 官方图标。新集合按目录条件、EA 数据和已同步卡池识别图标，图片暂缺时显示集合简称。
+
 ## [27.0.135] - 2026-11-30
 
 - 积分 SBC 恢复后按已确认积分裁减最后一批，只贡献达标所需的卡。多余卡保留在库存，原支出、限价和交易核对不变。
