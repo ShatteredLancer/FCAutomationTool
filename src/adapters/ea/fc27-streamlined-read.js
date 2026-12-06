@@ -48,12 +48,74 @@ export function locateFc27StreamlinedPage(root) {
             || !integer(challenge.id, 1) || !integer(set.id, 1)) return null;
         const anchor = work.getView?.()?.getRootElement?.();
         if (!anchor?.isConnected || anchor.ownerDocument !== root.document) return null;
-        return { controller, vm, challenge, set, anchor, setId: set.id, challengeId: challenge.id };
+        const page = { controller, vm, challenge, set, anchor, setId: set.id, challengeId: challenge.id };
+        // A Set may contain several independent One Click challenges.  Keep
+        // this metadata separate from the executable challenge contract: the
+        // solver and journal must still bind to exactly one challengeId.
+        try { page.setOverview = projectFc27StreamlinedSetOverview(page); } catch { page.setOverview = null; }
+        return page;
       }
       controller = ownData(controller, 'currentController');
     }
   } catch { /* Native page not ready. */ }
   return null;
+}
+
+const text = value => typeof value === 'string' && value.length <= 160
+  && !/[\u0000-\u001f]/.test(value) ? value : null;
+
+function projectStreamlinedChild(challenge, setId, currentId) {
+  const id = ownData(challenge, 'id');
+  // Nested EA challenge VMs may omit setId; the parent collection establishes
+  // scope. A present setId must still match the parent.
+  const childSetId = ownData(challenge, 'setId');
+  if (!integer(id, 1) || childSetId != null && childSetId !== setId) return null;
+  const target = ownData(challenge, 'scoreRequirement');
+  const submitted = ownData(challenge, 'submittedScore');
+  const status = text(ownData(challenge, 'status')) ?? text(ownData(challenge, 'state'));
+  const name = text(ownData(challenge, 'name')) ?? `Challenge ${id}`;
+  const completed = status === 'COMPLETED' || status === 'COMPLETE'
+    || integer(target, 1) && integer(submitted) && submitted >= target;
+  return { id, setId, name, status, targetScore: integer(target, 1, 1e9) ? target : null,
+    submittedScore: integer(submitted, 0, 1e9) ? submitted : null,
+    remainingScore: integer(target, 1, 1e9) && integer(submitted, 0, 1e9)
+      ? Math.max(0, target - submitted) : null,
+    completed, current: id === currentId };
+}
+
+/**
+ * Read-only parent Set projection for Streamlined SBC.
+ *
+ * This deliberately does not normalize children into executable challenges:
+ * only the currently opened child has a verified One Click work area and
+ * selection limit.  A missing/partial child collection is surfaced to the UI
+ * instead of being guessed or merged into a parent score.
+ */
+export function projectFc27StreamlinedSetOverview(page) {
+  const { set, challenge, setId } = page ?? {};
+  if (!set || !challenge || !integer(setId, 1) || challenge.setId !== setId) return null;
+  const declaredCount = ownData(set, 'challengesCount');
+  const completedCount = ownData(set, 'challengesCompletedCount');
+  const totalScore = ownData(set, 'totalSubmittedScore');
+  let raw = [];
+  const source = ownData(set, 'challenges') ?? ownData(set, '_challenges');
+  if (source != null) {
+    try { raw = values(source, 100); } catch { raw = []; }
+  }
+  const children = raw.map(row => projectStreamlinedChild(row, setId, challenge.id)).filter(Boolean);
+  if (!children.some(row => row.id === challenge.id)) {
+    const current = projectStreamlinedChild(challenge, setId, challenge.id);
+    if (current) children.push(current);
+  }
+  children.sort((a, b) => a.id - b.id);
+  const count = integer(declaredCount, 1, 100) ? declaredCount : children.length;
+  return Object.freeze({ schema: 1, setId, name: text(ownData(set, 'name')) ?? `Set ${setId}`,
+    challengesCount: count,
+    challengesCompletedCount: integer(completedCount, 0, count) ? completedCount : null,
+    totalSubmittedScore: integer(totalScore, 0, 1e9) ? totalScore : null,
+    currentChallengeId: challenge.id, children,
+    complete: integer(completedCount, 0, count) ? completedCount >= count : children.length > 0 && children.every(row => row.completed),
+    completeList: children.length === count && children.length > 0 });
 }
 
 export function projectFc27StreamlinedChallenge(page, context) {
@@ -253,7 +315,7 @@ export function inspectFc27Streamlined(root) {
     if (!page) fail('PAGE_UNAVAILABLE');
     const challenge = projectFc27StreamlinedChallenge(page, readFc27Context(root));
     const { context: _context, ...safe } = challenge;
-    return { status: 'observed', challenge: safe, liveExecutionEnabled: false,
+    return { status: 'observed', challenge: safe, setOverview: page.setOverview ?? null, liveExecutionEnabled: false,
       pending: ['SUBMIT_RESPONSE', 'ALLOWED_PILES', 'OVERFLOW', 'REWARD', 'CROSS_BATCH'] };
   } catch (error) {
     return { status: 'blocked', reason: /^FC27_[A-Z0-9_]+$/.test(error?.message) ? error.message : 'FC27_STREAMLINED_READ_UNAVAILABLE', liveExecutionEnabled: false };

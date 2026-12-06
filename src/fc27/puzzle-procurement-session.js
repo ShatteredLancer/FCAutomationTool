@@ -1019,6 +1019,7 @@ export function createFc27PuzzleProcurementSession({ createTransport, get, set, 
               }));
             assertCurrent(); accountScaffold(fallback);
             diagnostics.localReason = fallback.reason;
+            diagnostics.clubShortage = fallback.clubShortage ?? null;
             diagnostics.truncated = fallback.truncated;
             const fallbackPlan = await priceScaffolds(fallback.plans ?? []);
             if (fallbackPlan) return await finishScaffold(fallbackPlan);
@@ -1103,6 +1104,7 @@ export function createFc27PuzzleProcurementSession({ createTransport, get, set, 
                 diagnostics.incumbentSelectedCount = value.selectedCount ?? null; },
               onProgress: searchProgress }));
           diagnostics.usableCandidates = suggestion.marketCandidates ?? null;
+          diagnostics.clubShortage = suggestion.clubShortage ?? null;
           diagnostics.localSearchNodes += suggestion.localSearchNodes ?? 0;
           diagnostics.localReason = suggestion.reason ?? null;
           diagnostics.checks = suggestion.checks ?? null;

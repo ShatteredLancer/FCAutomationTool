@@ -521,7 +521,11 @@ safeBoot('puzzle-buy-button', () => mountFc27PuzzleBuyButton({ document: unsafeW
 }));
 const streamlinedSession = createFc27StreamlinedSession({
   inspect: () => { const page = locateFc27StreamlinedPage(unsafeWindow); if (!page) return null;
-    const context = readFc27Context(unsafeWindow); return { context, challenge: projectFc27StreamlinedChallenge(page, context) }; },
+    const context = readFc27Context(unsafeWindow); return {
+      context,
+      challenge: projectFc27StreamlinedChallenge(page, context),
+      setOverview: page.setOverview ?? null,
+    }; },
   readInputs: (settings, club) => readFc27StreamlinedInputs(unsafeWindow, settings, club),
   refreshTransfer: check => refreshFc27StreamlinedTransfer(unsafeWindow, check),
   reloadInventory: check => reloadFc27StreamlinedInventory(unsafeWindow, check),

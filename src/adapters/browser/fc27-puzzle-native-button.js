@@ -153,6 +153,11 @@ export function formatFc27PuzzleNativeResult(result) {
   const runtimeFailure = /^FC27_MARKET_METHOD_\d+_(?:MISSING|CHANGED)$/.test(reason);
   const explanation = runtimeFailure ? '市场运行时方法兼容性检查失败，未发送 EA 市场请求' : purchaseReasons[reason] ?? '规划未完成';
   const lines = [message, `补卡：${explanation}${reason ? `（${reason}）` : ''}。`];
+  const shortage = purchase.diagnostics?.clubShortage;
+  if (reason === 'FC27_PURCHASE_REPAIR_NO_PLAN' && purchase.diagnostics?.localReason === 'FC27_PUZZLE_CONSTRAINT_SHORTAGE'
+      && Number.isInteger(shortage?.available) && Number.isInteger(shortage.required)) {
+    lines.push(`当前候选中，同一俱乐部最多凑齐 ${shortage.available} 人，题目要求 ${shortage.required} 人。`);
+  }
   if (Object.hasOwn(purchase, 'quoteCeiling')) lines.push(purchase.quoteCeiling === null
     ? '单卡报价：不限。' : `单卡报价上限：${countText(purchase.quoteCeiling)} 金币。`);
   const inventory = result.plan;

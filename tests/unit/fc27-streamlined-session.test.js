@@ -5,6 +5,18 @@ import { assertStreamlinedPlan } from '../../src/streamlined/plan.js';
 import { normalizeStreamlinedSettings } from '../../src/streamlined/settings.js';
 import { createGalleryReferencePrices } from '../../src/gallery/reference-prices.js';
 
+it('reads the parent Set overview separately without binding it into executable child context', () => {
+  const c = challenge({ id: 61, setId: 31, scoreRequirement: 20000 });
+  const overview = Object.freeze({ setId: 31, name: 'Yaya Touré', challengesCount: 3,
+    challengesCompletedCount: 0, totalSubmittedScore: 0, currentChallengeId: 61, completeList: true,
+    children: [{ id: 61, setId: 31, current: true, targetScore: 20000, submittedScore: 0 }] });
+  const inspect = vi.fn(() => ({ context: c.context, challenge: c, setOverview: overview }));
+  const session = createFc27StreamlinedSession({ inspect, get: async () => null, set: async () => {},
+    readInputs: () => ({ context: c.context, challenge: c, policy, eligibility, inventory: [], assertCurrent() {} }) });
+  expect(session.readSetOverview()).toEqual(overview);
+  expect(inspect).toHaveBeenCalled();
+});
+
 it('bounds a real shared inventory quote read to 90 seconds and reports valid coverage once, not contradictory success/failure', async () => {
   vi.useFakeTimers();
   try {

@@ -368,6 +368,14 @@ export function createMarketTaskScheduler({ taskStore, coordinator, provider = n
                 if (!allowed(selected)) return;
                 if (await applyError(turn, preflight)) return;
                 if (preflight?.ready !== true) { stateOf(selected, 'paused', 'MARKET_PREFLIGHT_BLOCKED'); return; }
+                if (preflight?.skip === true && ['search', 'buy', 'bid'].includes(action.kind)) {
+                  // A version that entered Club after preparation is a local
+                  // no-op. Advance the provider cursor without sending EA
+                  // traffic or creating a new purchase intent.
+                  await provider.accept({ action, response: { skip: true, status: 'skipped' }, ledger: turn.inspect() });
+                  diagnostic(turn.inspect(), null, null, { skipReason: 'MARKET_CLUB_VERSION_OWNED' });
+                  stateOf(selected, 'queued'); return;
+                }
                 if (!validAt(action)) { stateOf(selected, 'paused', 'MARKET_ACTION_EXPIRED_OR_INVALID'); return; }
                 if(action.kind==='inventory'){
                   if(fresh.mode!=='sell'||!fresh.sellSelection)throw Error('MARKET_SELL_SELECTION_INVALID');
@@ -478,7 +486,7 @@ export function createMarketTaskScheduler({ taskStore, coordinator, provider = n
                 if (guarded && !dispatched) {
                   response = { ...response, sent: false, status: 'rejected', receipt: null };
                   if(boundaryFailure==='MARKET_SEARCH_HIT_CHANGED'){provider.discardOffers?.(selected);}
-                  if (allowed(selected)) stateOf(selected, boundaryFailure==='MARKET_SEARCH_HIT_CHANGED'?'queued':boundaryFailure==='MARKET_TRAFFIC_WAIT'?'waiting':boundaryFailure==='MARKET_SCHEDULE_WINDOW_CLOSED'?'queued':'paused', boundaryFailure ?? 'MARKET_NOT_SENT',boundaryFailure==='MARKET_TRAFFIC_WAIT'?Math.max(now()+1000,trafficRetryAt??0):0);
+                  if (allowed(selected)) stateOf(selected, boundaryFailure==='MARKET_SEARCH_HIT_CHANGED'||boundaryFailure==='MARKET_CLUB_VERSION_OWNED'?'queued':boundaryFailure==='MARKET_TRAFFIC_WAIT'?'waiting':boundaryFailure==='MARKET_SCHEDULE_WINDOW_CLOSED'?'queued':'paused', boundaryFailure ?? 'MARKET_NOT_SENT',boundaryFailure==='MARKET_TRAFFIC_WAIT'?Math.max(now()+1000,trafficRetryAt??0):0);
                 }
                 current();
                 if (action.kind === 'search') {
@@ -500,7 +508,7 @@ export function createMarketTaskScheduler({ taskStore, coordinator, provider = n
                 if (!halted && ['insufficient-funds','destination-full'].includes(response?.category)) {
                   stateOf(selected, 'paused', response.category === 'insufficient-funds' ? 'MARKET_INSUFFICIENT_FUNDS' : 'MARKET_DESTINATION_FULL');
                 }
-                if (!halted && (response?.status === 'unknown' || action.kind === 'search' && response?.sent !== true && allowed(selected) && !['MARKET_SCHEDULE_WINDOW_CLOSED','MARKET_TRAFFIC_WAIT'].includes(boundaryFailure))) {
+                if (!halted && (response?.status === 'unknown' || action.kind === 'search' && response?.sent !== true && allowed(selected) && !['MARKET_SCHEDULE_WINDOW_CLOSED','MARKET_TRAFFIC_WAIT','MARKET_CLUB_VERSION_OWNED'].includes(boundaryFailure))) {
                   stateOf(selected, action.kind === 'search' ? 'paused' : 'review', 'MARKET_RESPONSE_UNCONFIRMED');
                 }
                 // Optional adapter-local cursor update, never a second request.

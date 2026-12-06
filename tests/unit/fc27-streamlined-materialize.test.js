@@ -67,6 +67,45 @@ it('moves a verified expired unsold Transfer card and independently confirms its
   expect(f.move).toHaveBeenCalledOnce();
 });
 
+it.each(['cached', 'wrong-version', 'active', 'club-changed', 'stopped'])('keeps the confirmed move when the source check is %s', async condition => {
+  const f = await setup('transfer');
+  await (await f.create()).prepare(f.refs);
+  f.club.length = 0;
+  f.root.ItemPile.TRANSFER = 5; f.root.repositories.Item.setDirty = vi.fn();
+  const row = { ...f.source };
+  if (condition === 'wrong-version') row.definitionId++;
+  if (condition === 'active') row._auction = { _tradeState: 'active', isActiveTrade: () => true };
+  f.root.services.Item.requestTransferItems = () => ({ observe(_owner, notify) {
+    if (condition === 'club-changed') f.club.push({ ...row, id: 903 });
+    if (condition === 'stopped') f.state.enabled = false;
+    notify(this, { success: true, status: condition === 'cached' ? 304 : 200, response: { items: [row] } });
+  }, unobserve() {} });
+  await expect((await f.create()).prepare(f.refs)).rejects.toThrow('FC27_STREAMLINED_MATERIALIZE_');
+  expect(f.move).toHaveBeenCalledTimes(1); expect(f.state.writes).toBe(2);
+  expect([...f.memory.values()][0].entries[0].state).toBe('confirmed');
+});
+
+it.each(['transfer', 'unassigned'])('reuses a confirmed move only if its exact card is still in Club, or freshly returned to %s', async pile => {
+  const f = await setup(pile);
+  await (await f.create()).prepare(f.refs);
+  f.club.length = 0;
+  f.root.ItemPile.TRANSFER = 5; f.root.ItemPile.PURCHASED = 6;
+  f.root.repositories.Item.setDirty = vi.fn();
+  let rows = [{ ...f.source, id: 902 }];
+  const refresh = vi.fn(() => ({ observe(_owner, notify) {
+    notify(this, { success: true, status: 200, response: { items: rows } });
+  }, unobserve() {} }));
+  f.root.services.Item[pile === 'transfer' ? 'requestTransferItems' : 'requestUnassignedItems'] = refresh;
+  await expect((await f.create()).prepare(f.refs)).rejects.toThrow('MATERIALIZE_SOURCE_MISSING');
+  expect(f.state.writes).toBe(2); expect(f.move).toHaveBeenCalledTimes(1);
+  rows = [f.source];
+  expect(await (await f.create()).prepare(f.refs)).toMatchObject({ moved: [901] });
+  expect(await (await f.create()).prepare(f.refs)).toMatchObject({ moved: [901] });
+  expect(refresh).toHaveBeenCalledTimes(2); expect(f.move).toHaveBeenCalledTimes(2);
+  expect(f.root.repositories.Item.setDirty).toHaveBeenCalledWith(pile === 'transfer' ? 5 : 6);
+  expect([...f.memory.values()][0].entries[0].state).toBe('confirmed');
+});
+
 it.each(['active', 'closed', 'unknown', 'bid', 'owner', 'state'])
 ('does not move a previously expired unsold Transfer card after %s drift', async change => {
   const f = await setup('transfer', structuredClone(expiredTransfer.item));

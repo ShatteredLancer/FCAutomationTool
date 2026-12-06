@@ -176,11 +176,13 @@ export function* planGalleryGradeSteps({ set, catalog, progress, prices = {}, ta
   // immediate valid candidate while the normal beam search still explores
   // cheaper/bonus-aware alternatives afterward.
   let states = [base]; let evaluations = 1; const plans = []; let bestSeen = base;
-  let cheapestSeed = null;
+  const ownedLineup = lineupSearch && base.summary.full && candidates.some(candidate => candidate.price > 0 && candidate.score.value > 0)
+    && maxEvaluations - evaluations > maxPlans ? base.summary.lineup : null;
+  let cheapestSeed = ownedLineup ? base : null;
   const canEvaluateComplete = maxEvaluations >= requiredSlots + 1;
-  if (canEvaluateComplete && candidates.length >= requiredSlots && requiredSlots > 0) {
-    const greedyCandidates = candidates.slice().sort((a, b) => b.score.value - a.score.value
-      || a.row.eaId - b.row.eaId).slice(0, requiredSlots);
+  const greedyCandidates = canEvaluateComplete && candidates.length >= requiredSlots
+    ? candidates.slice().sort((a, b) => b.score.value - a.score.value || a.row.eaId - b.row.eaId).slice(0, requiredSlots) : [];
+  if (greedyCandidates.length && (!ownedLineup || greedyCandidates.some(candidate => candidate.price == null))) {
     const greedySelected = greedyCandidates.map(candidate => ({ ...candidate.row, gradingScore: candidate.score.value, firstOwned: false }));
     const greedy = { ids: greedyCandidates.map(candidate => candidate.row.eaId),
       items: greedyCandidates.map(candidate => ({ ...candidate.row, score: candidate.score.value,
@@ -197,7 +199,7 @@ export function* planGalleryGradeSteps({ set, catalog, progress, prices = {}, ta
   // high-score card can otherwise evict the inexpensive path before the last
   // slot is evaluated. A valid cheap lineup is the primary Gallery planning
   // objective once the requested grade is reachable.
-  if (canEvaluateComplete && candidates.length >= requiredSlots && requiredSlots > 0) {
+  if (!ownedLineup && canEvaluateComplete && candidates.length >= requiredSlots && requiredSlots > 0) {
     const cheapestCandidates = candidates.slice().sort((a, b) => {
       const aPrice = asPrice(prices, a.row.eaId), bPrice = asPrice(prices, b.row.eaId);
       return (aPrice == null ? Number.POSITIVE_INFINITY : aPrice)
@@ -221,7 +223,7 @@ export function* planGalleryGradeSteps({ set, catalog, progress, prices = {}, ta
   let completeLineups = false;
   if (lineupSearch && cheapestSeed && !timeExhausted && maxEvaluations - evaluations > maxPlans
       && !(cheapestSeed.summary?.full && scoreOf(cheapestSeed) >= threshold)) {
-    const work = searchGalleryLineupCosts({ existing, candidates, set, catalog, compiled, threshold,
+    const work = searchGalleryLineupCosts({ existing, ownedLineup, candidates, set, catalog, compiled, threshold,
       maxEvaluations: maxEvaluations - evaluations - maxPlans });
     let next;
     try {
@@ -403,7 +405,7 @@ export function* planGalleryGradeSteps({ set, catalog, progress, prices = {}, ta
       scopeTruncated, timeExhausted, beamTruncated, budgetExhausted,
       collectionUnknownCount: unknownRows.length, collectionUnknownIds: unknownRows.map(row => row.eaId), plans: [] };
   }
-  const costAudit = cheapestSeed && !cheapestSeed.unknownPrice && !(cheapestSeed.summary?.full === true && scoreOf(cheapestSeed) >= threshold)
+  const costAudit = cheapestSeed?.items.length && !cheapestSeed.unknownPrice && !(cheapestSeed.summary?.full === true && scoreOf(cheapestSeed) >= threshold)
     ? { totalPrice: cheapestSeed.price, score: scoreOf(cheapestSeed), missingCards: cheapestSeed.items.length,
       target: threshold, reached: false } : null;
   return { status: 'ready', targetGrade, threshold, currentScore: scoreOf(base), currentRewards, candidateCount: candidates.length,

@@ -1118,6 +1118,12 @@ export function createFc27AcceptanceSession({ root, gmGetValue, gmSetValue, gmLi
           incumbentSelectedCount: d?.incumbentSelectedCount,
           searchComplete: d?.searchComplete, optimalWithinPool: d?.optimalWithinPool,
           cached: purchase.cacheHits > 0 });
+        if (purchase?.status === 'blocked' && d?.localReason === 'FC27_PUZZLE_CONSTRAINT_SHORTAGE' && d.clubShortage) {
+          const { available, required } = d.clubShortage;
+          await diagnosticLog?.record?.({ area: 'puzzle', event: 'constraint-deficit', phase: 'local-market-search',
+            setId: target.setId, challengeId: target.challengeId, source: 'same-club',
+            requestedCount: required, acceptedCount: available, count: required - available });
+        }
         for (const [index, query] of (d?.catalogQueries ?? []).slice(0, 5).entries()) await diagnosticLog?.record?.({
           area: 'puzzle', event: 'catalog-query', setId: target.setId, challengeId: target.challengeId,
           attempt: index + 1, phase: query.level, queryTeamId: query.team, queryNationId: query.nation,

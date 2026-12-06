@@ -18,6 +18,19 @@ export function createFc27GalleryListingInventory(root, { createTransport = crea
   };
   return {
     clubItems: () => [...entities.values()],
+    async inspectDefinitions(definitionIds = []) {
+      const ids = [...new Set((definitionIds || []).map(Number).filter(id))];
+      if (!ids.length || ids.length > 50 || ids.some(value => !id(value))) fail('FC27_GALLERY_LISTING_CLUB_QUERY_INVALID');
+      const rows = [];
+      for (let start = 0; start <= 20000; ) {
+        const page = await read({ start, count: 250, definitionIds: ids });
+        rows.push(...page);
+        if (page.length < 250) break;
+        if (start + page.length >= 20000) fail('FC27_GALLERY_LISTING_CLUB_INCOMPLETE');
+        start += page.length;
+      }
+      return rows.map(row => ({ id: row.id, definitionId: row.definitionId, pile: 'club' }));
+    },
     resolve(ref) {
       const item = entities.get(ref.id);
       return item?.definitionId === ref.definitionId ? { item, pile: 'club' } : null;

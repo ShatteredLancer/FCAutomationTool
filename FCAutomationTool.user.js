@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC Automation Tool
 // @namespace    https://github.com/ShatteredLancer/FCAutomationTool
-// @version      27.0.136
+// @version      27.0.137
 // @description  FC27 traditional SBC preparation, confirmed single submission and recovery.
 // @homepageURL  https://github.com/ShatteredLancer/FCAutomationTool
 // @supportURL   https://github.com/ShatteredLancer/FCAutomationTool/issues
@@ -30,7 +30,7 @@
   };
   try {
     root = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-    state = { version: "27.0.136", at: Date.now(), status: 'started',
+    state = { version: "27.0.137", at: Date.now(), status: 'started',
       readyState: document.readyState, top: window.top === window,
       grants: { unsafeWindow: typeof unsafeWindow !== 'undefined',
         get: typeof GM_getValue === 'function', set: typeof GM_setValue === 'function',
@@ -744,7 +744,8 @@
     position: null,
     perVersion: null,
     nation: null,
-    club: null
+    club: null,
+    clubMissingOnly: false
   });
   var defaultSearchGap = Object.freeze({ gapMin: 1, gapMax: 3 });
   var defaultTradingPublicSettings = () => ({ source: "futbin", reserve: null, totalCap: null, ...defaultSearchGap, cycleMin: 10, cycleMax: 15, restMin: 5, restMax: 8, perSearch: 1, hourLimit: 1e3, dayLimit: 5e3 });
@@ -790,6 +791,7 @@
     one(s.quality, ["all", "gold", "silver", "bronze", "special"]);
     for (const key2 of ["league", "nation", "club"]) s[key2] = optional(s[key2], 1);
     if (s.position !== null) integer2(s.position, 0, 100);
+    if (typeof s.clubMissingOnly !== "boolean") throw Error("TASKS_INVALID");
     const players = list(value.players, 500).map((p) => {
       own2(p, ["definitionId", "name", "rating", "version", "cap", "qty"]);
       return { definitionId: integer2(p.definitionId, 1), name: text(p.name), rating: integer2(p.rating, 1, 99), version: typeof p.version === "string" ? p.version.slice(0, 80) : "", cap: p.cap === null ? null : integer2(p.cap, 150, 15e6), qty: optional(p.qty, 1) };
@@ -6493,6 +6495,7 @@
     }
     const groupCaps = new Map(relations.filter((rule) => rule.kind.startsWith("distinct-") && rule.mode !== "min").map((rule) => [rule, groupSuffixIndex(rule, candidates, resolveClub)]));
     const groupCapacity = createPuzzleGroupCapacity({ rules: parsed.rules, candidates, resolveClub });
+    let clubShortage;
     for (const rule of relations.filter((rule2) => rule2.kind.startsWith("same-") && rule2.mode !== "max")) {
       const constrained = groupCapacity.find((entry) => entry.rule === rule);
       if (constrained) {
@@ -6506,6 +6509,9 @@
         groups.get(key2).add(item2.definitionId);
       }
       const viable = new Set([...groups].filter(([, ids2]) => ids2.size >= rule.value).map(([key2]) => key2));
+      if (rule.kind === "same-club" && !viable.size && rule.value > (clubShortage?.required ?? 0)) {
+        clubShortage = { required: rule.value, available: Math.max(0, ...[...groups.values()].map((ids2) => ids2.size)) };
+      }
       counted.push({
         rule: { ...rule, count: rule.value, mode: "min" },
         matches: candidates.map((item2) => viable.has(relationValue(rule, item2, resolveClub)))
@@ -6513,10 +6519,14 @@
     }
     const deficits = counted.flatMap(({ rule, matches: matches2 }) => {
       if (rule.mode === "max") return [];
-      const available = new Set(candidates.filter((_item, index) => matches2[index]).map((item2) => item2.definitionId)).size;
+      const available = rule.kind === "same-club" && clubShortage ? clubShortage.available : new Set(candidates.filter((_item, index) => matches2[index]).map((item2) => item2.definitionId)).size;
       return available < rule.count ? [{ kind: rule.kind, minimumMissing: rule.count - available, source: rule.source }] : [];
     });
-    if (deficits.length) return blocked2("FC27_PUZZLE_CONSTRAINT_SHORTAGE", { ...metrics, deficits });
+    if (deficits.length) return blocked2("FC27_PUZZLE_CONSTRAINT_SHORTAGE", {
+      ...metrics,
+      deficits,
+      ...clubShortage ? { clubShortage } : {}
+    });
     if (ruleNeedsTeamFacts(parsed.rules) && typeof evaluateSquad !== "function") return blocked2("FC27_PUZZLE_TEAM_FACTS_UNAVAILABLE", metrics);
     for (const entry of counted) {
       entry.suffix = Array(candidates.length + 1).fill(0);
@@ -7815,6 +7825,35 @@
   // src/fc27/puzzle-query-affinity.js
   var quality = (rating) => rating < 65 ? 1 : rating < 75 ? 2 : 3;
   var level = (tier) => ({ 1: "bronze", 2: "silver", 3: "gold" })[tier];
+  function planPuzzleClubMinimumQuery({ candidates, rules, tiers: tiers2, usedQueries, resolveClub }) {
+    const minimum = Math.max(0, ...rules.filter((rule) => rule.kind === "same-club" && rule.mode !== "max").map((rule) => rule.value));
+    if (minimum < 2 || !resolveClub || !tiers2.length || !tiers2.every((tier) => usedQueries.some((query) => query.level === tier && !query.team && !query.league && !query.nation))) return null;
+    const groups = /* @__PURE__ */ new Map();
+    for (const card of candidates) {
+      const club = resolveClub(card.teamId);
+      if (!club) continue;
+      if (!groups.has(club)) groups.set(club, /* @__PURE__ */ new Map());
+      const group = groups.get(club);
+      group.set(card.definitionId, card);
+      if (group.size >= minimum) return null;
+    }
+    const lanes = [];
+    for (const group of groups.values()) {
+      for (const [priority, tier] of tiers2.entries()) {
+        const teams = /* @__PURE__ */ new Map();
+        for (const card of group.values()) {
+          if (level(quality(card.rating)) === tier) teams.set(card.teamId, (teams.get(card.teamId) ?? 0) + 1);
+        }
+        for (const [team, inTier] of teams) {
+          if (!usedQueries.some((query) => query.team === team && query.level === tier)) {
+            lanes.push({ query: { start: 0, count: 20, level: tier, team }, support: group.size, priority, inTier });
+          }
+        }
+      }
+    }
+    lanes.sort((a, b) => b.support - a.support || a.priority - b.priority || b.inTier - a.inTier || a.query.team - b.query.team);
+    return lanes[0]?.query ?? null;
+  }
   function planPuzzleNationalMinimumAffinity({
     candidates = [],
     rules = [],
@@ -8933,8 +8972,17 @@
       for (let index = 1; index < 3; index++) for (const lane of lanes) if (lane[index]) add3(lane[index]);
     }
     if (!cappedClubs && chemistryNeeded && !parsed.rules.some((rule) => ["from-clubs", "from-leagues", "from-nations"].includes(rule.kind))) {
+      const candidates = [...pool.candidates, ...marketCandidates(input, entries2)];
+      const clubLane = planPuzzleClubMinimumQuery({
+        candidates,
+        tiers: tiers2,
+        usedQueries,
+        rules: parsed.rules,
+        resolveClub: createFc27ClubResolver(input.clubLinks)
+      });
+      if (clubLane) return { status: "ready", executable: false, queries: [clubLane], complete: false };
       const nationalLane = planPuzzleNationalMinimumAffinity({
-        candidates: [...pool.candidates, ...marketCandidates(input, entries2)],
+        candidates,
         rules: parsed.rules,
         required: required(input),
         usedQueries,
@@ -8947,7 +8995,7 @@
         return { status: "ready", executable: false, queries, complete: false };
       }
       const lane = planPuzzleLeagueMinimumAffinity({
-        candidates: [...pool.candidates, ...marketCandidates(input, entries2)],
+        candidates,
         material,
         rules: parsed.rules,
         formation: input.challenge.formation,
@@ -9424,6 +9472,7 @@
       optimalWithinPool: false,
       safeCandidates: result.safeCandidates ?? null,
       search: result.search ?? null,
+      ...result.clubShortage ? { clubShortage: result.clubShortage } : {},
       priceSource
     };
     const winner = useLocal ? localPlan : resultPlan;
@@ -11079,6 +11128,7 @@
                 assertCurrent();
                 accountScaffold(fallback);
                 diagnostics.localReason = fallback.reason;
+                diagnostics.clubShortage = fallback.clubShortage ?? null;
                 diagnostics.truncated = fallback.truncated;
                 const fallbackPlan = await priceScaffolds(fallback.plans ?? []);
                 if (fallbackPlan) return await finishScaffold(fallbackPlan);
@@ -11167,6 +11217,7 @@
                 onProgress: searchProgress
               }));
               diagnostics.usableCandidates = suggestion.marketCandidates ?? null;
+              diagnostics.clubShortage = suggestion.clubShortage ?? null;
               diagnostics.localSearchNodes += suggestion.localSearchNodes ?? 0;
               diagnostics.localReason = suggestion.reason ?? null;
               diagnostics.checks = suggestion.checks ?? null;
@@ -16459,6 +16510,20 @@
             optimalWithinPool: d?.optimalWithinPool,
             cached: purchase.cacheHits > 0
           });
+          if (purchase?.status === "blocked" && d?.localReason === "FC27_PUZZLE_CONSTRAINT_SHORTAGE" && d.clubShortage) {
+            const { available, required: required2 } = d.clubShortage;
+            await diagnosticLog2?.record?.({
+              area: "puzzle",
+              event: "constraint-deficit",
+              phase: "local-market-search",
+              setId: target.setId,
+              challengeId: target.challengeId,
+              source: "same-club",
+              requestedCount: required2,
+              acceptedCount: available,
+              count: required2 - available
+            });
+          }
           for (const [index, query] of (d?.catalogQueries ?? []).slice(0, 5).entries()) await diagnosticLog2?.record?.({
             area: "puzzle",
             event: "catalog-query",
@@ -16808,7 +16873,7 @@ dialog.fcat-purchase-dialog::backdrop{background:#0009}
   var planned = (id16, title, description, features, status = "\u89C4\u5212\u4E2D \xB7 \u5C1A\u672A\u63A5\u5165") => `
   <section id="page-${id16}" role="tabpanel" aria-labelledby="tab-${id16}" tabindex="0" hidden>
     <div class="section-heading"><div><p class="eyebrow">${title}</p><h2>${description}</h2></div><span class="badge planned">${status}</span></div>
-    <div class="feature-grid">${features.map(([name2, text7]) => `<article class="card"><h3>${name2}</h3><p>${text7}</p></article>`).join("")}</div>
+    <div class="feature-grid">${features.map(([name2, text8]) => `<article class="card"><h3>${name2}</h3><p>${text8}</p></article>`).join("")}</div>
     <p class="module-note">\u672C\u9875\u5F53\u524D\u4EC5\u5C55\u793A\u529F\u80FD\u89C4\u5212\uFF0C\u5C1A\u4E0D\u6267\u884C\u64CD\u4F5C\u3002</p>
   </section>`;
   function fc27WorkbenchMarkup({ installationChecks = false } = {}) {
@@ -17316,7 +17381,7 @@ dialog.fcat-purchase-dialog::backdrop{background:#0009}
   }
   async function encodeGalleryCacheValue(value) {
     if (typeof globalThis.CompressionStream !== "function") return value;
-    const text7 = JSON.stringify(value), bytes = new globalThis.TextEncoder().encode(text7);
+    const text8 = JSON.stringify(value), bytes = new globalThis.TextEncoder().encode(text8);
     if (bytes.byteLength < MIN_BYTES || bytes.byteLength > MAX_BYTES) return value;
     const packed = await collect(new globalThis.Blob([bytes]).stream().pipeThrough(new globalThis.CompressionStream("gzip")));
     let binary = "";
@@ -17324,7 +17389,7 @@ dialog.fcat-purchase-dialog::backdrop{background:#0009}
       binary += String.fromCharCode(...packed.subarray(offset, offset + 8192));
     }
     const data = globalThis.btoa(binary);
-    if (data.length >= text7.length) return value;
+    if (data.length >= text8.length) return value;
     return { schema: 4, format: FORMAT, data };
   }
   async function decodeGalleryCacheValue(value) {
@@ -19138,7 +19203,7 @@ dialog.fcat-purchase-dialog::backdrop{background:#0009}
   }
 
   // src/gallery/lineup-cost-search.js
-  function* searchGalleryLineupCosts({ existing, candidates, set, catalog, compiled, threshold, maxEvaluations }) {
+  function* searchGalleryLineupCosts({ existing, ownedLineup, candidates, set, catalog, compiled, threshold, maxEvaluations }) {
     const required2 = set.requiredCards;
     const byId = /* @__PURE__ */ new Map();
     for (const row of existing) if (row.gradingScore > 0) byId.set(row.eaId, { row, price: 0 });
@@ -19168,6 +19233,31 @@ dialog.fcat-purchase-dialog::backdrop{background:#0009}
     const initial = evaluate2(pool.slice().sort((a, b) => a.price - b.price || b.score - a.score || a.id - b.id).slice(0, required2).map((row) => row.id));
     function* seeds2() {
       let work = 0;
+      if (ownedLineup?.length === required2) {
+        const retained = ownedLineup.slice().sort((a, b) => b.gradingScore - a.gradingScore || a.eaId - b.eaId).map((row) => row.eaId);
+        const priced3 = pool.filter((row) => row.price > 0).sort((a, b) => a.price - b.price || b.score - a.score || a.id - b.id);
+        const byScore = (a, b) => b.score - a.score || a.price - b.price || a.id - b.id;
+        if (yield { ids: pool.slice().sort(byScore).slice(0, required2).map((row) => row.id), work: ++work }) return;
+        for (const price3 of new Set(priced3.map((row) => row.price))) {
+          if (bestPrice !== null && price3 >= bestPrice) break;
+          const upgrades = priced3.filter((row) => row.price <= price3).sort(byScore).slice(0, required2);
+          let cost = 0;
+          for (const [slot, card] of upgrades.entries()) {
+            cost += card.price;
+            if (bestPrice !== null && cost >= bestPrice) break;
+            const ids2 = retained.slice(0, required2 - slot - 1).concat(upgrades.slice(0, slot + 1).map((row) => row.id));
+            if (yield { ids: ids2, work: ++work }) return;
+          }
+        }
+        for (const card of priced3) {
+          if (bestPrice !== null && card.price >= bestPrice) break;
+          for (let slot = required2 - 1; slot >= 0; slot--) {
+            const ids2 = [...retained];
+            ids2[slot] = card.id;
+            if (yield { ids: ids2, work: ++work }) return;
+          }
+        }
+      }
       const summary3 = createGalleryScoreSummarizer(catalog, { fastTotals: true });
       const bands = galleryPriceBands(pool);
       if (existing.length >= required2 * 2 && candidates.length >= required2 * 2) bands.unshift(Infinity);
@@ -19418,10 +19508,11 @@ dialog.fcat-purchase-dialog::backdrop{background:#0009}
     let evaluations = 1;
     const plans = [];
     let bestSeen = base;
-    let cheapestSeed = null;
+    const ownedLineup = lineupSearch && base.summary.full && candidates.some((candidate) => candidate.price > 0 && candidate.score.value > 0) && maxEvaluations - evaluations > maxPlans ? base.summary.lineup : null;
+    let cheapestSeed = ownedLineup ? base : null;
     const canEvaluateComplete = maxEvaluations >= requiredSlots + 1;
-    if (canEvaluateComplete && candidates.length >= requiredSlots && requiredSlots > 0) {
-      const greedyCandidates = candidates.slice().sort((a, b) => b.score.value - a.score.value || a.row.eaId - b.row.eaId).slice(0, requiredSlots);
+    const greedyCandidates = canEvaluateComplete && candidates.length >= requiredSlots ? candidates.slice().sort((a, b) => b.score.value - a.score.value || a.row.eaId - b.row.eaId).slice(0, requiredSlots) : [];
+    if (greedyCandidates.length && (!ownedLineup || greedyCandidates.some((candidate) => candidate.price == null))) {
       const greedySelected = greedyCandidates.map((candidate) => ({ ...candidate.row, gradingScore: candidate.score.value, firstOwned: false }));
       const greedy = {
         ids: greedyCandidates.map((candidate) => candidate.row.eaId),
@@ -19440,7 +19531,7 @@ dialog.fcat-purchase-dialog::backdrop{background:#0009}
       if (greedy.summary?.full === true && scoreOf2(greedy) >= threshold) plans.push(greedy);
       if (rank(greedy, bestSeen, threshold) < 0) bestSeen = greedy;
     }
-    if (canEvaluateComplete && candidates.length >= requiredSlots && requiredSlots > 0) {
+    if (!ownedLineup && canEvaluateComplete && candidates.length >= requiredSlots && requiredSlots > 0) {
       const cheapestCandidates = candidates.slice().sort((a, b) => {
         const aPrice = asPrice(prices, a.row.eaId), bPrice = asPrice(prices, b.row.eaId);
         return (aPrice == null ? Number.POSITIVE_INFINITY : aPrice) - (bPrice == null ? Number.POSITIVE_INFINITY : bPrice) || b.score.value - a.score.value || a.row.eaId - b.row.eaId;
@@ -19473,6 +19564,7 @@ dialog.fcat-purchase-dialog::backdrop{background:#0009}
     if (lineupSearch && cheapestSeed && !timeExhausted && maxEvaluations - evaluations > maxPlans && !(cheapestSeed.summary?.full && scoreOf2(cheapestSeed) >= threshold)) {
       const work = searchGalleryLineupCosts({
         existing,
+        ownedLineup,
         candidates,
         set,
         catalog,
@@ -19727,7 +19819,7 @@ dialog.fcat-purchase-dialog::backdrop{background:#0009}
         plans: []
       };
     }
-    const costAudit = cheapestSeed && !cheapestSeed.unknownPrice && !(cheapestSeed.summary?.full === true && scoreOf2(cheapestSeed) >= threshold) ? {
+    const costAudit = cheapestSeed?.items.length && !cheapestSeed.unknownPrice && !(cheapestSeed.summary?.full === true && scoreOf2(cheapestSeed) >= threshold) ? {
       totalPrice: cheapestSeed.price,
       score: scoreOf2(cheapestSeed),
       missingCards: cheapestSeed.items.length,
@@ -20573,10 +20665,10 @@ dialog.fcat-purchase-dialog::backdrop{background:#0009}
 
   // src/adapters/browser/fc27-listing-range.js
   function mountListingRange({ document, parent, label, labels: labels2, min, max, value, onValueChange, enabled }) {
-    const add3 = (parent2, tag, className, text7 = "") => {
+    const add3 = (parent2, tag, className, text8 = "") => {
       const node = document.createElement(tag);
       node.className = className;
-      node.textContent = text7;
+      node.textContent = text8;
       parent2.append(node);
       return node;
     };
@@ -20702,9 +20794,9 @@ dialog.fcat-purchase-dialog::backdrop{background:#0009}
     if (!service) return { open() {
     }, dispose() {
     } };
-    const add3 = (parent2, tag, text7 = "") => {
+    const add3 = (parent2, tag, text8 = "") => {
       const e = document.createElement(tag);
-      e.textContent = text7;
+      e.textContent = text8;
       parent2.append(e);
       return e;
     };
@@ -20953,7 +21045,7 @@ dialog.fcat-purchase-dialog::backdrop{background:#0009}
     tableWrap.className = "list-table-wrap";
     const table = add3(tableWrap, "table");
     const heading = add3(table, "thead"), hr = add3(heading, "tr");
-    for (const text7 of ["", "Player", "Previously Listed", "Price", "Bought For", "Profit/Loss"]) add3(hr, "th", text7);
+    for (const text8 of ["", "Player", "Previously Listed", "Price", "Bought For", "Profit/Loss"]) add3(hr, "th", text8);
     const body = add3(table, "tbody");
     const footer = add3(add3(table, "tfoot"), "tr");
     const totalLabel = add3(footer, "td", "\u9009\u4E2D\u76C8\u4E8F");
@@ -21546,15 +21638,15 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
  .fcat-fodder .fd-retry-screen{display:flex;flex-direction:column;gap:14px;min-height:0}.fcat-fodder .fd-retry-head{display:flex;align-items:baseline;justify-content:space-between;gap:14px;border-bottom:1px solid #ffffff18;padding-bottom:12px}.fcat-fodder .fd-retry-head strong{font-size:18px}.fcat-fodder .fd-retry-head span,.fcat-fodder .fd-retry-side small{color:#aab3c2}.fcat-fodder .fd-retry-layout{display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:20px;min-height:0}.fcat-fodder .fd-retry-table{min-width:0}.fcat-fodder .fd-retry-row{display:grid;grid-template-columns:20px 35px minmax(120px,1fr) 92px 112px;gap:10px;align-items:center;min-height:52px;padding:8px 0;border-bottom:1px solid #ffffff12}.fcat-fodder .fd-retry-head-row{min-height:30px;color:#929ead;text-transform:uppercase;font-size:11px}.fcat-fodder .fd-retry-row input[type=number]{width:112px}.fcat-fodder .fd-retry-who{min-width:0;overflow-wrap:anywhere}.fcat-fodder .fd-retry-state{color:#34d399;font-size:12px}.fcat-fodder .fd-retry-side{border-left:1px solid #ffffff18;padding-left:18px;display:flex;flex-direction:column;gap:8px}.fcat-fodder .fd-retry-total{margin-top:auto;border-top:1px solid #ffffff18;padding-top:10px}.fcat-fodder .fd-retry-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-top:1px solid #ffffff18;padding-top:12px}.fcat-fodder .fd-retry-actions button{border-radius:20px}.fcat-fodder .fd-retry-error{color:#ffb9aa}.fcat-fodder .fd-retry-screen .primary{background:#145e4b;color:#c7f9e8;border-color:#34d39966}
 @media(max-width:640px){.fcat-fodder .fd-retry-layout{grid-template-columns:1fr}.fcat-fodder .fd-retry-side{border-left:0;border-top:1px solid #ffffff18;padding:12px 0 0}.fcat-fodder .fd-retry-row{grid-template-columns:20px 28px minmax(85px,1fr) 78px 88px;gap:6px}.fcat-fodder .fd-retry-row input[type=number]{width:88px}}
 `;
-  var fodderAdd = (document, parent, tag, text7 = "", className = "") => {
+  var fodderAdd = (document, parent, tag, text8 = "", className = "") => {
     const node = document.createElement(tag);
-    node.textContent = text7;
+    node.textContent = text8;
     node.className = className;
     parent.append(node);
     return node;
   };
   function createFodderDialog(document, parent, id16, title) {
-    const add3 = (parent2, tag, text7, cls) => fodderAdd(document, parent2, tag, text7, cls);
+    const add3 = (parent2, tag, text8, cls) => fodderAdd(document, parent2, tag, text8, cls);
     const dialog = add3(parent, "dialog", "", "fcat-fodder");
     dialog.id = id16;
     dialog.setAttribute("aria-label", title);
@@ -21583,8 +21675,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     const selected = /* @__PURE__ */ new Set(), overrides = {}, rows = /* @__PURE__ */ new Map();
     let lastSelected = null;
     const current2 = () => !disposed && dialog.open && isActive() && identity5 === accountScope() && targetCurrent();
-    const button = (parent2, text7, action) => {
-      const el = add3(parent2, "button", text7);
+    const button = (parent2, text8, action) => {
+      const el = add3(parent2, "button", text8);
       el.type = "button";
       el.addEventListener("click", (event) => {
         if (event.isTrusted && !busy && current2()) action();
@@ -21859,9 +21951,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   function mountFodderRetryResults({ document, parent, refreshPrices, retry, resume, isCurrent }) {
     let outcome = null, context = null, references = {}, edits = /* @__PURE__ */ new Map(), selected = /* @__PURE__ */ new Set();
     let busy = false, running = false, disposed = false, errorText = "";
-    const add3 = (host, tag, text7 = "", className = "") => {
+    const add3 = (host, tag, text8 = "", className = "") => {
       const node = document.createElement(tag);
-      node.textContent = text7;
+      node.textContent = text8;
       if (className) node.className = className;
       host.append(node);
       return node;
@@ -22137,7 +22229,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       rows.clear();
       table.replaceChildren();
       const head = add3(table, "div", "", "fd-buy-row");
-      for (const text7 of ["", "OVR", "Player", "Source", "Price"]) add3(head, "small", text7);
+      for (const text8 of ["", "OVR", "Player", "Source", "Price"]) add3(head, "small", text8);
       for (const item2 of items) {
         const line = add3(table, "div", "", "fd-buy-row"), art = add3(line, "div", "", "fd-mini-card");
         const raw = readCard(item2.definitionId), slot = add3(art, "slot");
@@ -22456,9 +22548,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     let running = false;
     const expanded = /* @__PURE__ */ new Set();
     let edits = /* @__PURE__ */ new Map(), references = {}, selected = /* @__PURE__ */ new Set(), actionError = "";
-    const add3 = (container, tag, text7 = "") => {
+    const add3 = (container, tag, text8 = "") => {
       const node = document.createElement(tag);
-      node.textContent = text7;
+      node.textContent = text8;
       container.append(node);
       return node;
     };
@@ -22639,8 +22731,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       if (!retryBlocked && rows.some(failed) && context) {
         const mode = add3(actions, "select");
         mode.disabled = busy;
-        for (const [value, text7] of [["fixed", "\u52A0\u56FA\u5B9A\u91D1\u5E01"], ["percent", "\u52A0\u767E\u5206\u6BD4"]]) {
-          const option = add3(mode, "option", text7);
+        for (const [value, text8] of [["fixed", "\u52A0\u56FA\u5B9A\u91D1\u5E01"], ["percent", "\u52A0\u767E\u5206\u6BD4"]]) {
+          const option = add3(mode, "option", text8);
           option.value = value;
         }
         const premium = add3(actions, "input");
@@ -22933,8 +23025,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   }
 
   // src/adapters/browser/fc27-diagnostic-download.js
-  function downloadFc27Diagnostics(runtime, document, text7, filename) {
-    const blob = new runtime.Blob([String(text7)], { type: "application/json;charset=utf-8" });
+  function downloadFc27Diagnostics(runtime, document, text8, filename) {
+    const blob = new runtime.Blob([String(text8)], { type: "application/json;charset=utf-8" });
     const url = runtime.URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -23070,9 +23162,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   // src/adapters/browser/fc27-gallery-reference-table.js
   function renderGalleryReferenceTable(document, parent, targets, snapshot) {
     parent.replaceChildren();
-    const add3 = (root, tag, text7 = "") => {
+    const add3 = (root, tag, text8 = "") => {
       const node = document.createElement(tag);
-      node.textContent = text7;
+      node.textContent = text8;
       root.append(node);
       return node;
     };
@@ -24653,9 +24745,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     }
     return "FC27_GALLERY_ROADMAP_FAILED";
   };
-  var add = (document, parent, tag, text7 = "") => {
+  var add = (document, parent, tag, text8 = "") => {
     const node = document.createElement(tag);
-    node.textContent = text7;
+    node.textContent = text8;
     parent.append(node);
     return node;
   };
@@ -24702,14 +24794,14 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     const lossLimit = input("\u6700\u591A\u9884\u8BA1\u635F\u8017\uFF08\u53EF\u9009\uFF09", "\u7559\u7A7A\u4E0D\u9650\uFF0C\u4E0D\u7B49\u4E8E\u91C7\u8D2D\u603B\u989D");
     const goalLabel = add(document, controls, "label", "\u89C4\u5212\u76EE\u6807"), goal = add(document, goalLabel, "select");
     goal.setAttribute("aria-label", "\u89C4\u5212\u76EE\u6807");
-    for (const [value, text7] of [["tokens", "\u62FF token\uFF08S \u2192 A \u2192 B\uFF09"], ["score", "\u51B2\u7EA7\u589E\u5206\uFF08\u672C\u5730\u8BA1\u5206\u4F30\u7B97\uFF09"]]) {
-      const option = add(document, goal, "option", text7);
+    for (const [value, text8] of [["tokens", "\u62FF token\uFF08S \u2192 A \u2192 B\uFF09"], ["score", "\u51B2\u7EA7\u589E\u5206\uFF08\u672C\u5730\u8BA1\u5206\u4F30\u7B97\uFF09"]]) {
+      const option = add(document, goal, "option", text8);
       option.value = value;
     }
     const discountLabel = add(document, controls, "label", "\u56DE\u552E\u4EF7\u5047\u8BBE");
     const discount = add(document, discountLabel, "select");
-    for (const [value, text7] of [[0, "\u6309\u4E70\u5165\u4EF7\u5356\u56DE\uFF0C\u4EC5\u4F30\u7A0E\u8D39"], [500, "\u6BD4\u4E70\u5165\u4EF7\u4F4E 5%\uFF0C\u53E6\u6263\u7A0E"], [1e3, "\u6BD4\u4E70\u5165\u4EF7\u4F4E 10%\uFF0C\u53E6\u6263\u7A0E"]]) {
-      const option = add(document, discount, "option", text7);
+    for (const [value, text8] of [[0, "\u6309\u4E70\u5165\u4EF7\u5356\u56DE\uFF0C\u4EC5\u4F30\u7A0E\u8D39"], [500, "\u6BD4\u4E70\u5165\u4EF7\u4F4E 5%\uFF0C\u53E6\u6263\u7A0E"], [1e3, "\u6BD4\u4E70\u5165\u4EF7\u4F4E 10%\uFF0C\u53E6\u6263\u7A0E"]]) {
+      const option = add(document, discount, "option", text8);
       option.value = String(value);
     }
     const actions = add(document, dialog, "div");
@@ -24941,7 +25033,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       const tableWrap = add(document, output2, "div");
       tableWrap.className = "gallery-roadmap-table";
       const table = add(document, tableWrap, "table"), head = add(document, table, "tr");
-      for (const text7 of ["\u987A\u5E8F / \u5408\u96C6", "\u73B0\u72B6 \u2192 \u76EE\u6807", scoreMode ? "\u65B0\u589E\u8BA1\u7B97\u5206" : "\u65B0\u589E token", "\u672C\u6279\u65B0\u4E70 / \u8DE8\u5408\u96C6\u5171\u7528", "\u6267\u884C\u5165\u53E3"]) add(document, head, "th", text7);
+      for (const text8 of ["\u987A\u5E8F / \u5408\u96C6", "\u73B0\u72B6 \u2192 \u76EE\u6807", scoreMode ? "\u65B0\u589E\u8BA1\u7B97\u5206" : "\u65B0\u589E token", "\u672C\u6279\u65B0\u4E70 / \u8DE8\u5408\u96C6\u5171\u7528", "\u6267\u884C\u5165\u53E3"]) add(document, head, "th", text8);
       for (const step of result.route) {
         const tr = add(document, table, "tr");
         add(document, tr, "th", `${step.order}. ${step.name}`);
@@ -25489,9 +25581,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   function mountGalleryLevel({ document, parent, service, visible = () => true, timers = document.defaultView }) {
     if (!service || !parent) return null;
     parent.hidden = false;
-    const add3 = (tag, text7 = "") => {
+    const add3 = (tag, text8 = "") => {
       const node = document.createElement(tag);
-      node.textContent = text7;
+      node.textContent = text8;
       parent.append(node);
       return node;
     };
@@ -25790,10 +25882,10 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         listingRange = document.createElement("select");
         listingRange.id = "gallery-list-range";
         listingRange.setAttribute("aria-label", "\u6302\u724C\u8303\u56F4");
-        for (const [value, text7] of [["purchased", "\u6302\u724C\u5DF2\u8D2D\u5361"], ["set", "\u6302\u724C\u53EF\u552E\u5361"]]) {
+        for (const [value, text8] of [["purchased", "\u6302\u724C\u5DF2\u8D2D\u5361"], ["set", "\u6302\u724C\u53EF\u552E\u5361"]]) {
           const option = document.createElement("option");
           option.value = value;
-          option.textContent = text7;
+          option.textContent = text8;
           option.disabled = value === "set";
           listingRange.append(option);
         }
@@ -26415,8 +26507,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
           native?.remove?.();
         } catch {
         }
-        const text7 = renderTextCard(container, row);
-        container.insertBefore(text7, container.querySelector(".gallery-card-select"));
+        const text8 = renderTextCard(container, row);
+        container.insertBefore(text8, container.querySelector(".gallery-card-select"));
       };
       try {
         native = nativeRenderer?.render?.({
@@ -26588,12 +26680,12 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         const button = [...node("gallery-categories").children].find((row) => row.dataset.categoryId === category.id);
         const area = button?.querySelector(".gallery-category-score");
         if (!area) continue;
-        const text7 = `\u5DF2\u8BA1\u5206 ${completed}/${total}`;
-        area.querySelector("span").textContent = text7;
+        const text8 = `\u5DF2\u8BA1\u5206 ${completed}/${total}`;
+        area.querySelector("span").textContent = text8;
         const bar = area.querySelector("progress");
         bar.max = Math.max(1, total);
         bar.value = completed;
-        bar.setAttribute("aria-label", `${category.name}\uFF1A${text7}`);
+        bar.setAttribute("aria-label", `${category.name}\uFF1A${text8}`);
         area.dataset.scoreCounts = JSON.stringify(counts);
         area.title = "\u5DF2\u5B8C\u6210\u8BA1\u5206\u7684\u96C6\u5408\u6570\u91CF\uFF1B\u5177\u4F53\u5206\u6570\u548C\u52A0\u6210\u89C1\u96C6\u5408\u8BE6\u60C5\u3002";
       }
@@ -26773,8 +26865,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       overview.setAttribute("aria-live", "polite");
       const rewardText = (snapshot) => {
         if (!snapshot) return "\u8BF7\u91CD\u65B0\u751F\u6210";
-        const text7 = snapshot.rewards.map((reward) => `${reward.label} \xD7${count3(reward.quantity)}`).join("\u3001");
-        return `${text7 || (snapshot.rewardsComplete ? "\u65E0" : "\u672A\u63D0\u4F9B")}${snapshot.rewardsComplete ? "" : "\uFF08\u76EE\u5F55\u672A\u63D0\u4F9B\u5168\u90E8\u5956\u52B1\uFF09"}`;
+        const text8 = snapshot.rewards.map((reward) => `${reward.label} \xD7${count3(reward.quantity)}`).join("\u3001");
+        return `${text8 || (snapshot.rewardsComplete ? "\u65E0" : "\u672A\u63D0\u4F9B")}${snapshot.rewardsComplete ? "" : "\uFF08\u76EE\u5F55\u672A\u63D0\u4F9B\u5168\u90E8\u5956\u52B1\uFF09"}`;
       };
       const showRewardChange = (parent, current2, projected2) => {
         const line = add3(parent, "small", "", "gallery-reward-estimate");
@@ -26851,7 +26943,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         }
         add3(output, "small", `\u627E\u5230 ${plan.plans.length} \u4E2A\u5019\u9009\u65B9\u6848\uFF1B\u53EA\u8BFB\u7ED3\u679C\uFF0C\u4E0D\u4EE3\u8868 EA \u5DF2\u786E\u8BA4\u7B49\u7EA7\u3002`);
         add3(output, "small", "\u76EE\u5F55\u5956\u52B1\u9884\u4F30 \xB7 \u9886\u53D6\u72B6\u6001\u672A\u77E5\uFF1B\u4E0D\u62B5\u6263\u8D2D\u5361\u8D39\u7528\u3002", "gallery-unknown");
-        if (!plan.searchComplete) add3(output, "small", "\u6709\u754C\u5019\u9009\u65B9\u6848\uFF0C\u4E0D\u4FDD\u8BC1\u6700\u4F4E\u603B\u4EF7\u3002", "gallery-unknown");
+        if (plan.timeExhausted) add3(output, "small", "\u5DF2\u8FBE\u5230\u641C\u7D22\u65F6\u9650\uFF0C\u91D1\u989D\u4E3A\u76EE\u524D\u627E\u5230\u7684\u53EF\u884C\u65B9\u6848\uFF0C\u4ECD\u53EF\u80FD\u6709\u66F4\u4FBF\u5B9C\u7684\u7EC4\u5408\u3002", "gallery-unknown");
+        else if (!plan.searchComplete) add3(output, "small", "\u6709\u754C\u5019\u9009\u65B9\u6848\uFF0C\u4E0D\u4FDD\u8BC1\u6700\u4F4E\u603B\u4EF7\u3002", "gallery-unknown");
         if (plan.costAudit) add3(output, "small", `\u6309\u5355\u5361\u4EF7\u683C\u9009\u53D6\u7684\u5B8C\u6574\u7EC4\u5408\u4E3A ${count3(plan.costAudit.totalPrice)} \u91D1\u5E01\u3001${count3(plan.costAudit.score)} \u5206\uFF08\u76EE\u6807 ${count3(plan.costAudit.target)}\uFF09\u3002`, "gallery-unknown");
         for (const [index, candidate] of plan.plans.entries()) {
           const details2 = add3(output, "details");
@@ -26866,7 +26959,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
             scoringLineupIds: candidate.scoringLineupIds ?? null,
             confirmedOnly: typeof candidate.targetGrade === "number"
           });
-          const slotNote = slots.status === "complete" ? slots.witnessed && slots.purchaseCount === slots.purchaseRows ? `\u5DF2\u6709\u53EF\u8BA1\u5206 ${slots.ownedCount} \u4EBA\uFF0B\u672C\u65B9\u6848\u91C7\u8D2D ${slots.purchaseCount} \u4EBA\uFF1D\u6700\u7EC8\u8BA1\u5206 ${slots.scoringCount}/${slots.required} \u4EBA` : `\u5DF2\u6709\u53EF\u8BA1\u5206 ${slots.ownedCount} \u4EBA\uFF0B\u62DF\u8D2D\u53EF\u8BA1\u5206 ${slots.purchaseCount} \u4EBA\uFF1B\u53EF\u51D1\u9F50 ${slots.scoringCount}/${slots.required} \u4EBA\uFF08\u91C7\u8D2D\u6E05\u5355 ${slots.purchaseRows} \u5F20\uFF09` : `\u672C\u65B9\u6848\u8BA1\u5206\u4EBA\u6570\u672A\u6838\u9A8C\u5B8C\u6574\uFF1A${slots.scoringCount}/${slots.required} \u4EBA\uFF1B\u8BF7\u91CD\u65B0\u751F\u6210\uFF0C\u6682\u4E0D\u8D2D\u4E70\u3002`;
+          const slotNote = slots.status === "complete" ? slots.witnessed && slots.purchaseCount === slots.purchaseRows ? `\u672C\u65B9\u6848\u590D\u7528 ${slots.ownedCount} \u5F20\u5DF2\u6709\u5361\uFF0C\u9700\u8D2D ${slots.purchaseCount} \u5F20\uFF0C\u6700\u7EC8 ${slots.scoringCount}/${slots.required} \u5F20\u8BA1\u5206` : `\u5DF2\u6709\u53EF\u8BA1\u5206 ${slots.ownedCount} \u4EBA\uFF0B\u62DF\u8D2D\u53EF\u8BA1\u5206 ${slots.purchaseCount} \u4EBA\uFF1B\u53EF\u51D1\u9F50 ${slots.scoringCount}/${slots.required} \u4EBA\uFF08\u91C7\u8D2D\u6E05\u5355 ${slots.purchaseRows} \u5F20\uFF09` : `\u672C\u65B9\u6848\u8BA1\u5206\u4EBA\u6570\u672A\u6838\u9A8C\u5B8C\u6574\uFF1A${slots.scoringCount}/${slots.required} \u4EBA\uFF1B\u8BF7\u91CD\u65B0\u751F\u6210\uFF0C\u6682\u4E0D\u8D2D\u4E70\u3002`;
           add3(details2, "p", slotNote, "gallery-plan-completeness");
           if (slots.ownedIds.length) {
             const byId = new Map(value.progress.rows.map((row2) => [row2.eaId, row2]));
@@ -27318,8 +27411,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     let syncing = false, syncRefresh = null;
     let foregroundSync = null, resumeBackground = false;
     let autoSyncKey = null;
-    const targetStatus = (text7) => {
-      node("gallery-target-status").textContent = text7;
+    const targetStatus = (text8) => {
+      node("gallery-target-status").textContent = text8;
     };
     const targetValue = () => ({
       targets: [...jointTargets].map(([setId, grade]) => ({ setId, grade })),
@@ -27860,8 +27953,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       image(emblems, asset("league", first?.leagueEaId), "\u8054\u8D5B\u6807\u5FD7", "gallery-emblem");
       const overview = add3(target, "div", "", "gallery-overview");
       const unconfirmed = progress.totals.unknown === progress.totals.total && progress.totals.total > 0;
-      add3(overview, "strong", unconfirmed ? `?/${set.requiredCards}` : `${progress.totals.collected}/${set.requiredCards}`, "gallery-big-count");
+      add3(overview, "strong", unconfirmed ? "?" : String(progress.totals.collected), "gallery-big-count");
       add3(overview, "span", unconfirmed ? "\u5F85\u540C\u6B65" : progress.candidateOnly ? "\u5019\u9009\u5185\u5DF2\u6536\u96C6" : "\u5DF2\u786E\u8BA4\u6536\u96C6", "gallery-muted");
+      add3(overview, "span", `\u8BA1\u5206\u540D\u989D ${set.requiredCards} \u5F20`, "gallery-muted");
       add3(overview, "span", `${progress.totals.missing} \u7F3A\u5931 \xB7 ${progress.totals.unknown} \u5F85\u6838\u5B9E`, "gallery-muted");
       add3(overview, "span", progress.candidateOnly ? `\u9AD8\u5206\u5019\u9009 ${progress.totals.total} / \u5168\u90E8 ${progress.poolSize ?? "?"}` : `\u5361\u6C60 ${progress.totals.total}`, "gallery-muted");
       gradeTrack(overview, set.grades, summary3);
@@ -28892,9 +28986,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   function mountFc27PriceSettings({ document, parent, service }) {
     if (!service) return { refresh() {
     } };
-    const add3 = (parent2, tag, text7 = "") => {
+    const add3 = (parent2, tag, text8 = "") => {
       const node = document.createElement(tag);
-      node.textContent = text7;
+      node.textContent = text8;
       parent2.append(node);
       return node;
     };
@@ -28907,8 +29001,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     const select = (label, values8) => {
       const control = add3(add3(fields5, "label", label), "select");
       control.setAttribute("aria-label", label);
-      for (const [value, text7] of values8) {
-        const option = add3(control, "option", text7);
+      for (const [value, text8] of values8) {
+        const option = add3(control, "option", text8);
         option.value = value;
       }
       return control;
@@ -29031,9 +29125,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   function mountGalleryTradeSettings({ document, parent, service }) {
     if (!service) return { refresh() {
     } };
-    const add3 = (parent2, tag, text7 = "") => {
+    const add3 = (parent2, tag, text8 = "") => {
       const node = document.createElement(tag);
-      node.textContent = text7;
+      node.textContent = text8;
       parent2.append(node);
       return node;
     };
@@ -29046,8 +29140,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     const select = (label, options) => {
       const control = add3(add3(grid, "label", label), "select");
       control.setAttribute("aria-label", label);
-      for (const [value, text7] of options) {
-        const option = add3(control, "option", text7);
+      for (const [value, text8] of options) {
+        const option = add3(control, "option", text8);
         option.value = value;
       }
       return control;
@@ -29110,9 +29204,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   function mountGalleryPlanningSettings({ document, parent, service }) {
     if (!service) return { refresh() {
     } };
-    const add3 = (owner, tag, text7 = "") => {
+    const add3 = (owner, tag, text8 = "") => {
       const node = document.createElement(tag);
-      node.textContent = text7;
+      node.textContent = text8;
       owner.append(node);
       return node;
     };
@@ -29346,9 +29440,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   // src/adapters/browser/fc27-trading-plan-view.js
   function mountTradingPlanView({ document, parent, service, isCurrent, onDiscovery = () => {
   }, now = () => Date.now(), timers = globalThis }) {
-    const add3 = (p, tag, text7 = "", cls = "") => {
+    const add3 = (p, tag, text8 = "", cls = "") => {
       const n = document.createElement(tag);
-      n.textContent = text7;
+      n.textContent = text8;
       if (cls) n.className = cls;
       p.append(n);
       return n;
@@ -29615,7 +29709,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       metric(metrics, "\u7A0E\u540E\u60C5\u666F\u51C0\u5229", money2(plan.expectedNet));
       metric(metrics, "\u6279\u51C6\u4E0A\u9650", money2(plan.capitalLimit));
       const t = add3(table, "table", "", "trading-table"), header = add3(add3(t, "thead"), "tr");
-      for (const text7 of ["\u7403\u5458 \xB7 \u5404\u4E00\u5F20", "\u4E70\u5165\u4E0A\u9650", "\u76EE\u6807\u5356\u4EF7", "\u7A0E\u540E\u60C5\u666F\u51C0\u5229", "\u64CD\u4F5C"]) add3(header, "th", text7).scope = "col";
+      for (const text8 of ["\u7403\u5458 \xB7 \u5404\u4E00\u5F20", "\u4E70\u5165\u4E0A\u9650", "\u76EE\u6807\u5356\u4EF7", "\u7A0E\u540E\u60C5\u666F\u51C0\u5229", "\u64CD\u4F5C"]) add3(header, "th", text8).scope = "col";
       const body = add3(t, "tbody");
       for (const row of plan.rows) {
         const tr = add3(body, "tr"), name2 = add3(tr, "td");
@@ -29734,8 +29828,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     sync();
     return {
       stopMonitoring,
-      setAnalysisStatus(text7) {
-        conclusion.textContent = text7;
+      setAnalysisStatus(text8) {
+        conclusion.textContent = text8;
       },
       setAdvice(value) {
         stopMonitoring();
@@ -29837,9 +29931,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   function mountTradingEventView({ document, parent, service, isCurrent, onChange = async () => {
   }, onRevoke = () => {
   } }) {
-    const add3 = (p, tag, text7 = "", cls = "") => {
+    const add3 = (p, tag, text8 = "", cls = "") => {
       const n = document.createElement(tag);
-      n.textContent = text7;
+      n.textContent = text8;
       if (cls) n.className = cls;
       p.append(n);
       return n;
@@ -29984,9 +30078,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   function mountFc27TradingView({ document, parent, tab, service, timers = globalThis, now = () => Date.now() }) {
     if (!parent) return { setActive() {
     } };
-    const add3 = (p, tag, text7 = "", cls = "") => {
+    const add3 = (p, tag, text8 = "", cls = "") => {
       const node = document.createElement(tag);
-      node.textContent = text7;
+      node.textContent = text8;
       if (cls) node.className = cls;
       p.append(node);
       return node;
@@ -30452,12 +30546,12 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       target.append(svg);
       const points = Object.values(card.series).flat();
       if (!Object.values(card.series).some((rows) => rows.length >= 2)) {
-        const text7 = document.createElementNS("http://www.w3.org/2000/svg", "text");
-        text7.setAttribute("x", "15");
-        text7.setAttribute("y", "55");
-        text7.setAttribute("fill", "#bdcbd3");
-        text7.textContent = "\u91C7\u6837\u4E2D\uFF1B\u81F3\u5C11\u4E24\u6B21\u5206\u6876\u89C2\u5BDF\u540E\u7ED8\u56FE";
-        svg.append(text7);
+        const text8 = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        text8.setAttribute("x", "15");
+        text8.setAttribute("y", "55");
+        text8.setAttribute("fill", "#bdcbd3");
+        text8.textContent = "\u91C7\u6837\u4E2D\uFF1B\u81F3\u5C11\u4E24\u6B21\u5206\u6876\u89C2\u5BDF\u540E\u7ED8\u56FE";
+        svg.append(text8);
         return;
       }
       const start = Math.min(...points.map((p) => p.at)), end = Math.max(start + 1, ...points.map((p) => p.at)), low = Math.min(...points.map((p) => p.price)), high = Math.max(low + 1, ...points.map((p) => p.price));
@@ -30676,10 +30770,10 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       }
       const controls = document.createElement("div");
       controls.className = "actions";
-      for (const [text7, delta] of [["\u4E0A\u4E00\u9875", -1], ["\u4E0B\u4E00\u9875", 1]]) {
+      for (const [text8, delta] of [["\u4E0A\u4E00\u9875", -1], ["\u4E0B\u4E00\u9875", 1]]) {
         const b = document.createElement("button");
         b.type = "button";
-        b.textContent = text7;
+        b.textContent = text8;
         b.disabled = busy || (delta < 0 ? page === 0 : (page + 1) * 5 >= rows.length);
         b.onclick = (e) => {
           if (!e.isTrusted) return;
@@ -30813,9 +30907,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       const labels2 = { bid: "\u7ADE\u4EF7\u4E0A\u9650", buy: "\u4E00\u53E3\u4EF7\u4E0A\u9650", sell: "\u6302\u724C\u4EF7" };
       host.style.setProperty("--price-columns", String(sides.length));
       header.replaceChildren();
-      for (const text7 of ["\u8BC4\u5206", ...sides.map((s) => labels2[s])]) {
+      for (const text8 of ["\u8BC4\u5206", ...sides.map((s) => labels2[s])]) {
         const b = document.createElement("b");
-        b.textContent = text7;
+        b.textContent = text8;
         header.append(b);
       }
       const nextKey = JSON.stringify([min, max, expanded, hold, purchase]);
@@ -30988,6 +31082,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     MARKET_CATALOG_UNAVAILABLE: "\u5DF2\u77E5\u7403\u5458\u76EE\u5F55\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u8F7D\u5165\u4FF1\u4E50\u90E8\u6216 Gallery \u5361\u6C60\u540E\u91CD\u65B0\u542F\u52A8\u4EFB\u52A1\u3002",
     MARKET_CATALOG_EMPTY: "\u672C\u8F6E\u5DF2\u77E5\u76EE\u5F55\u4E2D\u6CA1\u6709\u6EE1\u8DB3\u6761\u4EF6\u7684\u7248\u672C\uFF1B\u8FD9\u4E0D\u4EE3\u8868\u5168\u5E02\u573A\u65E0\u8D27\u3002",
     MARKET_CANDIDATE_CHANGED: "\u5019\u9009\u4E0D\u518D\u6EE1\u8DB3\u672C\u8F6E\u7B5B\u9009\u6216\u6392\u9664\u6761\u4EF6\uFF0C\u5DF2\u963B\u6B62\u8D2D\u4E70\u3002",
+    MARKET_CLUB_VERSIONS_OWNED: "\u6240\u9009\u7248\u672C\u5DF2\u5728 Club \u4E2D\uFF0C\u672A\u53D1\u9001\u641C\u7D22\u6216\u8D2D\u4E70\u3002",
     MARKET_USER_STOP: "\u5DF2\u53D6\u6D88\u540E\u7EED\u64CD\u4F5C\u3002",
     MARKET_STOPPED: "\u5168\u5C40\u5DF2\u6682\u505C\uFF0C\u8BF7\u5148\u6838\u5BF9\u56DE\u6267\uFF0C\u518D\u89E3\u9664\u6682\u505C\u3002",
     MARKET_REFERENCE_UNAVAILABLE: "\u6240\u9009\u6765\u6E90\u6CA1\u6709\u6709\u6548\u62A5\u4EF7\uFF1B\u56FA\u5B9A\u4EF7\u683C\u4E0D\u4F9D\u8D56\u62A5\u4EF7\u3002",
@@ -31070,9 +31165,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       native ??= picker.mountSearchControl?.({
         input: $("playerSearch"),
         isCurrent,
-        onInput: (text7) => {
+        onInput: (text8) => {
           serial++;
-          query = text7;
+          query = text8;
           selected = null;
           result = null;
           identities = [];
@@ -31189,14 +31284,14 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         onRows([]);
         native?.reset();
       },
-      query(text7, check) {
+      query(text8, check) {
         liveCheck = check;
-        if (query !== text7) {
+        if (query !== text8) {
           serial++;
-          query = text7;
+          query = text8;
           selected = null;
           result = null;
-          identities = picker.search(text7);
+          identities = picker.search(text8);
         }
         render();
       }
@@ -31275,6 +31370,10 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     const afterBuyLabel = document.createElement("label");
     afterBuyLabel.innerHTML = '<span>After buying</span><select id="afterBuy"><option value="list">Auto list</option><option value="hold">Hold only (Transfer List)</option></select><small id="afterBuyHint">Hold only moves purchased cards to Transfer List without listing or relisting. Existing live listings are not cancelled.</small>';
     $("rating-prices").before(afterBuyLabel);
+    const clubMissingLabel = document.createElement("label");
+    clubMissingLabel.className = "check";
+    clubMissingLabel.innerHTML = '<input id="clubMissingOnly" type="checkbox"><span>\u53EA\u8D2D\u4E70 Club \u7F3A\u5C11\u7684\u7248\u672C</span><small>\u5F00\u542F\u540E\u542F\u52A8\u65F6\u8BFB\u53D6 Club\uFF1B\u5DF2\u62E5\u6709\u540C\u4E00 EA \u7248\u672C\u4E0D\u641C\u7D22\u3001\u4E0D\u8D2D\u4E70\u3002\u5173\u95ED\u65F6\u4E0D\u8BFB\u53D6 Club\u3002</small>';
+    $("buyFields").before(clubMissingLabel);
     $("taskPreview").nextElementSibling.textContent = "\u4FDD\u5B58\u4E0D\u4F1A\u4E70\u5356\uFF1B\u70B9\u51FB\u542F\u52A8\u5E76\u786E\u8BA4\u540E\u6267\u884C\u3002";
     $("confirm").querySelector("h2").textContent = "\u786E\u8BA4\u4EFB\u52A1\u64CD\u4F5C";
     const editorStatus = document.createElement("output");
@@ -31488,7 +31587,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     const readInputs = () => {
       for (const [key2, base] of Object.entries(defaultTradingTaskSettings())) {
         const node = $(key2), raw = node.value;
-        draft.settings[key2] = node.type === "number" || key2 === "duration" || ["league", "nation", "club", "position"].includes(key2) ? raw === "" && base === null ? null : Number(raw) : raw;
+        draft.settings[key2] = node.type === "checkbox" ? node.checked : node.type === "number" || key2 === "duration" || ["league", "nation", "club", "position"].includes(key2) ? raw === "" && base === null ? null : Number(raw) : raw;
       }
       draft.name = $("taskName").value.trim();
       draft.schedule = scheduleEditor.read(draft.mode);
@@ -31529,6 +31628,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       scheduleEditor.refresh(draft.mode, draft.settings.afterBuy);
       afterBuyLabel.hidden = draft.mode === "sell";
       afterBuyLabel.classList.toggle("hidden", draft.mode === "sell");
+      clubMissingLabel.hidden = draft.mode === "sell";
+      clubMissingLabel.classList.toggle("hidden", draft.mode === "sell");
       for (const b of shadow.querySelectorAll("[data-mode]")) b.classList.toggle("active", b.dataset.mode === draft.mode);
       for (const mode of ["fixed", "filter", "sell"]) $(`${mode}Box`).classList.toggle("hidden", draft.mode !== mode);
       $("buyFields").classList.toggle("hidden", draft.mode === "sell");
@@ -31679,6 +31780,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       for (const key2 of ["league", "nation", "club", "position"]) fillSelect(key2, []);
       $("editTitle").textContent = task ? "\u7F16\u8F91\u4EA4\u6613\u4EFB\u52A1" : "\u65B0\u5EFA\u4EA4\u6613\u4EFB\u52A1";
       editorStatus.textContent = "";
+      $("clubMissingOnly").checked = draft.settings.clubMissingOnly === true;
       $("extraFilters").open = $("moreRules").open = false;
       $("poolPreview").classList.add("hidden");
       $("pool").replaceChildren();
@@ -32443,9 +32545,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       node("prepare").disabled = busy || !node("target").value;
       node("export-diagnostics").disabled = busy || typeof exportDiagnostics !== "function";
     };
-    const appendText = (parent, tag, text7) => {
+    const appendText = (parent, tag, text8) => {
       const element = document.createElement(tag);
-      element.textContent = text7;
+      element.textContent = text8;
       parent.append(element);
       return element;
     };
@@ -32900,6 +33002,10 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     const runtimeFailure = /^FC27_MARKET_METHOD_\d+_(?:MISSING|CHANGED)$/.test(reason);
     const explanation = runtimeFailure ? "\u5E02\u573A\u8FD0\u884C\u65F6\u65B9\u6CD5\u517C\u5BB9\u6027\u68C0\u67E5\u5931\u8D25\uFF0C\u672A\u53D1\u9001 EA \u5E02\u573A\u8BF7\u6C42" : purchaseReasons[reason] ?? "\u89C4\u5212\u672A\u5B8C\u6210";
     const lines = [message, `\u8865\u5361\uFF1A${explanation}${reason ? `\uFF08${reason}\uFF09` : ""}\u3002`];
+    const shortage = purchase.diagnostics?.clubShortage;
+    if (reason === "FC27_PURCHASE_REPAIR_NO_PLAN" && purchase.diagnostics?.localReason === "FC27_PUZZLE_CONSTRAINT_SHORTAGE" && Number.isInteger(shortage?.available) && Number.isInteger(shortage.required)) {
+      lines.push(`\u5F53\u524D\u5019\u9009\u4E2D\uFF0C\u540C\u4E00\u4FF1\u4E50\u90E8\u6700\u591A\u51D1\u9F50 ${shortage.available} \u4EBA\uFF0C\u9898\u76EE\u8981\u6C42 ${shortage.required} \u4EBA\u3002`);
+    }
     if (Object.hasOwn(purchase, "quoteCeiling")) lines.push(purchase.quoteCeiling === null ? "\u5355\u5361\u62A5\u4EF7\uFF1A\u4E0D\u9650\u3002" : `\u5355\u5361\u62A5\u4EF7\u4E0A\u9650\uFF1A${countText(purchase.quoteCeiling)} \u91D1\u5E01\u3002`);
     const inventory = result.plan;
     if (inventory) {
@@ -33203,9 +33309,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         }
       }
     };
-    const message = (text7) => {
-      output.textContent = text7;
-      if (dialogOutput) dialogOutput.textContent = text7;
+    const message = (text8) => {
+      output.textContent = text8;
+      if (dialogOutput) dialogOutput.textContent = text8;
     };
     const markFailures = (selected, failures = []) => {
       const now = readTarget();
@@ -36004,7 +36110,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   function classifyTradeError(error2 = {}) {
     const code2 = errorCode(error2);
     const message = messageText(error2);
-    const text7 = `${String(error2?.kind || "")} ${message}`.toLowerCase();
+    const text8 = `${String(error2?.kind || "")} ${message}`.toLowerCase();
     if (code2 === 427) {
       return {
         kind: "auction-operation-blocked",
@@ -36017,31 +36123,31 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         ambiguous: false
       };
     }
-    if (code2 === 429 || /too many requests|rate.?limit/.test(text7)) {
+    if (code2 === 429 || /too many requests|rate.?limit/.test(text8)) {
       return { kind: "rate-limit", code: code2, action: "stop-and-cooldown", retryable: false, opensCircuit: false, disarm: false, ambiguous: false };
     }
-    if (code2 === 401 || /session expired|not authenticated|unauthori[sz]ed/.test(text7)) {
+    if (code2 === 401 || /session expired|not authenticated|unauthori[sz]ed/.test(text8)) {
       return { kind: "session-expired", code: code2, action: "wait-session", retryable: false, opensCircuit: true, disarm: false, ambiguous: false };
     }
-    if (/captcha/.test(text7)) {
+    if (/captcha/.test(text8)) {
       return { kind: "captcha", code: code2, action: "stop-and-disarm", retryable: false, opensCircuit: true, disarm: true, ambiguous: false };
     }
-    if (code2 === 403 || /permission denied|trade access/.test(text7)) {
+    if (code2 === 403 || /permission denied|trade access/.test(text8)) {
       return { kind: "permission-denied", code: code2, action: "block", retryable: false, opensCircuit: true, disarm: false, ambiguous: false };
     }
-    if (/destination full|trade pile full|transfer.*full/.test(text7)) {
+    if (/destination full|trade pile full|transfer.*full/.test(text8)) {
       return { kind: "destination-full", code: code2, action: "stop", retryable: false, opensCircuit: false, disarm: false, ambiguous: false };
     }
-    if (/card.*(?:in trade|already listed)|item.*trade offer/.test(text7)) {
+    if (/card.*(?:in trade|already listed)|item.*trade offer/.test(text8)) {
       return { kind: "card-in-trade", code: code2, action: "refresh-and-skip", retryable: true, opensCircuit: false, disarm: false, ambiguous: false };
     }
-    if (/competition[- ]lost|lost bid|already purchased|outbid|auction.*expired/.test(text7)) {
+    if (/competition[- ]lost|lost bid|already purchased|outbid|auction.*expired/.test(text8)) {
       return { kind: "competition-lost", code: code2, action: "continue-after-delay", retryable: true, opensCircuit: false, disarm: false, ambiguous: false };
     }
     if ([426, 512, 521].includes(code2)) {
       return { kind: "transient-service", code: code2, action: "bounded-backoff", retryable: true, opensCircuit: false, disarm: false, ambiguous: false };
     }
-    if (/timeout|network|transport|connection|failed to fetch/.test(text7) || code2 === null) {
+    if (/timeout|network|transport|connection|failed to fetch/.test(text8) || code2 === null) {
       return { kind: "ambiguous-transport", code: code2, action: "reconcile-and-stop-if-unknown", retryable: false, opensCircuit: false, disarm: false, ambiguous: true };
     }
     return { kind: "service-error", code: code2, action: "stop", retryable: false, opensCircuit: false, disarm: false, ambiguous: false };
@@ -37971,6 +38077,19 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     };
     return {
       clubItems: () => [...entities.values()],
+      async inspectDefinitions(definitionIds = []) {
+        const ids2 = [...new Set((definitionIds || []).map(Number).filter(id14))];
+        if (!ids2.length || ids2.length > 50 || ids2.some((value) => !id14(value))) fail33("FC27_GALLERY_LISTING_CLUB_QUERY_INVALID");
+        const rows = [];
+        for (let start = 0; start <= 2e4; ) {
+          const page = await read({ start, count: 250, definitionIds: ids2 });
+          rows.push(...page);
+          if (page.length < 250) break;
+          if (start + page.length >= 2e4) fail33("FC27_GALLERY_LISTING_CLUB_INCOMPLETE");
+          start += page.length;
+        }
+        return rows.map((row) => ({ id: row.id, definitionId: row.definitionId, pile: "club" }));
+      },
       resolve(ref) {
         const item2 = entities.get(ref.id);
         return item2?.definitionId === ref.definitionId ? { item: item2, pile: "club" } : null;
@@ -39727,9 +39846,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       if (!post || seen.has(post.id) || !Number.isSafeInteger(at11) || at11 > now || now - at11 > 7 * 864e5) continue;
       const snowflake = Number((BigInt(post.id) >> 22n) + 1288834974657n);
       if (Math.abs(snowflake - at11) > 3e5) continue;
-      const text7 = String(raw.text ?? "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 1800);
-      if (!text7 || !["evo", "sbc", "meta"].includes(raw.topic)) continue;
-      const key2 = text7.toLowerCase().replace(/https?:\/\/\S+|[^\p{L}\p{N}]/gu, "").slice(0, 300);
+      const text8 = String(raw.text ?? "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 1800);
+      if (!text8 || !["evo", "sbc", "meta"].includes(raw.topic)) continue;
+      const key2 = text8.toLowerCase().replace(/https?:\/\/\S+|[^\p{L}\p{N}]/gu, "").slice(0, 300);
       if (fingerprints.has(key2)) continue;
       fingerprints.add(key2);
       seen.add(post.id);
@@ -39738,7 +39857,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       const clean2 = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
       const players = Array.isArray(raw.players) ? raw.players.slice(0, 8).filter((p) => name(p?.name)).map((p) => {
         const quote2 = String(p.nominationQuote ?? "").trim().slice(0, 180), n = name(p.name), v = name(p.version);
-        const nominated = quote2 && text7.toLowerCase().includes(quote2.toLowerCase()) && clean2(quote2).includes(clean2(n));
+        const nominated = quote2 && text8.toLowerCase().includes(quote2.toLowerCase()) && clean2(quote2).includes(clean2(n));
         return { name: n, version: /^(?:EA\s*)?FC\s*27$/i.test(v) ? null : v || null, nominationQuote: nominated ? quote2 : null };
       }) : [];
       const maxRating = raw.conditions?.maxRating, positions4 = raw.conditions?.positions;
@@ -39750,7 +39869,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         url: post.url,
         author: post.author,
         at: at11,
-        text: text7,
+        text: text8,
         topic: raw.topic,
         players,
         parentUrl: authorReply && (!search || checkedReply) ? parent.url : null,
@@ -41237,6 +41356,12 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
                           stateOf(selected, "paused", "MARKET_PREFLIGHT_BLOCKED");
                           return;
                         }
+                        if (preflight?.skip === true && ["search", "buy", "bid"].includes(action.kind)) {
+                          await provider.accept({ action, response: { skip: true, status: "skipped" }, ledger: turn.inspect() });
+                          diagnostic(turn.inspect(), null, null, { skipReason: "MARKET_CLUB_VERSION_OWNED" });
+                          stateOf(selected, "queued");
+                          return;
+                        }
                         if (!validAt(action)) {
                           stateOf(selected, "paused", "MARKET_ACTION_EXPIRED_OR_INVALID");
                           return;
@@ -41377,7 +41502,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
                           if (boundaryFailure === "MARKET_SEARCH_HIT_CHANGED") {
                             provider.discardOffers?.(selected);
                           }
-                          if (allowed(selected)) stateOf(selected, boundaryFailure === "MARKET_SEARCH_HIT_CHANGED" ? "queued" : boundaryFailure === "MARKET_TRAFFIC_WAIT" ? "waiting" : boundaryFailure === "MARKET_SCHEDULE_WINDOW_CLOSED" ? "queued" : "paused", boundaryFailure ?? "MARKET_NOT_SENT", boundaryFailure === "MARKET_TRAFFIC_WAIT" ? Math.max(now() + 1e3, trafficRetryAt ?? 0) : 0);
+                          if (allowed(selected)) stateOf(selected, boundaryFailure === "MARKET_SEARCH_HIT_CHANGED" || boundaryFailure === "MARKET_CLUB_VERSION_OWNED" ? "queued" : boundaryFailure === "MARKET_TRAFFIC_WAIT" ? "waiting" : boundaryFailure === "MARKET_SCHEDULE_WINDOW_CLOSED" ? "queued" : "paused", boundaryFailure ?? "MARKET_NOT_SENT", boundaryFailure === "MARKET_TRAFFIC_WAIT" ? Math.max(now() + 1e3, trafficRetryAt ?? 0) : 0);
                         }
                         current2();
                         if (action.kind === "search") {
@@ -41398,7 +41523,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
                         if (!halted && ["insufficient-funds", "destination-full"].includes(response?.category)) {
                           stateOf(selected, "paused", response.category === "insufficient-funds" ? "MARKET_INSUFFICIENT_FUNDS" : "MARKET_DESTINATION_FULL");
                         }
-                        if (!halted && (response?.status === "unknown" || action.kind === "search" && response?.sent !== true && allowed(selected) && !["MARKET_SCHEDULE_WINDOW_CLOSED", "MARKET_TRAFFIC_WAIT"].includes(boundaryFailure))) {
+                        if (!halted && (response?.status === "unknown" || action.kind === "search" && response?.sent !== true && allowed(selected) && !["MARKET_SCHEDULE_WINDOW_CLOSED", "MARKET_TRAFFIC_WAIT", "MARKET_CLUB_VERSION_OWNED"].includes(boundaryFailure))) {
                           stateOf(selected, action.kind === "search" ? "paused" : "review", "MARKET_RESPONSE_UNCONFIRMED");
                         }
                         const accepted = boundaryFailure !== "MARKET_TRAFFIC_WAIT" && typeof provider.accept === "function" ? await provider.accept({ action, response, ledger: turn.inspect() }) : null;
@@ -41942,7 +42067,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       return ids2.map((id16) => snapshot.find(id16)).filter(Boolean);
     } });
   }
-  async function taskCandidatePage(snapshot, task, { cursor = 0, limit = 20, isCurrent = () => true, yieldControl = pause } = {}) {
+  async function taskCandidatePage(snapshot, task, { cursor = 0, limit = 20, isCurrent = () => true, yieldControl = pause, excludedDefinitions = null } = {}) {
     const rows = [], source = snapshot.candidates;
     let next = cursor, scanned = 0;
     if (cursor === 0 && !snapshot.ratingRotation) {
@@ -41961,7 +42086,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         next = source.length;
         break;
       }
-      if (taskCandidateAllowed(card, task)) rows.push(card);
+      if (!excludedDefinitions?.has(card.definitionId) && taskCandidateAllowed(card, task)) rows.push(card);
       if (rows.length === limit) {
         next++;
         break;
@@ -41973,12 +42098,12 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     }
     return { rows, next, done: next >= source.length };
   }
-  async function rotateMarketRatings(snapshot, task, isCurrent) {
+  async function rotateMarketRatings(snapshot, task, isCurrent, excludedDefinitions = null) {
     if (!isCurrent()) throw Error("MARKET_USER_STOP");
     const lanes = /* @__PURE__ */ new Map();
     for (let i = 0; i < snapshot.candidates.length; i++) {
       const row = snapshot.candidates[i];
-      if (taskCandidateAllowed(row, task)) {
+      if (!excludedDefinitions?.has(row.definitionId) && taskCandidateAllowed(row, task)) {
         if (!lanes.has(row.rating)) lanes.set(row.rating, []);
         lanes.get(row.rating).push(row);
       }
@@ -42041,6 +42166,30 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     const check = () => {
       assertCurrent();
     };
+    const ownershipMap = async (ids2) => {
+      const reader = native.refreshDefinitionOwnerships ?? native.inspectDefinitionOwnerships;
+      if (typeof reader !== "function") return {};
+      const result = await reader(ids2);
+      return result && typeof result === "object" ? result : {};
+    };
+    const rememberClubOwnership = (c, ids2, ownerships) => {
+      if (!c.ownedDefinitions) c.ownedDefinitions = /* @__PURE__ */ new Set();
+      for (const id17 of ids2) if (Number(ownerships?.[id17]?.club) > 0) c.ownedDefinitions.add(Number(id17));
+      return c.ownedDefinitions;
+    };
+    const clubOwned = (c, definitionId) => {
+      const id17 = Number(definitionId);
+      if (!c.clubMissingOnly || !Number.isSafeInteger(id17) || id17 <= 0) return false;
+      if (c.ownedDefinitions?.has(id17)) return true;
+      if (typeof native.inspectDefinitionOwnership !== "function") return false;
+      const ownership = native.inspectDefinitionOwnership(id17);
+      if (Number(ownership?.club) > 0) {
+        c.ownedDefinitions ??= /* @__PURE__ */ new Set();
+        c.ownedDefinitions.add(id17);
+        return true;
+      }
+      return false;
+    };
     const cursor = (task, settings) => {
       const binding = JSON.stringify([context, task, settings]);
       let value = cursors.get(task.id);
@@ -42101,7 +42250,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         const offer = c.offers[0], row = (task.mode === "filter" ? c.rows : task.players).find((p) => p.definitionId === offer.definitionId);
         const copies = held.filter((h) => h.definitionId === offer.definitionId && h.phase !== "sold").length + activeMarketAuctions(ledger).filter((a) => a.taskId === task.id && a.definitionId === offer.definitionId).length;
         const cap = task.mode === "filter" ? task.settings.perVersion : row?.qty;
-        if (marketRecoveryBlocks(ledger, { ...offer, taskId: task.id }) || !row || offer.expiresAt <= now() || ledger.intents.some((i) => ["buy", "bid"].includes(i.kind) && i.tradeId === offer.tradeId) || cap != null && copies >= cap || task.mode === "filter" && !taskCandidateAllowed(row, task)) {
+        if (marketRecoveryBlocks(ledger, { ...offer, taskId: task.id }) || !row || offer.expiresAt <= now() || ledger.intents.some((i) => ["buy", "bid"].includes(i.kind) && i.tradeId === offer.tradeId) || cap != null && copies >= cap || clubOwned(c, offer.definitionId) || task.mode === "filter" && !taskCandidateAllowed(row, task)) {
           c.offers.shift();
           continue;
         }
@@ -42158,18 +42307,33 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         prepared.delete(task.id);
         const c = cursor(task, settings);
         c.isCurrent = isCurrent;
+        c.clubMissingOnly = task.settings.clubMissingOnly === true;
         if (task.mode === "filter") {
           if (!catalog?.read) fail37("CATALOG_UNAVAILABLE");
           const snapshot = await catalog.read({ isCurrent });
           check();
           if (!isCurrent()) fail37("USER_STOP");
           if (snapshot.context !== JSON.stringify(context)) fail37("CONTEXT_CHANGED");
-          c.catalog = await rotateMarketRatings(snapshot, task, isCurrent);
+          const candidates = snapshot.candidates.filter((row) => taskCandidateAllowed(row, task));
+          const ownedDefinitions = /* @__PURE__ */ new Set();
+          if (c.clubMissingOnly) {
+            const ownerships = await ownershipMap(candidates.map((row) => row.definitionId));
+            check();
+            rememberClubOwnership(c, candidates.map((row) => row.definitionId), ownerships);
+            for (const id17 of c.ownedDefinitions) ownedDefinitions.add(id17);
+          }
+          c.catalog = await rotateMarketRatings(snapshot, task, isCurrent, ownedDefinitions);
+          c.clubExcludedAll = candidates.length > 0 && c.catalog.candidates.length === 0;
           c.next = 0;
           c.rows = [];
           c.quotes = {};
           c.matched = 0;
           c.cycled = false;
+        } else if (task.mode === "fixed" && c.clubMissingOnly) {
+          const ids2 = task.players.map((row) => row.definitionId);
+          rememberClubOwnership(c, ids2, await ownershipMap(ids2));
+          c.clubExcludedAll = ids2.length > 0 && ids2.every((id17) => c.ownedDefinitions.has(Number(id17)));
+          check();
         }
       },
       describe(taskId) {
@@ -42279,7 +42443,11 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
               c.next = 0;
               c.cycled = true;
             }
-            const page = await taskCandidatePage(c.catalog, task, { cursor: c.next, isCurrent: c.isCurrent });
+            const page = await taskCandidatePage(c.catalog, task, {
+              cursor: c.next,
+              isCurrent: c.isCurrent,
+              excludedDefinitions: c.ownedDefinitions
+            });
             check();
             if (!c.isCurrent()) fail37("USER_STOP");
             c.rows = page.rows;
@@ -42289,11 +42457,12 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
             c.quotedAt = null;
             if (!c.cycled) c.matched += c.rows.length;
             if (!c.rows.length) {
+              if (c.clubExcludedAll) return { kind: "done", reason: "MARKET_CLUB_VERSIONS_OWNED" };
               if (!c.matched) fail37("CATALOG_EMPTY");
               return { kind: "wait", until: now() + 3e4 };
             }
           }
-          const eligible = c.rows.slice(c.index).filter((row) => !marketRecoveryBlocks(ledger, { taskId: task.id, definitionId: row.definitionId }) && (task.settings.perVersion === null || held.filter((h) => h.definitionId === row.definitionId && h.phase !== "sold").length + auctions.filter((a) => a.definitionId === row.definitionId).length < task.settings.perVersion));
+          const eligible = c.rows.slice(c.index).filter((row) => !clubOwned(c, row.definitionId) && !marketRecoveryBlocks(ledger, { taskId: task.id, definitionId: row.definitionId }) && (task.settings.perVersion === null || held.filter((h) => h.definitionId === row.definitionId && h.phase !== "sold").length + auctions.filter((a) => a.definitionId === row.definitionId).length < task.settings.perVersion));
           const needsQuotes = !task.ratingPrices && (marketBuyMode(task) !== "bid" && task.settings.buyRule !== "fixed" || marketBuyMode(task) !== "bin" && task.settings.bidRule !== "fixed");
           if (needsQuotes && eligible.length && (c.quotedAt === null || now() - c.quotedAt >= 3e4 && eligible.some((row) => {
             try {
@@ -42330,9 +42499,11 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
           }
           return { kind: "wait", until: now() + (c.next >= c.catalog.candidates.length ? 3e4 : 1e3) };
         }
+        if (task.mode === "fixed" && c.clubExcludedAll) return { kind: "done", reason: "MARKET_CLUB_VERSIONS_OWNED" };
         for (let i = 0; i < task.players.length; i++) {
           const row = task.players[(c.index + i) % task.players.length];
           if (marketRecoveryBlocks(ledger, { taskId: task.id, definitionId: row.definitionId })) continue;
+          if (clubOwned(c, row.definitionId)) continue;
           const copies = held.filter((h) => h.definitionId === row.definitionId && h.phase !== "sold").length + auctions.filter((a) => a.definitionId === row.definitionId).length;
           if (row.qty !== null && copies >= row.qty) continue;
           const side = marketBuyMode(task) === "bid" ? "bid" : "buy";
@@ -43002,6 +43173,18 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       await checkOtherTransactions();
       assert();
     };
+    const inspectClubOwnerships = async (definitionIds) => {
+      const ids2 = [...new Set((definitionIds || []).map(Number).filter((id16) => Number.isSafeInteger(id16) && id16 > 0))];
+      await guards();
+      if (typeof inventory.inspectDefinitions === "function") {
+        for (let start = 0; start < ids2.length; start += 50) {
+          await inventory.inspectDefinitions(ids2.slice(start, start + 50));
+          await guards();
+        }
+      }
+      assert();
+      return trade.inspectDefinitionOwnerships(ids2);
+    };
     const searchSnapshots = /* @__PURE__ */ new WeakMap();
     const pileStamp = () => {
       if (typeof repository.isDirty !== "function" || repository.isDirty(5) !== false || repository.isDirty(6) !== false) return null;
@@ -43160,6 +43343,12 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         return auctions.read(rows);
       },
       priceTiers: () => root.UTCurrencyInputControl?.PRICE_TIERS?.map((row) => ({ min: row.min, inc: row.inc })),
+      inspectDefinitionOwnership(definitionId) {
+        const result = trade.inspectDefinitionOwnerships([definitionId]);
+        return result[Number(definitionId)] || { definitionId: Number(definitionId), club: 0, transfer: 0, unassigned: 0, storage: 0 };
+      },
+      inspectDefinitionOwnerships: (definitionIds) => trade.inspectDefinitionOwnerships(definitionIds),
+      refreshDefinitionOwnerships: inspectClubOwnerships,
       async inspectOwned(row, { task } = {}) {
         await guards();
         const result = task?.mode === "sell" ? cachedOwned(row) : await owned2(row);
@@ -43229,7 +43418,10 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         }
         const cap = capabilities();
         if ((task?.schedule || task && !marketTaskAutoLists(task)) && ["search", "buy", "bid", "move"].includes(action.kind) && cap.freeSlots < 1) fail40("TRANSFER_FULL");
-        if (["buy", "bid", "search"].includes(action.kind)) {
+        if (task?.settings?.clubMissingOnly === true && ["buy", "bid", "search"].includes(action.kind)) {
+          const ownerships = await inspectClubOwnerships([action.definitionId]);
+          const ownership = ownerships[action.definitionId] || { club: 0 };
+          if (ownership?.club > 0) return { ready: true, skip: true, skipReason: "MARKET_CLUB_VERSION_OWNED" };
           const count3 = repository.numItemsInCache(6), max = root.MAX_NEW_ITEMS;
           if (!Number.isSafeInteger(count3) || !Number.isSafeInteger(max) || count3 < 0 || count3 >= max || cap.freeSlots < 1) fail40("FUNDS_OR_CAPACITY");
           if (action.kind === "buy" && trade.inspectPurchase(refFor(action)).status === "loaded") fail40("ITEM_OCCUPIED");
@@ -43245,6 +43437,10 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       async send({ action, task, beforeDispatch, beforeRequest, executionScope }) {
         const mode = marketBuyMode(task);
         if (action.kind === "bid" && mode === "bin" || action.kind === "buy" && mode === "bid") fail40("BUY_RULE_CHANGED");
+        if (task?.settings?.clubMissingOnly === true && ["search", "buy", "bid"].includes(action.kind)) {
+          const ownerships = await inspectClubOwnerships([action.definitionId]);
+          if (ownerships[action.definitionId]?.club > 0) fail40("CLUB_VERSION_OWNED");
+        }
         const hit = hitSnapshot(action, task, executionScope);
         const listingMove = action.kind === "move" && task.mode === "sell";
         if (!hit && action.kind !== "list" && !listingMove) await pace();
@@ -43281,8 +43477,17 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
           } catch {
           }
         };
-        const options = { beforeRequest, listingMove, beforeDispatch: (item2) => {
+        const options = { beforeRequest: async () => {
+          await beforeRequest?.();
+          if (task?.settings?.clubMissingOnly === true && ["search", "buy", "bid"].includes(action.kind)) {
+            const ownerships = await inspectClubOwnerships([action.definitionId]);
+            if (ownerships[action.definitionId]?.club > 0) fail40("CLUB_VERSION_OWNED");
+          }
+        }, listingMove, beforeDispatch: (item2) => {
           assert();
+          if (task?.settings?.clubMissingOnly === true && ["search", "buy", "bid"].includes(action.kind)) {
+            if (trade.inspectDefinitionOwnership(action.definitionId)?.club > 0) fail40("CLUB_VERSION_OWNED");
+          }
           if (["buy", "bid"].includes(action.kind)) {
             if (hit) hitSnapshot(action, task, executionScope);
             if (task.mode === "filter") {
@@ -47173,10 +47378,10 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   var samePost = (a, b) => a && b && a.id === b.id && a.author.toLowerCase() === b.author.toLowerCase();
   function parseEventPostUrl(input) {
     if (typeof input !== "string" || input.length > 2048 || /[\u0000-\u001f\u007f\\]/.test(input)) return null;
-    const text7 = input.trim();
-    if (!/^https:\/\/(?:www\.)?(?:x|twitter)\.com\/[A-Za-z0-9_]{1,15}\/status\/[1-9]\d{14,21}\/?(?:[?#].*)?$/i.test(text7)) return null;
+    const text8 = input.trim();
+    if (!/^https:\/\/(?:www\.)?(?:x|twitter)\.com\/[A-Za-z0-9_]{1,15}\/status\/[1-9]\d{14,21}\/?(?:[?#].*)?$/i.test(text8)) return null;
     try {
-      const value = new URL(text7), match = /^\/([A-Za-z0-9_]{1,15})\/status\/([1-9]\d{14,21})\/?$/.exec(value.pathname);
+      const value = new URL(text8), match = /^\/([A-Za-z0-9_]{1,15})\/status\/([1-9]\d{14,21})\/?$/.exec(value.pathname);
       if (value.protocol !== "https:" || value.username || value.password || value.port || !match || BigInt(match[2]) > 18446744073709551615n) return null;
       return { url: `https://x.com/${match[1]}/status/${match[2]}`, author: match[1], id: match[2] };
     } catch {
@@ -47206,13 +47411,13 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     });
     return { search: true, threads: [root.id], authors: checked ? [{ rootId: root.id, handle: root.author }] : [], calls: safe3 };
   }
-  var sourceQuote = (text7, value) => {
+  var sourceQuote = (text8, value) => {
     if (typeof value !== "string" || !value.length || value.length > 180) return null;
     const token = (c) => c != null && /[\p{L}\p{N}]/u.test(c);
     let at11 = -1;
-    while ((at11 = text7.indexOf(value, at11 + 1)) !== -1) {
+    while ((at11 = text8.indexOf(value, at11 + 1)) !== -1) {
       const end = at11 + value.length;
-      if (token(value[0]) && token(text7[at11 - 1]) || token(value.at(-1)) && (token(text7[end]) || /[.,]/.test(text7[end] ?? "") && /[0-9٠-٩۰-۹]/.test(text7[end + 1] ?? ""))) continue;
+      if (token(value[0]) && token(text8[at11 - 1]) || token(value.at(-1)) && (token(text8[end]) || /[.,]/.test(text8[end] ?? "") && /[0-9٠-٩۰-۹]/.test(text8[end + 1] ?? ""))) continue;
       return value;
     }
     return null;
@@ -47229,8 +47434,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       return value >= 150n && value <= 15000000n ? Number(value) : null;
     });
   }
-  function entryFromSource(raw, text7) {
-    const quote2 = sourceQuote(text7, raw?.quote);
+  function entryFromSource(raw, text8) {
+    const quote2 = sourceQuote(text8, raw?.quote);
     if (!quote2) return null;
     const strict = quotedAmounts(quote2, "(?:<(?!=)|\\b(?:under|below|less\\s+than)\\b|(?:\u0628?\u0623\u0642\u0644|\u0628?\u0627\u0642\u0644)\\s+\u0645\u0646|\u062A\u062D\u062A|\u062F\u0648\u0646)");
     const inclusive = quotedAmounts(quote2, "(?:<=|\u2264|\\b(?:at\\s+most|up\\s+to)\\b|\u0628\u062D\u062F\\s+\u0623\u0642\u0635\u0649|\u062D\u062A\u0649|\u0644\u0627\\s+\u064A\u0632\u064A\u062F\\s+\u0639\u0646)");
@@ -47239,17 +47444,17 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     if (ceiling === null || raw.ceiling !== ceiling || raw.strictBelow !== strictBelow) return null;
     return { ceiling, strictBelow, quote: quote2 };
   }
-  function targetFromSource(raw, text7) {
-    const quote2 = sourceQuote(text7, raw.targetQuote);
+  function targetFromSource(raw, text8) {
+    const quote2 = sourceQuote(text8, raw.targetQuote);
     if (!quote2) return { targetPrice: null, targetQuote: null };
     const prices = quotedAmounts(quote2, "(?:\\b(?:target(?:\\s+price)?|sell(?:\\s+(?:at|for))?)\\b|\u0627\u0644\u0647\u062F\u0641|\u0647\u062F\u0641|\u0627\u0644\u0628\u064A\u0639|\u0628\u064A\u0639)\\s*(?:(?:is|of)\\s*|[:=]\\s*)?");
     return prices.length === 1 && prices[0] !== null && raw.targetPrice === prices[0] ? { targetPrice: prices[0], targetQuote: quote2 } : { targetPrice: null, targetQuote: null };
   }
-  function namedPlayers(raw, text7) {
+  function namedPlayers(raw, text8) {
     if (!Array.isArray(raw)) return [];
     const players = [], seen = /* @__PURE__ */ new Set();
     for (const player of raw.slice(0, 8)) {
-      const name2 = player?.name, quote2 = sourceQuote(text7, player?.nominationQuote);
+      const name2 = player?.name, quote2 = sourceQuote(text8, player?.nominationQuote);
       if (typeof name2 !== "string" || !name2.trim() || name2 !== name2.trim() || name2.length > 100 || !quote2) continue;
       const start = quote2.indexOf(name2), word = (char) => /[\p{L}\p{N}_]/u.test(char ?? "");
       if (start < 0 || word(name2[0]) && word(quote2[start - 1]) || word(name2.at(-1)) && word(quote2[start + name2.length])) continue;
@@ -47268,17 +47473,17 @@ ${version ?? ""}`;
     const snowflake = Number((BigInt(post.id) >> 22n) + 1288834974657n);
     if (!Number.isSafeInteger(at11) || at11 > now || now - at11 > MAX_AGE || snowflake > now || now - snowflake > MAX_AGE || Math.abs(snowflake - at11) > 3e5) return null;
     if (typeof raw.text !== "string") return null;
-    const text7 = raw.text.slice(0, 1800).replace(/[\uD800-\uDBFF]$/, "");
-    if (!text7.trim() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text7) || raw.topic !== "evo") return null;
+    const text8 = raw.text.slice(0, 1800).replace(/[\uD800-\uDBFF]$/, "");
+    if (!text8.trim() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text8) || raw.topic !== "evo") return null;
     return {
       url: post.url,
       author: post.author,
       at: at11,
-      text: text7,
+      text: text8,
       topic: raw.topic,
-      players: namedPlayers(raw.players, text7),
-      entry: entryFromSource(raw.entry, text7),
-      ...targetFromSource(raw, text7),
+      players: namedPlayers(raw.players, text8),
+      entry: entryFromSource(raw.entry, text8),
+      ...targetFromSource(raw, text8),
       threadChecked: true,
       threadComplete: false,
       // Partial source hints stay in text; they are never a complete eligibility contract.
@@ -48716,9 +48921,9 @@ ${version ?? ""}`;
   };
   var streamlinedExternalReason = (reason) => reason?.startsWith("prerequisite-") ? `Club \u524D\u7F6E\u5361\uFF1A${labels[reason.slice(13)] ?? reason.slice(13)}` : labels[reason] ?? reason;
   function renderStreamlinedExternalSelection({ document, parent, snapshot, renderCard, onSelection, isBusy }) {
-    const add3 = (parent2, tag, text7 = "") => {
+    const add3 = (parent2, tag, text8 = "") => {
       const node = document.createElement(tag);
-      node.textContent = text7;
+      node.textContent = text8;
       parent2.append(node);
       return node;
     };
@@ -48732,8 +48937,8 @@ ${version ?? ""}`;
     summary3.dataset.externalSummary = "";
     const actions = add3(parent, "div");
     actions.className = "external-actions";
-    const button = (text7, action) => {
-      const node = add3(actions, "button", text7);
+    const button = (text8, action) => {
+      const node = add3(actions, "button", text8);
       node.type = "button";
       controls.add(node);
       node.addEventListener("click", (event) => {
@@ -48900,38 +49105,38 @@ ${version ?? ""}`;
       "checking-holdings": "\u6838\u5BF9 Club \u7248\u672C\u6301\u6709",
       "purchase-rejected": "EA \u62D2\u7EDD\u4E86\u4E70\u5165\u8BF7\u6C42"
     }[p.phase] ?? "\u6267\u884C\u4E2D";
-    let text7 = `${Number.isSafeInteger(p.batchNumber) ? `\u7B2C ${number4(p.batchNumber)} \u6279 \xB7 ` : ""}${label}`;
-    if (p.phase === "checking-holdings") text7 += `
+    let text8 = `${Number.isSafeInteger(p.batchNumber) ? `\u7B2C ${number4(p.batchNumber)} \u6279 \xB7 ` : ""}${label}`;
+    if (p.phase === "checking-holdings") text8 += `
 \u7248\u672C\u6838\u5BF9 ${number4(p.holdingsBatch)} / ${number4(p.holdingsBatchTotal)} \u7EC4 \xB7 \u7B2C ${number4(Math.floor((p.offset ?? 0) / 250) + 1)} \u9875`;
-    if (p.playerName || Number.isSafeInteger(p.rating)) text7 += `
+    if (p.playerName || Number.isSafeInteger(p.rating)) text8 += `
 \u5F53\u524D\u5019\u9009\uFF1A${p.playerName ?? "\u59D3\u540D\u672A\u53D6\u5F97"} \xB7 ${number4(p.rating)} OVR \xB7 \u4E0A\u9650 ${number4(p.maxBuy)} \u91D1\u5E01 \xB7 \u5C1D\u8BD5 ${number4(p.attempt)} / ${number4(p.attemptLimit)}`;
-    if (p.purchaseTarget !== void 0) text7 += `
+    if (p.purchaseTarget !== void 0) text8 += `
 \u5DF2\u8D2D ${number4(p.purchased)} / ${number4(p.purchaseTarget)} \u5F20 \xB7 \u5DF2\u82B1\u8D39 ${number4(p.spent)} / ${number4(p.budget)} \u91D1\u5E01`;
-    text7 += `
+    text8 += `
 ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contributed)} \u5F20 \xB7 ` : ""}\u5DF2\u786E\u8BA4 ${number4(p.submittedScore)} / ${number4(p.targetScore)} \u5206`;
-    if (p.readyCount !== void 0) text7 += `
+    if (p.readyCount !== void 0) text8 += `
 \u672C\u6279\u5C31\u7EEA ${number4(p.readyCount)} / ${number4(p.selectionLimit)} \u5F20 \xB7 ${number4(p.readyPoints)} \u5206`;
-    if (p.phase === "materialize") text7 += `
+    if (p.phase === "materialize") text8 += `
 \u5916\u90E8\u5361 ${number4(p.completed)} / ${number4(p.materialTotal)} \u5F20`;
-    if (p.phase === "replanning" && p.excludedUnavailable > 0) text7 += `
+    if (p.phase === "replanning" && p.excludedUnavailable > 0) text8 += `
 \u5DF2\u8DF3\u8FC7 ${number4(p.excludedUnavailable)} \u4E2A\u9650\u4EF7\u5185\u65E0\u8D27\u7684\u7248\u672C`;
-    if (p.missingStock > 0) text7 += `
+    if (p.missingStock > 0) text8 += `
 \u5DF2\u8DF3\u8FC7\u7F3A\u5931\u5E93\u5B58 ${number4(p.missingStock)} \u5F20`;
-    if (p.phase === "progress-backoff") text7 += `
+    if (p.phase === "progress-backoff") text8 += `
 \u51C6\u5907\u7B2C ${number4(p.attempt + 1)} / ${number4(p.attemptLimit)} \u6B21\u8BFB\u53D6 \xB7 \u7B49\u5F85 ${number4(Math.ceil(p.waitMs / 1e3))} \u79D2`;
-    return text7;
+    return text8;
   }
   function streamlinedExecutionClock(p, elapsedMs = 0, phaseElapsedMs = 0, active = true) {
     const seconds = (ms) => Math.floor(Math.max(0, Number.isFinite(ms) ? ms : 0) / 1e3);
-    let text7 = `\u672C\u6B21\u8017\u65F6 ${seconds(elapsedMs)} \u79D2`;
-    if (active) text7 += ` \xB7 \u5F53\u524D\u6B65\u9AA4\u7B49\u5F85 ${seconds(phaseElapsedMs)} \u79D2`;
+    let text8 = `\u672C\u6B21\u8017\u65F6 ${seconds(elapsedMs)} \u79D2`;
+    if (active) text8 += ` \xB7 \u5F53\u524D\u6B65\u9AA4\u7B49\u5F85 ${seconds(phaseElapsedMs)} \u79D2`;
     if (active && p?.phase === "partial-ready" && Number.isSafeInteger(p.waitMs)) {
-      text7 += ` \xB7 \u9884\u8BA1\u6536\u6279\u7B49\u5F85\u5269\u4F59 ${Math.ceil(Math.max(0, p.waitMs - Math.max(0, phaseElapsedMs)) / 1e3)} \u79D2`;
+      text8 += ` \xB7 \u9884\u8BA1\u6536\u6279\u7B49\u5F85\u5269\u4F59 ${Math.ceil(Math.max(0, p.waitMs - Math.max(0, phaseElapsedMs)) / 1e3)} \u79D2`;
     }
     if (active && ["batch-cooldown", "progress-backoff"].includes(p?.phase) && Number.isSafeInteger(p.waitMs)) {
-      text7 += ` \xB7 \u8BFB\u53D6\u7B49\u5F85\u5269\u4F59 ${Math.ceil(Math.max(0, p.waitMs - Math.max(0, phaseElapsedMs)) / 1e3)} \u79D2`;
+      text8 += ` \xB7 \u8BFB\u53D6\u7B49\u5F85\u5269\u4F59 ${Math.ceil(Math.max(0, p.waitMs - Math.max(0, phaseElapsedMs)) / 1e3)} \u79D2`;
     }
-    return text7;
+    return text8;
   }
   function streamlinedExecutionMessage(reason, recovery = null, protection = null) {
     if (marketTrafficMessages[reason]) return marketTrafficMessages[reason];
@@ -49040,7 +49245,10 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       FC27_STREAMLINED_FOREIGN_PURCHASE_MATERIAL_RESERVED: "\u5F53\u524D\u5269\u4F59\u6279\u6B21\u5305\u542B\u65E7\u4EFB\u52A1\u5F85\u6838\u5BF9\u7684\u540C\u4E00\u5F20\u5361\uFF0C\u6682\u4E0D\u6295\u5165\u3002\u5DF2\u786E\u8BA4\u79EF\u5206\u548C\u65E7\u8BB0\u5F55\u5747\u4FDD\u7559\uFF1B\u4E0D\u4F1A\u91CD\u590D\u4E70\u5361\u6216\u6D88\u8017\u8FD9\u5F20\u5361\u3002",
       FC27_STREAMLINED_FOREIGN_PURCHASE_SCOPE_BLOCKED: "\u65E7\u4EFB\u52A1\u4ECD\u5F85\u6838\u5BF9\uFF1B\u672C\u6B21\u53EA\u5141\u8BB8\u6062\u590D\u4E0D\u91CD\u53E0\u7684 Club/SBC \u4ED3\u5E93\u5361\u3002\u542B\u8865\u5361\u3001\u5916\u90E8\u5361\u79FB\u52A8\u6216\u91C7\u8D2D\u56DE\u6267\u7684\u8DEF\u7EBF\u6682\u4E0D\u6267\u884C\u3002",
       FC27_STREAMLINED_FOREIGN_PURCHASE_SCOPE_UNVERIFIED: "\u65E7\u4EFB\u52A1\u7684\u7CBE\u786E\u6750\u6599\u8303\u56F4\u5C1A\u672A\u6838\u9A8C\uFF0C\u6682\u4E0D\u6295\u5165\uFF1B\u5DF2\u786E\u8BA4\u79EF\u5206\u4E0E\u65E7\u8BB0\u5F55\u4FDD\u7559\u3002",
-      FC27_STREAMLINED_MATERIALIZE_RECOVERY_REQUIRED: `\u53E6\u4E00\u4E2A SBC\uFF08Set ${recovery?.setId ?? "?"} / Challenge ${recovery?.challengeId ?? "?"}\uFF09\u4ECD\u6709\u672A\u6838\u5BF9\u7684\u5916\u90E8\u5361\u79FB\u52A8\u8BB0\u5F55\uFF08${recovery?.pendingCount ?? "?"} \u5F20\uFF09\u3002\u8BF7\u5148\u70B9\u51FB\u201C\u6838\u5BF9\u5E76\u6062\u590D\u201D\uFF1B\u8FD9\u91CC\u53EA\u68C0\u67E5\u662F\u5426\u5DF2\u8FDB\u5165 Club\uFF0C\u4E0D\u4F1A\u91CD\u590D\u79FB\u52A8\u3001\u8D2D\u4E70\u6216\u8D21\u732E\u3002`,
+      FC27_STREAMLINED_MATERIALIZE_SOURCE_MISSING: "\u539F\u4F4D\u7F6E\u5DF2\u627E\u4E0D\u5230\u9009\u4E2D\u7684\u8FD9\u5F20\u5361\u3002\u8BF7\u6253\u5F00 EA \u539F\u751F\u8F6C\u4F1A\u5217\u8868\u6216\u672A\u5206\u914D\u533A\u67E5\u770B\uFF0C\u518D\u70B9\u201C\u5237\u65B0\u5217\u8868\u201D\u91CD\u65B0\u9009\u5361\u3002",
+      FC27_STREAMLINED_MATERIALIZE_SOURCE_UNVERIFIED: "EA \u672A\u80FD\u786E\u8BA4\u8FD9\u5F20\u5361\u662F\u5426\u4ECD\u5728\u539F\u4F4D\u7F6E\u3002\u8BF7\u6253\u5F00\u539F\u751F\u8F6C\u4F1A\u5217\u8868\u6216\u672A\u5206\u914D\u533A\u5237\u65B0\uFF0C\u518D\u8FD4\u56DE\u91CD\u8BD5\u3002",
+      FC27_STREAMLINED_MATERIALIZE_DUPLICATE_BLOCKED: "Club \u5DF2\u6709\u540C\u7248\u672C\u5361\u3002\u8BF7\u70B9\u201C\u5237\u65B0\u5217\u8868\u201D\u91CD\u65B0\u9009\u62E9\uFF0C\u4EE5\u4FBF\u5148\u8D21\u732E Club \u4E2D\u7684\u90A3\u5F20\u3002",
+      FC27_STREAMLINED_MATERIALIZE_RECOVERY_REQUIRED: recovery?.pendingCount > 0 ? `SBC\uFF08Set ${recovery.setId} / Challenge ${recovery.challengeId}\uFF09\u6709 ${recovery.pendingCount} \u5F20\u5916\u90E8\u5361\u7684\u79FB\u5165\u7ED3\u679C\u5F85\u6838\u5BF9\u3002\u8BF7\u70B9\u51FB\u201C\u6838\u5BF9\u5E76\u6062\u590D\u201D\uFF0C\u8FD9\u91CC\u53EA\u68C0\u67E5\u662F\u5426\u5DF2\u8FDB\u5165 Club\uFF0C\u4E0D\u4F1A\u91CD\u590D\u79FB\u52A8\u3001\u8D2D\u4E70\u6216\u8D21\u732E\u3002` : "\u5916\u90E8\u5361\u4F4D\u7F6E\u9700\u8981\u91CD\u65B0\u786E\u8BA4\u3002\u8BF7\u6253\u5F00 EA \u539F\u751F\u8F6C\u4F1A\u5217\u8868\u6216\u672A\u5206\u914D\u533A\u67E5\u770B\uFF0C\u518D\u70B9\u201C\u5237\u65B0\u5217\u8868\u201D\u91CD\u65B0\u9009\u5361\u3002",
       FC27_STREAMLINED_COMPLETED: "\u6240\u9009\u76EE\u6807\u5DF2\u8FBE\u6210\uFF0C\u65E0\u9700\u518D\u6B21\u8D21\u732E\u3002",
       FC27_STREAMLINED_PREVIOUS_CYCLE_COMPLETED: "\u4E0A\u4E00\u8F6E\u8D21\u732E\u5DF2\u786E\u8BA4\u5B8C\u6210\uFF0C\u5F53\u524D\u9875\u9762\u79EF\u5206\u5DF2\u56DE\u5230\u65B0\u4E00\u8F6E\uFF1B\u4E0D\u662F\u4E0A\u6B21\u63D0\u4EA4\u5931\u8D25\u3002\u5DF2\u786E\u8BA4\u8BB0\u5F55\u4FDD\u7559\uFF0C\u4E0D\u4F1A\u91CD\u6295\u3002\u8BF7\u901A\u8FC7 EA \u539F\u751F\u5165\u53E3\u5F00\u59CB\u672C\u8F6E\uFF0C\u518D\u751F\u6210\u65B0\u65B9\u6848\u3002",
       FC27_STREAMLINED_PURCHASE_PENDING: "\u6B64\u8DEF\u7EBF\u542B\u5F85\u8D2D\u6750\u6599\uFF1B\u5148\u5B8C\u6210\u8D2D\u4E70\u5E76\u6838\u5BF9\u771F\u5B9E\u5B9E\u4F53\uFF0C\u624D\u80FD\u8D21\u732E\u3002"
@@ -49089,6 +49297,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
     .player-card slot::slotted(.gallery-native-card.owned-card){transform:scale(1.75);transform-origin:top left}
     .player-text strong{white-space:normal;overflow-wrap:anywhere;font-size:16px}.player-text span{font-size:14px}
     .player-points,.player-price{font-size:15px}.player-price small{margin:3px 0;font-size:12px}
+    .set-overview{border:1px solid #536570;border-radius:6px;padding:0 10px;margin:10px 0;background:#1c2b34}.set-overview summary{font-weight:bold;color:#b4f2d7;padding:8px 0}.set-overview-meta{display:flex;flex-wrap:wrap;gap:8px;color:#b4c4cd;margin:0 0 8px}.set-overview-list{display:grid;gap:4px;margin-bottom:8px}.set-overview-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:6px 0;border-top:1px solid #364956}.set-overview-row.current{color:#b4f2d7}.set-overview-row small{margin:0;color:#b4c4cd}.set-overview-warning{color:#ffd48a;margin:4px 0 10px}
     dialog[open]{display:flex;flex-direction:column}.panel-body{min-height:0;overflow:auto;overscroll-behavior:contain}
     footer{display:block;position:static;flex-shrink:0;padding:10px 0 0}.actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
     footer output{margin:0 0 6px;max-height:10em;overflow:auto;font-size:13px}footer small{margin:4px 0 8px;font-size:12px}footer progress{display:block;margin:6px 0}
@@ -49097,7 +49306,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
     .external-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:10px 0}.external-row{display:grid;grid-template-columns:104px minmax(0,1fr);align-items:center;gap:12px;padding:8px 0;border-top:1px solid #364956}.external-choice{display:flex;align-items:center;gap:8px}.external-choice input{flex-shrink:0}.external-row .player-text span{white-space:normal;overflow-wrap:anywhere}
     @media(max-width:500px){.player-row{grid-template-columns:88px minmax(0,1fr);gap:4px 12px;min-height:136px}.player-card{grid-row:1/4;width:88px;height:123px}.player-card slot{transform:scale(.6111111)}.player-card slot::slotted(.gallery-native-card.owned-card){transform:scale(1.75)}.player-text{grid-column:2}.player-points,.player-price{grid-column:2;text-align:left}.player-price small{display:inline;margin-left:8px}}
   </style><dialog aria-label="FCAT \u79EF\u5206\u89E3\u9898"><div class="panel-body"><header><strong>FCAT \u79EF\u5206\u89E3\u9898</strong><button data-close aria-label="\u5173\u95ED">\xD7</button></header>
-    <div data-target></div><div class="tabs"><button data-local aria-pressed="true">\u5F53\u524D SBC</button><button data-global aria-pressed="false">\u5168\u5C40\u8BBE\u7F6E</button></div>
+    <div data-target></div><div data-set-overview hidden></div><div class="tabs"><button data-local aria-pressed="true">\u5F53\u524D SBC</button><button data-global aria-pressed="false">\u5168\u5C40\u8BBE\u7F6E</button></div>
     <section data-settings><div class="fields"><label>\u89C4\u5212\u76EE\u6807<select data-objective><option value="inventory-first">\u5E93\u5B58\u4F18\u5148\uFF1AStorage \u2192 Club \u2192 \u7F3A\u53E3\u8865\u5361</option><option value="lowest-value">\u6700\u4F4E\u603B\u6750\u6599\u4EF7\u503C\uFF08\u5E93\u5B58+\u5F85\u8D2D\uFF09</option><option value="lowest-coins">\u5148\u6700\u4F4E\u8D2D\u5361\u91D1\u5E01\uFF0C\u518D\u5E93\u5B58\u4EF7\u503C</option><option value="fewest-cards">\u6700\u5C11\u5361\u6570</option></select></label>
     <label>\u6750\u6599\u8303\u56F4<select data-mode><option value="inventory-market">\u5E93\u5B58+\u8865\u5361</option><option value="inventory">\u4EC5\u5E93\u5B58</option><option value="market">\u4EC5\u5E02\u573A\u8865\u5361</option></select></label>
     <label>\u5E93\u5B58\u6700\u9AD8\u8BC4\u5206<input data-rating type="number" min="1" max="99" step="1"></label><label>\u8865\u5361\u6700\u9AD8\u8BC4\u5206<input data-market-rating type="number" min="1" max="99" step="1"></label><label>\u90E8\u5206\u6279\u6B21\u7B49\u5F85\u4E0A\u9650\uFF08\u79D2\uFF0C\u5DF2\u641C\u5C3D\u65F6\u8DF3\u8FC7\uFF09<input data-wait type="number" min="0" max="3600" step="1"></label></div><div class="sources"><label><input data-club type="checkbox">Club</label><label><input data-storage type="checkbox">SBC \u4ED3\u5E93</label><label><input data-unassigned type="checkbox">\u672A\u5206\u914D</label><label><input data-transfer type="checkbox">\u8F6C\u4F1A\u5217\u8868</label></div>
@@ -49264,6 +49473,40 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       node("wait").value = String(s.partialWaitMs / 1e3);
       for (const key2 of ["club", "storage", "unassigned", "transfer"]) node(key2).checked = s.sources.includes(key2);
     };
+    const renderSetOverview = (overview) => {
+      const container = node("set-overview");
+      container.replaceChildren();
+      if (!overview || !Number.isSafeInteger(overview.setId)) {
+        container.hidden = true;
+        return;
+      }
+      container.hidden = false;
+      const details = add3(container, "details");
+      details.className = "set-overview";
+      details.open = true;
+      const completed = Number.isSafeInteger(overview.challengesCompletedCount) ? overview.challengesCompletedCount : (overview.children ?? []).filter((row) => row.completed).length;
+      const total = Number.isSafeInteger(overview.challengesCount) ? overview.challengesCount : (overview.children ?? []).length;
+      add3(details, "summary", `${overview.name ?? `Set ${overview.setId}`} \xB7 \u5B50\u9879\u76EE ${number4(completed)} / ${number4(total)}`);
+      const meta = add3(details, "div");
+      meta.className = "set-overview-meta";
+      if (Number.isSafeInteger(overview.totalSubmittedScore)) add3(meta, "span", `\u7236 Set \u5DF2\u63D0\u4EA4 ${number4(overview.totalSubmittedScore)} \u5206`);
+      add3(meta, "span", `Set ${number4(overview.setId)}`);
+      const rows = add3(details, "div");
+      rows.className = "set-overview-list";
+      for (const child of overview.children ?? []) {
+        const row = add3(rows, "div");
+        row.className = `set-overview-row${child.current ? " current" : ""}`;
+        const name2 = add3(row, "span", child.name ?? `Challenge ${number4(child.id)}`);
+        if (child.current) name2.title = "\u5F53\u524D\u6253\u5F00\u7684\u5B50\u9879\u76EE";
+        const score2 = child.targetScore == null || child.submittedScore == null ? "\u5206\u6570\u5F85\u6838\u5B9E" : `${number4(child.submittedScore)} / ${number4(child.targetScore)}`;
+        add3(row, "span", score2);
+        add3(row, "small", child.completed ? "\u5DF2\u5B8C\u6210" : child.status === "IN_PROGRESS" ? "\u8FDB\u884C\u4E2D" : "\u672A\u5F00\u59CB");
+      }
+      if (overview.completeList !== true) {
+        const warning = add3(details, "div", "EA \u5F53\u524D\u672A\u8FD4\u56DE\u5B8C\u6574\u5B50\u9879\u76EE\u5217\u8868\uFF1BFCAT \u4E0D\u4F1A\u5408\u5E76\u7236 Set \u5206\u6570\uFF0C\u4E5F\u4E0D\u4F1A\u81EA\u52A8\u5207\u6362\u6216\u6267\u884C\u5176\u4ED6\u5B50\u9879\u76EE\u3002");
+        warning.className = "set-overview-warning";
+      }
+    };
     const selectScope = (value) => {
       global = value;
       node("local").setAttribute("aria-pressed", String(!value));
@@ -49300,6 +49543,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       externalMode = value;
       node("settings").hidden = value;
       shadow.querySelector(".tabs").hidden = value;
+      if (value) node("set-overview").hidden = true;
       node("solve").hidden = value;
       node("external-refresh").hidden = !value;
       node("external-prepare").hidden = !value;
@@ -49329,6 +49573,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       shown = null;
       resetProgress();
       session2.clearPreview?.();
+      renderSetOverview(null);
       origin = target;
       const serial = ++opened;
       dialog.showModal();
@@ -49342,6 +49587,11 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         if (serial !== opened) return;
         const c = result.challenge, s = result.settings;
         node("target").textContent = `${c.name ?? "Streamlined SBC"} \xB7 ${number4(c.submittedScore)} / ${number4(c.targetScore)} \xB7 \u5269\u4F59 ${number4(c.remainingScore)}`;
+        try {
+          renderSetOverview(session2.readSetOverview?.() ?? null);
+        } catch {
+          renderSetOverview(null);
+        }
         applySettings(s);
         node("status").textContent = "\u89C4\u5212\u4E0D\u4F1A\u9009\u5361\u6216\u63D0\u4EA4\u3002";
         selectScope(false);
@@ -49521,10 +49771,10 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
           const row = add3(inventoryList, "div");
           row.className = `inventory-row${item2.consumed ? " consumed" : ""}`;
           add3(row, "strong", number4(item2.rating));
-          const text7 = add3(row, "div");
-          add3(text7, "strong", item2.name ?? `\u7248\u672C ${item2.definitionId}\uFF08\u59D3\u540D\u672A\u53D6\u5F97\uFF09`);
+          const text8 = add3(row, "div");
+          add3(text8, "strong", item2.name ?? `\u7248\u672C ${item2.definitionId}\uFF08\u59D3\u540D\u672A\u53D6\u5F97\uFF09`);
           const pile = { club: "Club", storage: "SBC \u4ED3\u5E93", unassigned: "\u672A\u5206\u914D \u2192 Club", transfer: "\u8F6C\u4F1A\u5217\u8868 \u2192 Club" }[item2.pile] ?? "\u6765\u6E90\u672A\u6838\u9A8C";
-          add3(text7, "small", `${pile} \xB7 ${number4(item2.points)} \u5206 \xB7 ${item2.price == null ? "\u4F30\u503C\u672A\u77E5" : `\u4F30\u503C ${number4(item2.price)} \u91D1\u5E01`} \xB7 ${item2.missing ? "\u5E93\u5B58\u7F3A\u5931\uFF0C\u5DF2\u8DF3\u8FC7" : item2.consumed ? "\u5DF2\u6D88\u8017" : "\u5C06\u6D88\u8017"}`);
+          add3(text8, "small", `${pile} \xB7 ${number4(item2.points)} \u5206 \xB7 ${item2.price == null ? "\u4F30\u503C\u672A\u77E5" : `\u4F30\u503C ${number4(item2.price)} \u91D1\u5E01`} \xB7 ${item2.missing ? "\u5E93\u5B58\u7F3A\u5931\uFF0C\u5DF2\u8DF3\u8FC7" : item2.consumed ? "\u5DF2\u6D88\u8017" : "\u5C06\u6D88\u8017"}`);
         }
         if (rows.length > 50) {
           add3(inventoryList, "small", `\u663E\u793A ${inventoryPage * 50 + 1}\u2013${Math.min((inventoryPage + 1) * 50, rows.length)} / ${rows.length} \u5F20`);
@@ -49672,12 +49922,12 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
             const row = add3(list3, "div");
             row.className = "player-row";
             renderCard(row, item2, generation);
-            const text7 = add3(row, "div");
-            text7.className = "player-text";
-            add3(text7, "strong", item2.name ?? `\u7248\u672C ${item2.definitionId}`);
-            if (item2.replaceWith) add3(text7, "span", `\u786E\u8BA4\u540E\u4ECE ${item2.replaceWith.pile === "transfer" ? "Transfer" : "Unassigned"} \u79FB\u5165\u540C\u7248\u672C #${item2.replaceWith.id} \xB7 ${consumedIds.has(item2.replaceWith.id) ? "\u4E0B\u6279\u8D21\u732E" : "\u7559\u5728 Club"}`);
-            add3(text7, "span", `${number4(item2.rating)} OVR \xB7 ${number4(item2.points)} \u5206`);
-            add3(text7, "span", item2.source === "market" ? "\u5F85\u8D2D \xB7 \u5E02\u573A\u6982\u5FF5\u5361" : item2.pile === "storage" ? "SBC \u4ED3\u5E93 \xB7 \u5DF2\u6709" : item2.pile === "unassigned" ? "\u672A\u5206\u914D \u2192 Club \xB7 \u5DF2\u6709" : item2.pile === "transfer" ? "\u8F6C\u4F1A\u5217\u8868 \u2192 Club \xB7 \u5DF2\u6709" : "Club \xB7 \u5DF2\u6709");
+            const text8 = add3(row, "div");
+            text8.className = "player-text";
+            add3(text8, "strong", item2.name ?? `\u7248\u672C ${item2.definitionId}`);
+            if (item2.replaceWith) add3(text8, "span", `\u786E\u8BA4\u540E\u4ECE ${item2.replaceWith.pile === "transfer" ? "Transfer" : "Unassigned"} \u79FB\u5165\u540C\u7248\u672C #${item2.replaceWith.id} \xB7 ${consumedIds.has(item2.replaceWith.id) ? "\u4E0B\u6279\u8D21\u732E" : "\u7559\u5728 Club"}`);
+            add3(text8, "span", `${number4(item2.rating)} OVR \xB7 ${number4(item2.points)} \u5206`);
+            add3(text8, "span", item2.source === "market" ? "\u5F85\u8D2D \xB7 \u5E02\u573A\u6982\u5FF5\u5361" : item2.pile === "storage" ? "SBC \u4ED3\u5E93 \xB7 \u5DF2\u6709" : item2.pile === "unassigned" ? "\u672A\u5206\u914D \u2192 Club \xB7 \u5DF2\u6709" : item2.pile === "transfer" ? "\u8F6C\u4F1A\u5217\u8868 \u2192 Club \xB7 \u5DF2\u6709" : "Club \xB7 \u5DF2\u6709");
             const points = add3(row, "span", `${number4(item2.points)} \u5206`);
             points.className = "player-points";
             const price3 = add3(row, "span", item2.price == null ? "\u4F30\u503C\u672A\u77E5" : `${number4(item2.price)} \u91D1\u5E01`);
@@ -50142,7 +50392,13 @@ ${detail.join(" \xB7 ")}`;
     const capture = () => {
       const value = inspect();
       if (!value?.context || !value.challenge) fail11("PAGE_UNAVAILABLE");
-      return value;
+      const { setOverview: _setOverview, ...stable2 } = value;
+      return stable2;
+    };
+    const readSetOverview = () => {
+      const value = inspect();
+      if (!value?.context || !value.challenge) fail11("PAGE_UNAVAILABLE");
+      return value.setOverview ?? null;
     };
     const unchanged = (origin) => {
       const current2 = capture();
@@ -50372,6 +50628,11 @@ ${detail.join(" \xB7 ")}`;
       }
     };
     return Object.freeze({
+      readSetOverview() {
+        const origin = capture(), overview = readSetOverview();
+        unchanged(origin);
+        return overview;
+      },
       async readSettings(global = false) {
         const origin = capture();
         const value = await settings.read(origin.context, global ? null : origin.challenge.id);
@@ -51823,13 +52084,76 @@ ${detail.join(" \xB7 ")}`;
           if (challenge?.isOneClickChallenge?.() !== true || challenge.setId !== set?.id || !integer7(challenge.id, 1) || !integer7(set.id, 1)) return null;
           const anchor = work.getView?.()?.getRootElement?.();
           if (!anchor?.isConnected || anchor.ownerDocument !== root.document) return null;
-          return { controller, vm, challenge, set, anchor, setId: set.id, challengeId: challenge.id };
+          const page = { controller, vm, challenge, set, anchor, setId: set.id, challengeId: challenge.id };
+          try {
+            page.setOverview = projectFc27StreamlinedSetOverview(page);
+          } catch {
+            page.setOverview = null;
+          }
+          return page;
         }
         controller = ownData(controller, "currentController");
       }
     } catch {
     }
     return null;
+  }
+  var text7 = (value) => typeof value === "string" && value.length <= 160 && !/[\u0000-\u001f]/.test(value) ? value : null;
+  function projectStreamlinedChild(challenge, setId, currentId) {
+    const id16 = ownData(challenge, "id");
+    const childSetId = ownData(challenge, "setId");
+    if (!integer7(id16, 1) || childSetId != null && childSetId !== setId) return null;
+    const target = ownData(challenge, "scoreRequirement");
+    const submitted = ownData(challenge, "submittedScore");
+    const status = text7(ownData(challenge, "status")) ?? text7(ownData(challenge, "state"));
+    const name2 = text7(ownData(challenge, "name")) ?? `Challenge ${id16}`;
+    const completed = status === "COMPLETED" || status === "COMPLETE" || integer7(target, 1) && integer7(submitted) && submitted >= target;
+    return {
+      id: id16,
+      setId,
+      name: name2,
+      status,
+      targetScore: integer7(target, 1, 1e9) ? target : null,
+      submittedScore: integer7(submitted, 0, 1e9) ? submitted : null,
+      remainingScore: integer7(target, 1, 1e9) && integer7(submitted, 0, 1e9) ? Math.max(0, target - submitted) : null,
+      completed,
+      current: id16 === currentId
+    };
+  }
+  function projectFc27StreamlinedSetOverview(page) {
+    const { set, challenge, setId } = page ?? {};
+    if (!set || !challenge || !integer7(setId, 1) || challenge.setId !== setId) return null;
+    const declaredCount = ownData(set, "challengesCount");
+    const completedCount = ownData(set, "challengesCompletedCount");
+    const totalScore = ownData(set, "totalSubmittedScore");
+    let raw = [];
+    const source = ownData(set, "challenges") ?? ownData(set, "_challenges");
+    if (source != null) {
+      try {
+        raw = values7(source, 100);
+      } catch {
+        raw = [];
+      }
+    }
+    const children = raw.map((row) => projectStreamlinedChild(row, setId, challenge.id)).filter(Boolean);
+    if (!children.some((row) => row.id === challenge.id)) {
+      const current2 = projectStreamlinedChild(challenge, setId, challenge.id);
+      if (current2) children.push(current2);
+    }
+    children.sort((a, b) => a.id - b.id);
+    const count3 = integer7(declaredCount, 1, 100) ? declaredCount : children.length;
+    return Object.freeze({
+      schema: 1,
+      setId,
+      name: text7(ownData(set, "name")) ?? `Set ${setId}`,
+      challengesCount: count3,
+      challengesCompletedCount: integer7(completedCount, 0, count3) ? completedCount : null,
+      totalSubmittedScore: integer7(totalScore, 0, 1e9) ? totalScore : null,
+      currentChallengeId: challenge.id,
+      children,
+      complete: integer7(completedCount, 0, count3) ? completedCount >= count3 : children.length > 0 && children.every((row) => row.completed),
+      completeList: children.length === count3 && children.length > 0
+    });
   }
   function projectFc27StreamlinedChallenge(page, context) {
     const { challenge, set, vm } = page;
@@ -51887,8 +52211,8 @@ ${detail.join(" \xB7 ")}`;
     const staticData = ownData(item2, "_staticData");
     const ownString = (object, key2) => {
       const value = ownData(object, key2);
-      const text7 = typeof value === "string" ? value.trim() : "";
-      return text7 && text7 !== "---" ? text7 : null;
+      const text8 = typeof value === "string" ? value.trim() : "";
+      return text8 && text8 !== "---" ? text8 : null;
     };
     const name2 = ownString(item2, "displayName") ?? ownString(item2, "name") ?? ownString(staticData, "knownAs") ?? ([ownString(staticData, "firstName"), ownString(staticData, "lastName")].filter(Boolean).join(" ") || null) ?? ownString(staticData, "name") ?? ownString(item2, "lastName");
     let points = null;
@@ -52899,12 +53223,27 @@ ${detail.join(" \xB7 ")}`;
       ];
       if (!selected || selected.pile !== ref.pile || selected.definitionId !== ref.definitionId || checked.status !== "observed" || checked.items.length !== 1 || fields5.some((field) => !same6(projected2?.[field], selected[field]))) fail11("MATERIALIZE_MATERIAL_CHANGED");
     };
-    const sourceFor = (ref) => {
-      const source = adapter.readPile(ref.pile).find((item2) => Number(item2?.id) === ref.id && Number(item2?.definitionId) === ref.definitionId);
+    const sourceFor = (ref, rows = adapter.readPile(ref.pile)) => {
+      const source = rows.find((item2) => Number(item2?.id) === ref.id && Number(item2?.definitionId) === ref.definitionId);
       if (!source) fail11("MATERIALIZE_SOURCE_MISSING");
       if (adapter.snapshotItem(source, ref.pile).activeTrade === true) fail11("MATERIALIZE_ACTIVE_TRADE");
       checkSource(ref, source);
       return source;
+    };
+    const returnedSource = async (ref) => {
+      const transfer = ref.pile === "transfer", repository = root.repositories?.Item;
+      const pile = transfer ? root.ItemPile.TRANSFER : root.ItemPile.PURCHASED;
+      const request = transfer ? service.requestTransferItems : service.requestUnassignedItems;
+      if (!integer7(pile, 1) || typeof repository?.setDirty !== "function" || typeof request !== "function") fail11("MATERIALIZE_SOURCE_UNVERIFIED");
+      assert();
+      repository.setDirty(pile);
+      const reply = await observe(() => request.call(service));
+      assert();
+      const rows = reply?.response?.items;
+      if (reply?.success !== true || reply.status !== 200 || !Array.isArray(rows) || rows.some((item2) => !integer7(item2?.id, 1))) fail11("MATERIALIZE_SOURCE_UNVERIFIED");
+      const copies = rows.filter((item2) => item2?.id === ref.id);
+      if (copies.length > 1 || copies.some((item2) => item2.definitionId !== ref.definitionId)) fail11("MATERIALIZE_IDENTITY_CHANGED");
+      return sourceFor(ref, copies);
     };
     return Object.freeze({
       checkSources(refs3) {
@@ -52941,11 +53280,12 @@ ${detail.join(" \xB7 ")}`;
               report("confirmed", index, external2.length, ref.id);
               continue;
             }
-            if (entry && entry.state !== "rejected") throw Object.assign(Error("FC27_STREAMLINED_MATERIALIZE_RECOVERY_REQUIRED"), {
+            if (entry?.state === "pending") throw Object.assign(Error("FC27_STREAMLINED_MATERIALIZE_RECOVERY_REQUIRED"), {
               recovery: streamlinedMaterializationRecovery(record)
             });
             if (before.length) fail11("MATERIALIZE_DUPLICATE_BLOCKED");
-            const source = sourceFor(ref);
+            const source = entry?.state === "confirmed" ? await returnedSource(ref) : sourceFor(ref);
+            if (entry?.state === "confirmed" && (await freshClub(ref)).length) fail11("MATERIALIZE_DUPLICATE_BLOCKED");
             assert();
             if (clearStaleDuplicate(source)) diagnose("duplicate-refresh", "verified", ref, index);
             entry ??= {
@@ -55265,7 +55605,7 @@ ${detail.join(" \xB7 ")}`;
     lockManager: unsafeWindow.navigator.locks,
     liveEnabled: true
   };
-  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.136" });
+  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.137" });
   var bootFailures = [];
   var safeBoot = (label, action, fallback = null) => {
     try {
@@ -55736,8 +56076,8 @@ ${detail.join(" \xB7 ")}`;
   var acceptancePanel = safeBoot("acceptance-panel", () => mountFc27AcceptancePanel({
     document: unsafeWindow.document,
     hostId: "fcat-fc27-production",
-    title: `FC Automation Tool ${"27.0.136"}`,
-    version: "27.0.136",
+    title: `FC Automation Tool ${"27.0.137"}`,
+    version: "27.0.137",
     liveEnabled: dependencies.liveEnabled,
     galleryCatalog,
     galleryAccountScope: galleryProgress.scope,
@@ -55848,7 +56188,11 @@ ${detail.join(" \xB7 ")}`;
       const page = locateFc27StreamlinedPage(unsafeWindow);
       if (!page) return null;
       const context = readFc27Context(unsafeWindow);
-      return { context, challenge: projectFc27StreamlinedChallenge(page, context) };
+      return {
+        context,
+        challenge: projectFc27StreamlinedChallenge(page, context),
+        setOverview: page.setOverview ?? null
+      };
     },
     readInputs: (settings, club) => readFc27StreamlinedInputs(unsafeWindow, settings, club),
     refreshTransfer: (check) => refreshFc27StreamlinedTransfer(unsafeWindow, check),

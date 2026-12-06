@@ -167,7 +167,8 @@ export async function exerciseGalleryCatalog(context, directory) {
     await progressHost.getByRole('button',{name:'查看卡片',exact:true}).click();
     await progressHost.locator('.gallery-card').first().waitFor();
     assert.equal(await progressHost.locator('.gallery-card').count(),3);
-    assert.match(await progressHost.locator('#gallery-set-detail').innerText(),/1\/20/);
+    assert.equal(await progressHost.locator('.gallery-big-count').innerText(), '1');
+    await progressHost.getByText('计分名额 20 张', { exact: true }).waitFor();
     assert.equal(await progressHost.locator('.gallery-card').first().locator('.gallery-status-icon').nth(1).getAttribute('aria-label'),'Club 状态未知');
     assert.equal(await progressHost.locator('.gallery-card').first().locator('.gallery-status-icon').nth(2).getAttribute('aria-label'),'First Owner 未知');
     assert.ok(await progressHost.locator('.gallery-emblem').count() >= 2);
@@ -455,7 +456,8 @@ export async function exerciseGalleryCatalog(context, directory) {
     });
     await planningHost.getByRole('button', { name: '查看卡片', exact: true }).click();
     await planningHost.locator('.gallery-big-count').waitFor();
-    assert.equal(await planningHost.locator('.gallery-big-count').innerText(), '?/3');
+    assert.equal(await planningHost.locator('.gallery-big-count').innerText(), '?');
+    await planningHost.getByText('计分名额 3 张', { exact: true }).waitFor();
     assert.match(await planningHost.locator('#gallery-set-detail').innerText(), /账号状态未同步 · FC27_GALLERY_HTTP_401/);
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 800 });

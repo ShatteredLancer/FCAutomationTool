@@ -910,7 +910,8 @@ export function mountFc27GalleryView({ document, shadow, host, provider, loadSet
       }
       add(output, 'small', `找到 ${plan.plans.length} 个候选方案；只读结果，不代表 EA 已确认等级。`);
       add(output, 'small', '目录奖励预估 · 领取状态未知；不抵扣购卡费用。', 'gallery-unknown');
-      if (!plan.searchComplete) add(output, 'small', '有界候选方案，不保证最低总价。', 'gallery-unknown');
+      if (plan.timeExhausted) add(output, 'small', '已达到搜索时限，金额为目前找到的可行方案，仍可能有更便宜的组合。', 'gallery-unknown');
+      else if (!plan.searchComplete) add(output, 'small', '有界候选方案，不保证最低总价。', 'gallery-unknown');
       if (plan.costAudit) add(output, 'small', `按单卡价格选取的完整组合为 ${count(plan.costAudit.totalPrice)} 金币、${count(plan.costAudit.score)} 分（目标 ${count(plan.costAudit.target)}）。`, 'gallery-unknown');
       for (const [index, candidate] of plan.plans.entries()) {
         const details = add(output, 'details');
@@ -924,7 +925,7 @@ export function mountFc27GalleryView({ document, shadow, host, provider, loadSet
           confirmedOnly:typeof candidate.targetGrade==='number'});
         const slotNote=slots.status==='complete'
           ? slots.witnessed && slots.purchaseCount===slots.purchaseRows
-            ? `已有可计分 ${slots.ownedCount} 人＋本方案采购 ${slots.purchaseCount} 人＝最终计分 ${slots.scoringCount}/${slots.required} 人`
+            ? `本方案复用 ${slots.ownedCount} 张已有卡，需购 ${slots.purchaseCount} 张，最终 ${slots.scoringCount}/${slots.required} 张计分`
             : `已有可计分 ${slots.ownedCount} 人＋拟购可计分 ${slots.purchaseCount} 人；可凑齐 ${slots.scoringCount}/${slots.required} 人（采购清单 ${slots.purchaseRows} 张）`
           : `本方案计分人数未核验完整：${slots.scoringCount}/${slots.required} 人；请重新生成，暂不购买。`;
         add(details,'p',slotNote,'gallery-plan-completeness');
@@ -1641,8 +1642,9 @@ export function mountFc27GalleryView({ document, shadow, host, provider, loadSet
     image(emblems, asset('league', first?.leagueEaId), '联赛标志', 'gallery-emblem');
     const overview = add(target, 'div', '', 'gallery-overview');
     const unconfirmed = progress.totals.unknown === progress.totals.total && progress.totals.total > 0;
-    add(overview, 'strong', unconfirmed ? `?/${set.requiredCards}` : `${progress.totals.collected}/${set.requiredCards}`, 'gallery-big-count');
+    add(overview, 'strong', unconfirmed ? '?' : String(progress.totals.collected), 'gallery-big-count');
     add(overview, 'span', unconfirmed ? '待同步' : progress.candidateOnly ? '候选内已收集' : '已确认收集', 'gallery-muted');
+    add(overview, 'span', `计分名额 ${set.requiredCards} 张`, 'gallery-muted');
     add(overview, 'span', `${progress.totals.missing} 缺失 · ${progress.totals.unknown} 待核实`, 'gallery-muted');
     add(overview, 'span', progress.candidateOnly
       ? `高分候选 ${progress.totals.total} / 全部 ${progress.poolSize ?? '?'}`

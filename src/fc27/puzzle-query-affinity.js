@@ -1,6 +1,40 @@
 const quality = rating => rating < 65 ? 1 : rating < 75 ? 2 : 3;
 const level = tier => ({ 1: 'bronze', 2: 'silver', 3: 'gold' })[tier];
 
+// Once the broad tiers have been sampled, another nationality page cannot
+// specifically fill an unmet same-club minimum. Rank linked clubs by distinct
+// versions, then query an actual EA team from the chosen club and tier.
+export function planPuzzleClubMinimumQuery({ candidates, rules, tiers, usedQueries, resolveClub }) {
+  const minimum = Math.max(0, ...rules.filter(rule => rule.kind === 'same-club' && rule.mode !== 'max').map(rule => rule.value));
+  if (minimum < 2 || !resolveClub || !tiers.length || !tiers.every(tier => usedQueries.some(query =>
+    query.level === tier && !query.team && !query.league && !query.nation))) return null;
+  const groups = new Map();
+  for (const card of candidates) {
+    const club = resolveClub(card.teamId);
+    if (!club) continue;
+    if (!groups.has(club)) groups.set(club, new Map());
+    const group = groups.get(club);
+    group.set(card.definitionId, card);
+    if (group.size >= minimum) return null;
+  }
+  const lanes = [];
+  for (const group of groups.values()) {
+    for (const [priority, tier] of tiers.entries()) {
+      const teams = new Map();
+      for (const card of group.values()) {
+        if (level(quality(card.rating)) === tier) teams.set(card.teamId, (teams.get(card.teamId) ?? 0) + 1);
+      }
+      for (const [team, inTier] of teams) {
+        if (!usedQueries.some(query => query.team === team && query.level === tier)) {
+          lanes.push({ query: { start: 0, count: 20, level: tier, team }, support: group.size, priority, inTier });
+        }
+      }
+    }
+  }
+  lanes.sort((a, b) => b.support - a.support || a.priority - b.priority || b.inTier - a.inTier || a.query.team - b.query.team);
+  return lanes[0]?.query ?? null;
+}
+
 // A large national cluster from one league is a poor discovery anchor when
 // the same-league cap is below the national minimum. After the native-required
 // quality's broad page, seek that quality in a nation already spanning enough

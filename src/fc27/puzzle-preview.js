@@ -902,6 +902,7 @@ export function* iterateFc27PuzzleCandidates({ challenge, policy, evaluateSquad,
   const groupCaps = new Map(relations.filter(rule => rule.kind.startsWith('distinct-') && rule.mode !== 'min')
     .map(rule => [rule, groupSuffixIndex(rule, candidates, resolveClub)]));
   const groupCapacity = createPuzzleGroupCapacity({ rules: parsed.rules, candidates, resolveClub });
+  let clubShortage;
   // A same-group minimum can only be met by groups with enough distinct
   // definitions. Their union is a necessary count predicate; with a sole
   // eligible group this propagates all of its required members immediately.
@@ -918,15 +919,20 @@ export function* iterateFc27PuzzleCandidates({ challenge, policy, evaluateSquad,
       groups.get(key).add(item.definitionId);
     }
     const viable = new Set([...groups].filter(([, ids]) => ids.size >= rule.value).map(([key]) => key));
+    if (rule.kind === 'same-club' && !viable.size && rule.value > (clubShortage?.required ?? 0)) {
+      clubShortage = { required: rule.value, available: Math.max(0, ...[...groups.values()].map(ids => ids.size)) };
+    }
     counted.push({ rule: { ...rule, count: rule.value, mode: 'min' },
       matches: candidates.map(item => viable.has(relationValue(rule, item, resolveClub))) });
   }
   const deficits = counted.flatMap(({ rule, matches }) => {
     if (rule.mode === 'max') return [];
-    const available = new Set(candidates.filter((_item, index) => matches[index]).map(item => item.definitionId)).size;
+    const available = rule.kind === 'same-club' && clubShortage ? clubShortage.available
+      : new Set(candidates.filter((_item, index) => matches[index]).map(item => item.definitionId)).size;
     return available < rule.count ? [{ kind: rule.kind, minimumMissing: rule.count - available, source: rule.source }] : [];
   });
-  if (deficits.length) return blocked('FC27_PUZZLE_CONSTRAINT_SHORTAGE', { ...metrics, deficits });
+  if (deficits.length) return blocked('FC27_PUZZLE_CONSTRAINT_SHORTAGE', { ...metrics, deficits,
+    ...(clubShortage ? { clubShortage } : {}) });
   if (ruleNeedsTeamFacts(parsed.rules) && typeof evaluateSquad !== 'function') return blocked('FC27_PUZZLE_TEAM_FACTS_UNAVAILABLE', metrics);
   // Suffix counts are optimistic bounds (duplicates can only lower availability).
   for (const entry of counted) {

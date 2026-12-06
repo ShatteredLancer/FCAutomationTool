@@ -151,13 +151,31 @@ export async function createFc27StreamlinedMaterializer(root, { canWrite = () =>
     if (!selected || selected.pile !== ref.pile || selected.definitionId !== ref.definitionId || checked.status !== 'observed' || checked.items.length !== 1
         || fields.some(field => !same(projected?.[field], selected[field]))) fail('MATERIALIZE_MATERIAL_CHANGED');
   };
-  const sourceFor = ref => {
-    const source = adapter.readPile(ref.pile).find(item => Number(item?.id) === ref.id
+  const sourceFor = (ref, rows = adapter.readPile(ref.pile)) => {
+    const source = rows.find(item => Number(item?.id) === ref.id
       && Number(item?.definitionId) === ref.definitionId);
     if (!source) fail('MATERIALIZE_SOURCE_MISSING');
     if (adapter.snapshotItem(source, ref.pile).activeTrade === true) fail('MATERIALIZE_ACTIVE_TRADE');
     checkSource(ref, source);
     return source;
+  };
+  // A confirmed move only describes where the card was when that move
+  // settled. Require a fresh native source response before moving it again.
+  const returnedSource = async ref => {
+    const transfer = ref.pile === 'transfer', repository = root.repositories?.Item;
+    const pile = transfer ? root.ItemPile.TRANSFER : root.ItemPile.PURCHASED;
+    const request = transfer ? service.requestTransferItems : service.requestUnassignedItems;
+    if (!integer(pile, 1) || typeof repository?.setDirty !== 'function' || typeof request !== 'function') fail('MATERIALIZE_SOURCE_UNVERIFIED');
+    assert();
+    repository.setDirty(pile);
+    const reply = await observe(() => request.call(service));
+    assert();
+    const rows = reply?.response?.items;
+    if (reply?.success !== true || reply.status !== 200 || !Array.isArray(rows)
+        || rows.some(item => !integer(item?.id, 1))) fail('MATERIALIZE_SOURCE_UNVERIFIED');
+    const copies = rows.filter(item => item?.id === ref.id);
+    if (copies.length > 1 || copies.some(item => item.definitionId !== ref.definitionId)) fail('MATERIALIZE_IDENTITY_CHANGED');
+    return sourceFor(ref, copies);
   };
   return Object.freeze({
     checkSources(refs) { assert(); for (const ref of refs) sourceFor(ref); },
@@ -196,13 +214,14 @@ export async function createFc27StreamlinedMaterializer(root, { canWrite = () =>
             entry.state = 'confirmed'; await save(record); assert();
             report('confirmed', index, external.length, ref.id); continue;
           }
-          if (entry && entry.state !== 'rejected') throw Object.assign(Error('FC27_STREAMLINED_MATERIALIZE_RECOVERY_REQUIRED'), {
+          if (entry?.state === 'pending') throw Object.assign(Error('FC27_STREAMLINED_MATERIALIZE_RECOVERY_REQUIRED'), {
             recovery: streamlinedMaterializationRecovery(record) });
           // Club's fresh version query is authoritative, not a stale duplicateId
           // or provisional cache. After the Club copy is consumed, an external
           // entity may move even if Storage still holds that version.
           if (before.length) fail('MATERIALIZE_DUPLICATE_BLOCKED');
-          const source = sourceFor(ref);
+          const source = entry?.state === 'confirmed' ? await returnedSource(ref) : sourceFor(ref);
+          if (entry?.state === 'confirmed' && (await freshClub(ref)).length) fail('MATERIALIZE_DUPLICATE_BLOCKED');
           assert();
           if (clearStaleDuplicate(source)) diagnose('duplicate-refresh', 'verified', ref, index);
           entry ??= { id: ref.id, definitionId: ref.definitionId, pile: ref.pile,

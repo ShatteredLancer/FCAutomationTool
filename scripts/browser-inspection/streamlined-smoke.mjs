@@ -31,6 +31,13 @@ export async function exerciseStreamlined(context) {
       const inventory = Array.from({ length: 80 }, (_, i) => a.safeItem({ id: i + 1, definitionId: i + 101,
         points: i < 60 ? 35 : 20, name: `Fixture ${i + 1}` }));
       inventory.push(a.safeItem({ id: 81, definitionId: 181, rating: 84, points: 830 }));
+      const setOverview = { schema: 1, setId: 31, name: 'Synthetic Set', challengesCount: 3,
+        challengesCompletedCount: 0, totalSubmittedScore: 0, currentChallengeId: 61, completeList: true,
+        children: [
+          { id: 61, setId: 31, name: 'Current Challenge', status: 'IN_PROGRESS', targetScore: 2500, submittedScore: 0, current: true, completed: false },
+          { id: 62, setId: 31, name: '45 OVR Challenge A', status: 'NOT_STARTED', targetScore: 100000, submittedScore: 0, current: false, completed: false },
+          { id: 63, setId: 31, name: '45 OVR Challenge B', status: 'NOT_STARTED', targetScore: 100000, submittedScore: 0, current: false, completed: false },
+        ] };
       const session = a.createFc27StreamlinedSession({
         createExecution: async () => {
           if (!globalThis.streamlinedEvidence.executionEnabled) throw Error('FC27_STREAMLINED_WRITE_CONTRACT_UNVERIFIED');
@@ -63,7 +70,7 @@ export async function exerciseStreamlined(context) {
             },
           } };
         },
-        inspect: () => { if (!globalThis.streamlinedEvidence.current) throw Error('FC27_STREAMLINED_CONTEXT_CHANGED'); return { context, challenge: c }; },
+        inspect: () => { if (!globalThis.streamlinedEvidence.current) throw Error('FC27_STREAMLINED_CONTEXT_CHANGED'); return { context, challenge: c, setOverview }; },
         readInputs: () => ({ context, challenge: c, inventory, policy: { ...a.policy, goldRange: [75, 83] }, eligibility: a.eligibility,
           assertCurrent: () => {}, priceRows: [], resolveDisplayItem: ref => inventory.find(item => item.id === ref.id) }),
         get: async (key, fallback) => saved.get(key) ?? fallback,
@@ -87,6 +94,12 @@ export async function exerciseStreamlined(context) {
         } } });
     });
     await page.getByRole('button', { name: 'FCAT 积分解题', exact: true }).click();
+    await page.getByText('Synthetic Set · 子项目 0 / 3', { exact: true }).waitFor();
+    const overviewText = await page.getByRole('dialog').innerText();
+    assert.match(overviewText, /Synthetic Set · 子项目 0 \/ 3/);
+    assert.match(overviewText, /Current Challenge/);
+    assert.match(overviewText, /45 OVR Challenge A/);
+    assert.match(overviewText, /45 OVR Challenge B/);
     await page.getByRole('button', { name: '生成方案', exact: true }).click();
     await page.getByText('第 3 批', { exact: false }).waitFor();
     const text = await page.getByRole('dialog').innerText();

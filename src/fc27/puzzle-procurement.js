@@ -8,7 +8,7 @@ import { parseFc27SbcRequirements, matchFc27SbcRequirements, createFc27ClubResol
 import { collectSafePuzzleCandidates, puzzleMaterialRules } from './puzzle-material-policy.js';
 import { MAX_PUZZLE_QUOTE_PRICE } from './puzzle-procurement-policy.js';
 import { planPuzzleNationalityAffinity, planPuzzleLeagueMinimumAffinity, planPuzzleNationalMinimumAffinity,
-  planPuzzleCappedLeagueDiscovery } from './puzzle-query-affinity.js';
+  planPuzzleCappedLeagueDiscovery, planPuzzleClubMinimumQuery } from './puzzle-query-affinity.js';
 import { planPuzzleCappedNationClubFillers } from './puzzle-club-diversity-route.js';
 import { comparePuzzlePlans } from './puzzle-plan-ranking.js';
 
@@ -821,7 +821,11 @@ export function planFc27PuzzleShortageQueries(input, entries = [], { usedQueries
     for (let index = 1; index < 3; index++) for (const lane of lanes) if (lane[index]) add(lane[index]);
   }
   if(!cappedClubs && chemistryNeeded && !parsed.rules.some(rule=>['from-clubs','from-leagues','from-nations'].includes(rule.kind))){
-    const nationalLane = planPuzzleNationalMinimumAffinity({ candidates: [...pool.candidates, ...marketCandidates(input, entries)],
+    const candidates = [...pool.candidates, ...marketCandidates(input, entries)];
+    const clubLane = planPuzzleClubMinimumQuery({ candidates, tiers, usedQueries, rules: parsed.rules,
+      resolveClub: createFc27ClubResolver(input.clubLinks) });
+    if (clubLane) return { status: 'ready', executable: false, queries: [clubLane], complete: false };
+    const nationalLane = planPuzzleNationalMinimumAffinity({ candidates,
       rules: parsed.rules, required: required(input), usedQueries,
       allowedLevels: allowedFc27MarketTiers(parsed.rules, input.policy).map(tier => tier.level),
       excludedLeagueIds: input.policy.excludedLeagueIds });
@@ -830,7 +834,7 @@ export function planFc27PuzzleShortageQueries(input, entries = [], { usedQueries
       add(nationalLane);
       return { status: 'ready', executable: false, queries, complete: false };
     }
-    const lane=planPuzzleLeagueMinimumAffinity({candidates:[...pool.candidates,...marketCandidates(input,entries)],material,rules:parsed.rules,
+    const lane=planPuzzleLeagueMinimumAffinity({candidates,material,rules:parsed.rules,
       formation:input.challenge.formation,brickIndices:input.challenge.brickIndices,usedQueries,excludedLeagueIds:input.policy.excludedLeagueIds,
       resolveClub:createFc27ClubResolver(input.clubLinks)});
     if(lane){
@@ -1206,6 +1210,7 @@ function* iterateJointPurchases(input, entries, { maxNodes = 50000, onProgress =
     truncated: result.reason === 'FC27_PUZZLE_SEARCH_LIMIT',
     localReason: result.reason, searchComplete: false, optimalWithinPool: false,
     safeCandidates: result.safeCandidates ?? null, search: result.search ?? null,
+    ...(result.clubShortage ? { clubShortage: result.clubShortage } : {}),
     priceSource };
   const winner = useLocal ? localPlan : resultPlan;
   const squad = Array(input.challenge.slotCount).fill(null);

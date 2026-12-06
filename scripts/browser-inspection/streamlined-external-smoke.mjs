@@ -43,6 +43,7 @@ export async function exerciseStreamlinedExternal(page) {
           recovery: { setId: 32, challengeId: 62, currentScore: 3860, targetScore: 5500,
             confirmedBatches: 1, waitingBatches: 1, pendingWriteCount: 0 } };
         evidence.executed++; evidence.approval = approval;
+        if (evidence.sourceMissing) return { status: 'blocked', reason: 'FC27_STREAMLINED_MATERIALIZE_SOURCE_MISSING' };
         if (evidence.rejectExternal) {
           const submittedScore = plan.challenge.submittedScore + plan.batches[0].reduce((sum, item) => sum + item.points, 0);
           callbacks.onProgress({ phase: 'confirmed', index: 0, submittedScore, targetScore: plan.challenge.targetScore });
@@ -194,6 +195,14 @@ export async function exerciseStreamlinedExternal(page) {
   assert.equal(await page.getByRole('button', { name: '按顺序贡献', exact: true }).isDisabled(), true);
   assert.ok((await page.locator('[data-final-progress]').innerText()).includes(`已确认 ${expected.score} / ${expected.target}`));
   await page.screenshot({ path: 'artifacts/fc27-browser/streamlined-materialize-partial-failure.png' });
+  await page.getByRole('button', { name: '刷新列表', exact: true }).click();
+  await page.locator('[data-external-list] input[type=checkbox]').nth(2).check();
+  await page.getByRole('button', { name: '准备贡献预览', exact: true }).click();
+  await page.evaluate(() => { globalThis.externalSmoke.sourceMissing = true; });
+  await contribute.click();
+  await page.locator('[data-status]').filter({ hasText: '原位置已找不到选中的这张卡' }).waitFor();
+  await page.getByRole('button', { name: '刷新列表', exact: true }).click();
+  await page.locator('[data-external-summary]').filter({ hasText: '已选外部卡 0 张' }).waitFor();
   await page.evaluate(() => { globalThis.externalSmoke.current = false; });
   await page.waitForFunction(() => !globalThis.document.getElementById('fcat-streamlined-external-entry')?.isConnected);
   await page.waitForFunction(() => globalThis.externalSmoke.rendered === globalThis.externalSmoke.disposed);

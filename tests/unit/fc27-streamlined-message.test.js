@@ -180,6 +180,10 @@ it('explains old material moves and read-only recovery without requiring the old
   expect(text).toContain('2 张');
   expect(text).toContain('核对并恢复');
   expect(text).toContain('不会重复移动、购买或贡献');
+  const noPending = streamlinedExecutionMessage('FC27_STREAMLINED_MATERIALIZE_RECOVERY_REQUIRED', { pendingCount: 0 });
+  expect(noPending).toContain('刷新列表');
+  expect(noPending).not.toMatch(/另一个 SBC|Set \?|0 张|核对并恢复/);
+  expect(streamlinedExecutionMessage('FC27_STREAMLINED_MATERIALIZE_SOURCE_MISSING')).toContain('重新选卡');
 });
 
 it('summarizes a route without expanding its per-card groups', () => {

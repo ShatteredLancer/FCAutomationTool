@@ -49,7 +49,20 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
       unitScore: group.item.points, count: group.quantity, requestedCount: group.items.length,
       referencePrice: group.item.price, maxBuy: group.item.purchaseMaxBuy });
   };
-  const capture = () => { const value = inspect(); if (!value?.context || !value.challenge) fail('PAGE_UNAVAILABLE'); return value; };
+  const capture = () => {
+    const value = inspect();
+    if (!value?.context || !value.challenge) fail('PAGE_UNAVAILABLE');
+    // Parent Set metadata is display-only.  Keep it out of the executable
+    // origin so progress changes in another child cannot invalidate the
+    // current challenge's frozen plan or journal.
+    const { setOverview: _setOverview, ...stable } = value;
+    return stable;
+  };
+  const readSetOverview = () => {
+    const value = inspect();
+    if (!value?.context || !value.challenge) fail('PAGE_UNAVAILABLE');
+    return value.setOverview ?? null;
+  };
   const unchanged = origin => { const current = capture(); if (!same(current, origin)) fail('CONTEXT_CHANGED'); };
   const pendingRosterChecks = new Set();
   const withRosterRefresh = async (origin, read) => {
@@ -242,6 +255,11 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
     finally { activeExecution = null; }
   };
   return Object.freeze({
+    readSetOverview() {
+      const origin = capture(), overview = readSetOverview();
+      unchanged(origin);
+      return overview;
+    },
     async readSettings(global = false) { const origin = capture(); const value = await settings.read(origin.context, global ? null : origin.challenge.id); unchanged(origin); return { ...origin, settings: value }; },
     async saveSettings(value, global = false) { const origin = capture(); const result = await settings.save(origin.context, global ? null : origin.challenge.id, value); unchanged(origin); return result; },
     stop() {

@@ -204,7 +204,12 @@ export function streamlinedExecutionMessage(reason, recovery = null, protection 
     FC27_STREAMLINED_FOREIGN_PURCHASE_MATERIAL_RESERVED: '当前剩余批次包含旧任务待核对的同一张卡，暂不投入。已确认积分和旧记录均保留；不会重复买卡或消耗这张卡。',
     FC27_STREAMLINED_FOREIGN_PURCHASE_SCOPE_BLOCKED: '旧任务仍待核对；本次只允许恢复不重叠的 Club/SBC 仓库卡。含补卡、外部卡移动或采购回执的路线暂不执行。',
     FC27_STREAMLINED_FOREIGN_PURCHASE_SCOPE_UNVERIFIED: '旧任务的精确材料范围尚未核验，暂不投入；已确认积分与旧记录保留。',
-    FC27_STREAMLINED_MATERIALIZE_RECOVERY_REQUIRED: `另一个 SBC（Set ${recovery?.setId ?? '?'} / Challenge ${recovery?.challengeId ?? '?'}）仍有未核对的外部卡移动记录（${recovery?.pendingCount ?? '?'} 张）。请先点击“核对并恢复”；这里只检查是否已进入 Club，不会重复移动、购买或贡献。`,
+    FC27_STREAMLINED_MATERIALIZE_SOURCE_MISSING: '原位置已找不到选中的这张卡。请打开 EA 原生转会列表或未分配区查看，再点“刷新列表”重新选卡。',
+    FC27_STREAMLINED_MATERIALIZE_SOURCE_UNVERIFIED: 'EA 未能确认这张卡是否仍在原位置。请打开原生转会列表或未分配区刷新，再返回重试。',
+    FC27_STREAMLINED_MATERIALIZE_DUPLICATE_BLOCKED: 'Club 已有同版本卡。请点“刷新列表”重新选择，以便先贡献 Club 中的那张。',
+    FC27_STREAMLINED_MATERIALIZE_RECOVERY_REQUIRED: recovery?.pendingCount > 0
+      ? `SBC（Set ${recovery.setId} / Challenge ${recovery.challengeId}）有 ${recovery.pendingCount} 张外部卡的移入结果待核对。请点击“核对并恢复”，这里只检查是否已进入 Club，不会重复移动、购买或贡献。`
+      : '外部卡位置需要重新确认。请打开 EA 原生转会列表或未分配区查看，再点“刷新列表”重新选卡。',
     FC27_STREAMLINED_COMPLETED: '所选目标已达成，无需再次贡献。',
     FC27_STREAMLINED_PREVIOUS_CYCLE_COMPLETED: '上一轮贡献已确认完成，当前页面积分已回到新一轮；不是上次提交失败。已确认记录保留，不会重投。请通过 EA 原生入口开始本轮，再生成新方案。',
     FC27_STREAMLINED_PURCHASE_PENDING: '此路线含待购材料；先完成购买并核对真实实体，才能贡献。',
@@ -236,6 +241,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     .player-card slot::slotted(.gallery-native-card.owned-card){transform:scale(1.75);transform-origin:top left}
     .player-text strong{white-space:normal;overflow-wrap:anywhere;font-size:16px}.player-text span{font-size:14px}
     .player-points,.player-price{font-size:15px}.player-price small{margin:3px 0;font-size:12px}
+    .set-overview{border:1px solid #536570;border-radius:6px;padding:0 10px;margin:10px 0;background:#1c2b34}.set-overview summary{font-weight:bold;color:#b4f2d7;padding:8px 0}.set-overview-meta{display:flex;flex-wrap:wrap;gap:8px;color:#b4c4cd;margin:0 0 8px}.set-overview-list{display:grid;gap:4px;margin-bottom:8px}.set-overview-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:6px 0;border-top:1px solid #364956}.set-overview-row.current{color:#b4f2d7}.set-overview-row small{margin:0;color:#b4c4cd}.set-overview-warning{color:#ffd48a;margin:4px 0 10px}
     dialog[open]{display:flex;flex-direction:column}.panel-body{min-height:0;overflow:auto;overscroll-behavior:contain}
     footer{display:block;position:static;flex-shrink:0;padding:10px 0 0}.actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
     footer output{margin:0 0 6px;max-height:10em;overflow:auto;font-size:13px}footer small{margin:4px 0 8px;font-size:12px}footer progress{display:block;margin:6px 0}
@@ -244,7 +250,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     .external-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:10px 0}.external-row{display:grid;grid-template-columns:104px minmax(0,1fr);align-items:center;gap:12px;padding:8px 0;border-top:1px solid #364956}.external-choice{display:flex;align-items:center;gap:8px}.external-choice input{flex-shrink:0}.external-row .player-text span{white-space:normal;overflow-wrap:anywhere}
     @media(max-width:500px){.player-row{grid-template-columns:88px minmax(0,1fr);gap:4px 12px;min-height:136px}.player-card{grid-row:1/4;width:88px;height:123px}.player-card slot{transform:scale(.6111111)}.player-card slot::slotted(.gallery-native-card.owned-card){transform:scale(1.75)}.player-text{grid-column:2}.player-points,.player-price{grid-column:2;text-align:left}.player-price small{display:inline;margin-left:8px}}
   </style><dialog aria-label="FCAT 积分解题"><div class="panel-body"><header><strong>FCAT 积分解题</strong><button data-close aria-label="关闭">×</button></header>
-    <div data-target></div><div class="tabs"><button data-local aria-pressed="true">当前 SBC</button><button data-global aria-pressed="false">全局设置</button></div>
+    <div data-target></div><div data-set-overview hidden></div><div class="tabs"><button data-local aria-pressed="true">当前 SBC</button><button data-global aria-pressed="false">全局设置</button></div>
     <section data-settings><div class="fields"><label>规划目标<select data-objective><option value="inventory-first">库存优先：Storage → Club → 缺口补卡</option><option value="lowest-value">最低总材料价值（库存+待购）</option><option value="lowest-coins">先最低购卡金币，再库存价值</option><option value="fewest-cards">最少卡数</option></select></label>
     <label>材料范围<select data-mode><option value="inventory-market">库存+补卡</option><option value="inventory">仅库存</option><option value="market">仅市场补卡</option></select></label>
     <label>库存最高评分<input data-rating type="number" min="1" max="99" step="1"></label><label>补卡最高评分<input data-market-rating type="number" min="1" max="99" step="1"></label><label>部分批次等待上限（秒，已搜尽时跳过）<input data-wait type="number" min="0" max="3600" step="1"></label></div><div class="sources"><label><input data-club type="checkbox">Club</label><label><input data-storage type="checkbox">SBC 仓库</label><label><input data-unassigned type="checkbox">未分配</label><label><input data-transfer type="checkbox">转会列表</label></div>
@@ -346,6 +352,34 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     node('wait').value = String(s.partialWaitMs / 1000);
     for (const key of ['club', 'storage', 'unassigned', 'transfer']) node(key).checked = s.sources.includes(key);
   };
+  const renderSetOverview = overview => {
+    const container = node('set-overview');
+    container.replaceChildren();
+    if (!overview || !Number.isSafeInteger(overview.setId)) { container.hidden = true; return; }
+    container.hidden = false;
+    const details = add(container, 'details'); details.className = 'set-overview'; details.open = true;
+    const completed = Number.isSafeInteger(overview.challengesCompletedCount)
+      ? overview.challengesCompletedCount : (overview.children ?? []).filter(row => row.completed).length;
+    const total = Number.isSafeInteger(overview.challengesCount) ? overview.challengesCount : (overview.children ?? []).length;
+    add(details, 'summary', `${overview.name ?? `Set ${overview.setId}`} · 子项目 ${number(completed)} / ${number(total)}`);
+    const meta = add(details, 'div'); meta.className = 'set-overview-meta';
+    if (Number.isSafeInteger(overview.totalSubmittedScore)) add(meta, 'span', `父 Set 已提交 ${number(overview.totalSubmittedScore)} 分`);
+    add(meta, 'span', `Set ${number(overview.setId)}`);
+    const rows = add(details, 'div'); rows.className = 'set-overview-list';
+    for (const child of overview.children ?? []) {
+      const row = add(rows, 'div'); row.className = `set-overview-row${child.current ? ' current' : ''}`;
+      const name = add(row, 'span', child.name ?? `Challenge ${number(child.id)}`);
+      if (child.current) name.title = '当前打开的子项目';
+      const score = child.targetScore == null || child.submittedScore == null
+        ? '分数待核实' : `${number(child.submittedScore)} / ${number(child.targetScore)}`;
+      add(row, 'span', score);
+      add(row, 'small', child.completed ? '已完成' : child.status === 'IN_PROGRESS' ? '进行中' : '未开始');
+    }
+    if (overview.completeList !== true) {
+      const warning = add(details, 'div', 'EA 当前未返回完整子项目列表；FCAT 不会合并父 Set 分数，也不会自动切换或执行其他子项目。');
+      warning.className = 'set-overview-warning';
+    }
+  };
   const selectScope = value => { global = value; node('local').setAttribute('aria-pressed', String(!value)); node('global').setAttribute('aria-pressed', String(value)); };
   const loadScope = async value => {
     if (busy) return; const serial = opened; setBusy(true);
@@ -359,6 +393,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
   const on = (key, handler) => node(key).addEventListener('click', event => { if (event.isTrusted) void handler(); });
   const setExternalMode = value => {
     externalMode = value; node('settings').hidden = value; shadow.querySelector('.tabs').hidden = value;
+    if (value) node('set-overview').hidden = true;
     node('solve').hidden = value; node('external-refresh').hidden = !value; node('external-prepare').hidden = !value;
     node('review-stock').hidden = true;
     shadow.querySelector('header strong').textContent = value ? 'Transfer / Unassigned' : 'FCAT 积分解题';
@@ -372,13 +407,14 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
   entry.addEventListener('click', async event => {
     if (!event.isTrusted || disposed || busy) return;
     update(); if (!target) return;
-    setExternalMode(false); shown = null; resetProgress(); session.clearPreview?.();
+    setExternalMode(false); shown = null; resetProgress(); session.clearPreview?.(); renderSetOverview(null);
     origin = target; const serial = ++opened; dialog.showModal(); node('status').textContent = '读取当前需求…'; node('result').replaceChildren(); node('contribute').hidden = true; clearRendered();
     setBusy(true);
     try {
       const result = await session.readSettings(); if (serial !== opened) return;
       const c = result.challenge, s = result.settings;
       node('target').textContent = `${c.name ?? 'Streamlined SBC'} · ${number(c.submittedScore)} / ${number(c.targetScore)} · 剩余 ${number(c.remainingScore)}`;
+      try { renderSetOverview(session.readSetOverview?.() ?? null); } catch { renderSetOverview(null); }
       applySettings(s);
       node('status').textContent = '规划不会选卡或提交。'; selectScope(false);
     } catch (error) { if (serial === opened) node('status').textContent = safeReason(error); }

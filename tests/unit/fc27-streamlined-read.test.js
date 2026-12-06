@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { executionRuntime } from '../helpers/fc27-execution-runtime.js';
-import { locateFc27StreamlinedPage, readFc27StreamlinedInputs, reloadFc27StreamlinedInventory, inspectFc27Streamlined, createFc27StreamlinedMatcher,
+import { locateFc27StreamlinedPage, projectFc27StreamlinedSetOverview, readFc27StreamlinedInputs, reloadFc27StreamlinedInventory, inspectFc27Streamlined, createFc27StreamlinedMatcher,
   readFc27StreamlinedProtection, assertFc27StreamlinedPolicy } from '../../src/adapters/ea/fc27-streamlined-read.js';
 import { refreshFc27StreamlinedTransfer } from '../../src/adapters/ea/fc27-streamlined-transfer-read.js';
 import { challenge as fixtureChallenge } from '../helpers/streamlined.js';
@@ -32,6 +32,40 @@ function runtime() {
   for (const item of Object.values(root.repositories.Item.club.items._collection)) item.sbsScore = 20;
   return { ...f, challenge, set, controller, anchor };
 }
+
+it('projects a parent Streamlined Set without merging independent child challenges', () => {
+  const f = runtime();
+  Object.assign(f.set, {
+    name: 'Yaya Touré', challengesCount: 3, challengesCompletedCount: 0, totalSubmittedScore: 0,
+    challenges: [
+      { id: 61, setId: 31, name: 'Yaya Touré', status: 'IN_PROGRESS', scoreRequirement: 20000, submittedScore: 0 },
+      { id: 62, setId: 31, name: '45 OVR Challenge A', status: 'NOT_STARTED', scoreRequirement: 100000, submittedScore: 0 },
+      { id: 63, setId: 31, name: '45 OVR Challenge B', status: 'NOT_STARTED', scoreRequirement: 100000, submittedScore: 0 },
+    ],
+  });
+  const page = locateFc27StreamlinedPage(f.root);
+  expect(page?.setOverview).toMatchObject({ setId: 31, name: 'Yaya Touré', challengesCount: 3,
+    challengesCompletedCount: 0, totalSubmittedScore: 0, currentChallengeId: 61, completeList: true });
+  expect(page.setOverview.children).toEqual([
+    expect.objectContaining({ id: 61, targetScore: 20000, submittedScore: 0, remainingScore: 20000, current: true }),
+    expect.objectContaining({ id: 62, targetScore: 100000, current: false }),
+    expect.objectContaining({ id: 63, targetScore: 100000, current: false }),
+  ]);
+  expect(projectFc27StreamlinedSetOverview({ ...page, set: { ...f.set, challengesCount: 4 } }).completeList).toBe(false);
+  expect(page.setOverview.children.find(child => child.id === 61).targetScore).toBe(20000);
+  expect(page.setOverview.children.find(child => child.id === 62).targetScore).toBe(100000);
+});
+
+it('adds the current child when EA exposes only a partial parent challenge list', () => {
+  const f = runtime();
+  f.set.challengesCount = 3;
+  f.set.challengesCompletedCount = 0;
+  f.set.challenges = [{ id: 62, setId: 31, name: '45 OVR Challenge A', status: 'NOT_STARTED', scoreRequirement: 100000, submittedScore: 0 }];
+  const overview = locateFc27StreamlinedPage(f.root)?.setOverview;
+  expect(overview).toMatchObject({ challengesCount: 3, completeList: false, currentChallengeId: 61 });
+  expect(overview.children.map(child => child.id)).toEqual([61, 62]);
+  expect(overview.children.find(child => child.id === 61)).toMatchObject({ current: true, targetScore: 2500 });
+});
 
 it('uses verified normal Club and Storage stock under the public 11502 rarity enum before buying the shortfall', async () => {
   const f = runtime(), { root } = f;

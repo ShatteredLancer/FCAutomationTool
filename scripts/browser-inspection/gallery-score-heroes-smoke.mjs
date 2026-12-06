@@ -51,7 +51,7 @@ export async function exerciseGalleryScoreHeroes(context,directory){
     await heroRow.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(directory,'gallery-score-heroes-dependencies.png')});
     await heroRow.getByRole('button',{name:'进入俱乐部 / 合集',exact:true}).click();
     const detail=panel.locator('#gallery-set-detail');await detail.getByRole('button',{name:'生成方案',exact:true}).click();
-    await detail.getByText('已有可计分 2 人＋本方案采购 3 人＝最终计分 5/5 人',{exact:true}).waitFor();
+    await detail.getByText('本方案复用 2 张已有卡，需购 3 张，最终 5/5 张计分',{exact:true}).waitFor();
     await page.screenshot({path:path.join(directory,'gallery-score-heroes-complete.png')});
     await page.evaluate(()=>{
       globalThis.heroPanel.close();globalThis.heroPending=true;

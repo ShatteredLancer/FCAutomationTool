@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { compileGalleryScoringRules, evaluateGalleryLineup } from '../../src/gallery/scoring.js';
 import { searchGalleryLineupCosts } from '../../src/gallery/lineup-cost-search.js';
-import { planGalleryGrade } from '../../src/gallery/planner.js';
+import { planGalleryGrade, planGalleryGradeSteps } from '../../src/gallery/planner.js';
 
 // Synthetic wide league: an already-full low-value collection must not spend
 // every warm-start step on its cheapest band before seeing replacement cards.
@@ -39,4 +39,32 @@ it('retains and fully validates the best league witness even when the requested 
   expect(result.bestCandidate.items).toHaveLength(30);
   expect(result.bestCandidate.totalPrice).toBe(30000);
   expect(result.evaluations).toBeLessThanOrEqual(50);
+});
+
+it('upgrades a full 20-card scoring lineup from its owned cards before a wide set runs out of search budget', () => {
+  const { catalog } = fixture();
+  const row = (eaId, gradingScore, collected) => ({ eaId, playerEaId: eaId, gradingScore, collected,
+    firstOwned: false, overall: 84, rarityEaId: 1 });
+  const owned = Array.from({ length: 109 }, (_, i) => row(i + 1, i === 0 ? 25984 : 25983, true));
+  const missing = Array.from({ length: 765 }, (_, i) =>
+    row(1000 + i, i < 2 ? 41200 : i < 22 ? 61000 : 500, false));
+  const unknown = Array.from({ length: 16 }, (_, i) => row(2000 + i, 100000, null));
+  const prices = Object.fromEntries(missing.slice(0, 154).map((card, i) =>
+    [card.eaId, i < 2 ? 15750 + i * 250 : i < 22 ? 500000 : 20000]));
+  const input = { set: { id: 'futgg:17', requiredCards: 20, grades: [{ name: 'S', threshold: 550000 }] },
+    catalog, targetGrade: 'S', lineupSearch: true, maxEvaluations: 32,
+    progress: { season: '27', setId: 17, complete: true, rows: [...owned, ...missing, ...unknown] }, prices };
+  const steps = planGalleryGradeSteps(input);
+  let next = steps.next(), expired = false;
+  while (!next.done) {
+    expired ||= next.value?.seedWork >= 100;
+    next = steps.next(expired);
+  }
+  const result = next.value;
+  expect(result.currentScore).toBe(519661);
+  expect(result.plans[0]?.totalPrice).toBe(31750);
+  expect(result.plans[0].items.map(card => card.eaId).sort()).toEqual([1000, 1001]);
+  expect(result.plans[0].scoringLineupIds.filter(id => id <= 109)).toHaveLength(18);
+  expect(result.plans[0].score).toBeGreaterThanOrEqual(550000);
+  expect(result.evaluations).toBeLessThanOrEqual(32);
 });

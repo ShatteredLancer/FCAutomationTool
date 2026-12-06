@@ -35,7 +35,7 @@ export async function exerciseGalleryPlanSlots(context,directory){
   await panel.locator('[data-set-id="futgg:30"]').getByRole('button',{name:'查看卡片',exact:true}).click();const detail=panel.locator('#gallery-set-detail');
   await detail.getByRole('button',{name:'生成方案',exact:true}).click();
   await detail.locator('.gallery-plan-output').getByText(/找到 .* 个候选方案/).waitFor();
-  assert.ok((await detail.locator('.gallery-plan-output').innerText()).includes('已有可计分 1 人＋本方案采购 14 人＝最终计分 15/15 人'),'A 14-card shopping list must explain its fifteenth, already-collected scoring player');
+  assert.ok((await detail.locator('.gallery-plan-output').innerText()).includes('本方案复用 1 张已有卡，需购 14 张，最终 15/15 张计分'),'A 14-card shopping list must explain its fifteenth, already-collected scoring player');
   await detail.getByText('本方案复用的已收集卡（1 人）',{exact:true}).click();
   assert.ok((await detail.locator('.gallery-plan-output').innerText()).includes('Player 1'));
   await page.screenshot({path:path.join(directory,'gallery-plan-slots-desktop.png')});await page.setViewportSize({width:390,height:900});

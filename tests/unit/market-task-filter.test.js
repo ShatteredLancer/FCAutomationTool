@@ -7,10 +7,15 @@ import { defaultTradingTaskSettings, defaultTradingPublicSettings } from '../../
 const tiers = [{ min: 100000, inc: 1000 }, { min: 50000, inc: 500 }, { min: 10000, inc: 250 }, { min: 1000, inc: 100 }, { min: 0, inc: 50 }];
 async function fixture() {
   let rows = Array.from({ length: 55 }, (_, i) => ({ definitionId: i + 1, playerId: i + 1, name: `Card ${i + 1}`, rating: 84, rarity: 1 })), current = true, time = 1000000, serial = 0;
+  const clubDefinitions = new Set();
   const context = { scope: 'A', season: '27', platform: 'console' }, task = { id: 't', mode: 'filter',
     settings: { ...defaultTradingTaskSettings(), buyValue: 100 }, players: [{ definitionId: 1, cap: 150, qty: 1 }], owned: [], excluded: [] };
   const settings = defaultTradingPublicSettings(), ledger = emptyMarketCoordination();
-  const native = { priceTiers: () => tiers, preflight: vi.fn(async () => ({ ready: true })), send: vi.fn(async ({ beforeDispatch }) => { beforeDispatch(); return { status: 'confirmed', sent: true, offers: [] }; }) };
+  const native = { priceTiers: () => tiers,
+    inspectDefinitionOwnership: vi.fn(definitionId => ({ definitionId, club: clubDefinitions.has(Number(definitionId)) ? 1 : 0 })),
+    inspectDefinitionOwnerships: vi.fn(ids => Object.fromEntries(ids.map(definitionId => [definitionId, { definitionId, club: clubDefinitions.has(Number(definitionId)) ? 1 : 0 }]))),
+    preflight: vi.fn(async ({ action }) => ({ ready: true, ...(clubDefinitions.has(Number(action?.definitionId)) && ['search', 'buy', 'bid'].includes(action?.kind) ? { skip: true, skipReason: 'MARKET_CLUB_VERSION_OWNED' } : {}) })),
+    send: vi.fn(async ({ beforeDispatch }) => { beforeDispatch(); return { status: 'confirmed', sent: true, offers: [] }; }) };
   const loadQuotes = vi.fn(async ids => Object.fromEntries(ids.map(id => [id, { futbin: { definitionId: id, source: 'futbin', price: 800,
     season: '27', platform: 'console', fetchedAt: time, expiresAt: time + 300000 } }])));
   const catalog = createMarketTaskCatalog({ readRows: () => rows, context: () => context, yieldControl: async () => {} });
@@ -19,7 +24,7 @@ async function fixture() {
   const prepare = () => provider.prepare({ task, settings, ledger });
   await begin();
   return { task, settings, ledger, native, provider, loadQuotes, begin, prepare, advance: n => { time += n; },
-    replace: value => { rows = value; }, cancel: () => { current = false; } };
+    replace: value => { rows = value; }, addClub: definitionId => clubDefinitions.add(definitionId), cancel: () => { current = false; } };
 }
 
 describe('bounded filter execution on frozen public definitions', () => {
@@ -61,6 +66,26 @@ describe('bounded filter execution on frozen public definitions', () => {
     Object.assign(f.ledger.holdings[0], { phase: 'unsold', listingTradeId: 'old' }); f.task.settings.relist = 'pause'; await f.begin();
     expect((await f.prepare()).definitionId).toBe(4);
     for (const id of [1, 2, 3]) expect(f.loadQuotes.mock.calls[0][0]).not.toContain(id);
+  });
+  it('excludes Club-owned versions before pricing or search preparation', async () => {
+    const f = await fixture(); f.task.settings.clubMissingOnly = true; f.addClub(1); f.addClub(2); await f.begin();
+    const action = await f.prepare();
+    expect(action).toMatchObject({ kind: 'search', definitionId: 3 });
+    expect(f.loadQuotes.mock.calls.flatMap(call => call[0])).not.toEqual(expect.arrayContaining([1, 2]));
+    expect(f.native.inspectDefinitionOwnerships).toHaveBeenCalled();
+  });
+  it('does not read or exclude Club versions when the opt-in is disabled', async () => {
+    const f = await fixture(); f.addClub(1); await f.begin();
+    expect((await f.prepare()).definitionId).toBe(1);
+    expect(f.native.inspectDefinitionOwnerships).not.toHaveBeenCalled();
+  });
+  it('skips a version that enters Club after preparation without sending a search or purchase', async () => {
+    const f = await fixture(); const action = await f.prepare(); expect(action.definitionId).toBe(1);
+    f.addClub(1);
+    const preflight = await f.provider.preflight({ task: f.task, settings: f.settings, action, ledger: f.ledger });
+    expect(preflight).toMatchObject({ ready: true, skip: true, skipReason: 'MARKET_CLUB_VERSION_OWNED' });
+    await f.provider.accept({ action, response: { skip: true }, ledger: f.ledger });
+    expect(f.native.send).not.toHaveBeenCalled(); expect((await f.prepare()).definitionId).toBe(2);
   });
   it('retains offers from the last version of a page and enforces the cap between purchases', async () => {
     const f = await fixture(); f.task.settings.perVersion = 1; f.task.settings.relist = 'pause'; await f.begin();

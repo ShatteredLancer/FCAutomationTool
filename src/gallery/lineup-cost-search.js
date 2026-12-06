@@ -6,7 +6,7 @@ import { galleryPriceBands } from './price-band-seeds.js';
 // second best-subset search. Zero is incremental cost for an owned version,
 // never a fabricated quote for a missing card. The caller fully verifies the
 // few winning purchases with its normal scorer before publishing them.
-export function* searchGalleryLineupCosts({ existing, candidates, set, catalog, compiled, threshold, maxEvaluations }) {
+export function* searchGalleryLineupCosts({ existing, ownedLineup, candidates, set, catalog, compiled, threshold, maxEvaluations }) {
   const required = set.requiredCards;
   const byId = new Map();
   for (const row of existing) if (row.gradingScore > 0) byId.set(row.eaId, { row, price: 0 });
@@ -30,6 +30,37 @@ export function* searchGalleryLineupCosts({ existing, candidates, set, catalog, 
   // This warm start is bounded once, not repeated for every purchase superset.
   function* seeds() {
     let work = 0;
+    if (ownedLineup?.length === required) {
+      const retained = ownedLineup.slice().sort((a, b) => b.gradingScore - a.gradingScore || a.eaId - b.eaId)
+        .map(row => row.eaId);
+      const priced = pool.filter(row => row.price > 0).sort((a, b) => a.price - b.price || b.score - a.score || a.id - b.id);
+      const byScore = (a, b) => b.score - a.score || a.price - b.price || a.id - b.id;
+      // Keep a reachable high-score combination available even on a short budget.
+      if (yield { ids: pool.slice().sort(byScore).slice(0, required).map(row => row.id), work: ++work }) return;
+      // At each available price try one, two, ... replacements in the actual
+      // owned scoring lineup. Each trial is scored with the full bonus rules.
+      for (const price of new Set(priced.map(row => row.price))) {
+        if (bestPrice !== null && price >= bestPrice) break;
+        const upgrades = priced.filter(row => row.price <= price).sort(byScore).slice(0, required);
+        let cost = 0;
+        for (const [slot, card] of upgrades.entries()) {
+          cost += card.price;
+          if (bestPrice !== null && cost >= bestPrice) break;
+          const ids = retained.slice(0, required - slot - 1).concat(upgrades.slice(0, slot + 1).map(row => row.id));
+          if (yield { ids, work: ++work }) return;
+        }
+      }
+      // The weakest base card can carry a valuable bonus. Try every owned
+      // slot for a single cheaper upgrade before exploring the whole catalog.
+      for (const card of priced) {
+        if (bestPrice !== null && card.price >= bestPrice) break;
+        for (let slot = required - 1; slot >= 0; slot--) {
+          const ids = [...retained];
+          ids[slot] = card.id;
+          if (yield { ids, work: ++work }) return;
+        }
+      }
+    }
     const summary = createGalleryScoreSummarizer(catalog, { fastTotals: true });
     const bands = galleryPriceBands(pool);
     // Large already-full leagues often need several replacements rather than

@@ -22,6 +22,30 @@ export function createMarketTaskProvider({ context, native, loadQuotes, assertCu
   if (!native || typeof assertCurrent !== 'function' || typeof loadQuotes !== 'function') fail('PROVIDER_UNAVAILABLE');
   const cursors = new Map(), prepared = new Map();
   const check = () => { assertCurrent(); };
+  const ownershipMap = async ids => {
+    const reader = native.refreshDefinitionOwnerships ?? native.inspectDefinitionOwnerships;
+    if (typeof reader !== 'function') return {};
+    const result = await reader(ids);
+    return result && typeof result === 'object' ? result : {};
+  };
+  const rememberClubOwnership = (c, ids, ownerships) => {
+    if (!c.ownedDefinitions) c.ownedDefinitions = new Set();
+    for (const id of ids) if (Number(ownerships?.[id]?.club) > 0) c.ownedDefinitions.add(Number(id));
+    return c.ownedDefinitions;
+  };
+  const clubOwned = (c, definitionId) => {
+    const id = Number(definitionId);
+    if (!c.clubMissingOnly || !Number.isSafeInteger(id) || id <= 0) return false;
+    if (c.ownedDefinitions?.has(id)) return true;
+    if (typeof native.inspectDefinitionOwnership !== 'function') return false;
+    const ownership = native.inspectDefinitionOwnership(id);
+    if (Number(ownership?.club) > 0) {
+      c.ownedDefinitions ??= new Set();
+      c.ownedDefinitions.add(id);
+      return true;
+    }
+    return false;
+  };
   const cursor = (task, settings) => {
     const binding = JSON.stringify([context, task, settings]);
     let value = cursors.get(task.id);
@@ -70,7 +94,8 @@ export function createMarketTaskProvider({ context, native, loadQuotes, assertCu
           +activeMarketAuctions(ledger).filter(a=>a.taskId===task.id&&a.definitionId===offer.definitionId).length;
         const cap = task.mode === 'filter' ? task.settings.perVersion : row?.qty;
         if (marketRecoveryBlocks(ledger,{...offer,taskId:task.id}) || !row || offer.expiresAt <= now() || ledger.intents.some(i => ['buy','bid'].includes(i.kind) && i.tradeId === offer.tradeId)
-          || cap != null && copies >= cap || task.mode === 'filter' && !taskCandidateAllowed(row, task)) { c.offers.shift(); continue; }
+          || cap != null && copies >= cap || clubOwned(c, offer.definitionId)
+          || task.mode === 'filter' && !taskCandidateAllowed(row, task)) { c.offers.shift(); continue; }
         return remember(task, settings, { ...offer, kind: offer.kind??'buy' });
       }
     return null;
@@ -109,12 +134,24 @@ export function createMarketTaskProvider({ context, native, loadQuotes, assertCu
     async begin({ task, settings, isCurrent = () => true }) {
       check(); cursors.delete(task.id); prepared.delete(task.id);
       const c = cursor(task, settings); c.isCurrent = isCurrent;
+      c.clubMissingOnly = task.settings.clubMissingOnly === true;
       if (task.mode === 'filter') {
         if (!catalog?.read) fail('CATALOG_UNAVAILABLE');
         const snapshot = await catalog.read({ isCurrent }); check();
         if (!isCurrent()) fail('USER_STOP');
         if (snapshot.context !== JSON.stringify(context)) fail('CONTEXT_CHANGED');
-        c.catalog = await rotateMarketRatings(snapshot,task,isCurrent); c.next = 0; c.rows = []; c.quotes = {}; c.matched = 0; c.cycled = false;
+        const candidates = snapshot.candidates.filter(row => taskCandidateAllowed(row, task));
+        const ownedDefinitions = new Set();
+        if (c.clubMissingOnly) {
+          const ownerships = await ownershipMap(candidates.map(row => row.definitionId)); check();
+          rememberClubOwnership(c, candidates.map(row => row.definitionId), ownerships);
+          for (const id of c.ownedDefinitions) ownedDefinitions.add(id);
+        }
+        c.catalog = await rotateMarketRatings(snapshot,task,isCurrent,ownedDefinitions); c.clubExcludedAll = candidates.length > 0 && c.catalog.candidates.length === 0;
+        c.next = 0; c.rows = []; c.quotes = {}; c.matched = 0; c.cycled = false;
+      } else if (task.mode === 'fixed' && c.clubMissingOnly) {
+        const ids = task.players.map(row => row.definitionId);
+        rememberClubOwnership(c, ids, await ownershipMap(ids)); c.clubExcludedAll = ids.length > 0 && ids.every(id => c.ownedDefinitions.has(Number(id))); check();
       }
     },
     describe(taskId) {
@@ -200,16 +237,19 @@ export function createMarketTaskProvider({ context, native, loadQuotes, assertCu
       if (task.mode === 'filter') {
         if (c.index >= c.rows.length) {
           if (c.next >= c.catalog.candidates.length) { c.next = 0; c.cycled = true; }
-          const page = await taskCandidatePage(c.catalog, task, { cursor: c.next, isCurrent: c.isCurrent }); check();
+          const page = await taskCandidatePage(c.catalog, task, { cursor: c.next, isCurrent: c.isCurrent,
+            excludedDefinitions: c.ownedDefinitions }); check();
           if (!c.isCurrent()) fail('USER_STOP');
           c.rows = page.rows; c.next = page.next; c.index = 0; c.quotes = {}; c.quotedAt = null;
           if (!c.cycled) c.matched += c.rows.length;
           if (!c.rows.length) {
+            if (c.clubExcludedAll) return { kind: 'done', reason: 'MARKET_CLUB_VERSIONS_OWNED' };
             if (!c.matched) fail('CATALOG_EMPTY');
             return { kind: 'wait', until: now() + 30000 };
           }
         }
-        const eligible = c.rows.slice(c.index).filter(row => !marketRecoveryBlocks(ledger,{taskId:task.id,definitionId:row.definitionId}) && (task.settings.perVersion === null
+        const eligible = c.rows.slice(c.index).filter(row => !clubOwned(c, row.definitionId)
+          && !marketRecoveryBlocks(ledger,{taskId:task.id,definitionId:row.definitionId}) && (task.settings.perVersion === null
           || held.filter(h => h.definitionId === row.definitionId && h.phase !== 'sold').length+auctions.filter(a=>a.definitionId===row.definitionId).length < task.settings.perVersion));
         const needsQuotes=!task.ratingPrices&&((marketBuyMode(task)!=='bid'&&task.settings.buyRule!=='fixed')||(marketBuyMode(task)!=='bin'&&task.settings.bidRule!=='fixed'));
         if (needsQuotes && eligible.length && (c.quotedAt === null || now() - c.quotedAt >= 30000
@@ -230,9 +270,11 @@ export function createMarketTaskProvider({ context, native, loadQuotes, assertCu
         }
         return { kind: 'wait', until: now() + (c.next >= c.catalog.candidates.length ? 30000 : 1000) };
       }
+      if (task.mode === 'fixed' && c.clubExcludedAll) return { kind: 'done', reason: 'MARKET_CLUB_VERSIONS_OWNED' };
       for (let i = 0; i < task.players.length; i++) {
         const row = task.players[(c.index + i) % task.players.length];
         if(marketRecoveryBlocks(ledger,{taskId:task.id,definitionId:row.definitionId}))continue;
+        if (clubOwned(c, row.definitionId)) continue;
         const copies = held.filter(h => h.definitionId === row.definitionId && h.phase !== 'sold').length+auctions.filter(a=>a.definitionId===row.definitionId).length;
         if (row.qty !== null && copies >= row.qty) continue;
         const side=marketBuyMode(task)==='bid'?'bid':'buy';

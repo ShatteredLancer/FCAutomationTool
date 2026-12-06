@@ -146,6 +146,18 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
     return { ready: true, balance: cap.coins, freeSlots: max - used };
   };
   const guards = async () => { assert(); await checkOtherTransactions(); assert(); };
+  const inspectClubOwnerships = async definitionIds => {
+    const ids = [...new Set((definitionIds || []).map(Number).filter(id => Number.isSafeInteger(id) && id > 0))];
+    await guards();
+    if (typeof inventory.inspectDefinitions === 'function') {
+      for (let start = 0; start < ids.length; start += 50) {
+        await inventory.inspectDefinitions(ids.slice(start, start + 50));
+        await guards();
+      }
+    }
+    assert();
+    return trade.inspectDefinitionOwnerships(ids);
+  };
   const searchSnapshots = new WeakMap();
   // Only the current native-lock turn can reuse this snapshot. Nothing is
   // persisted or carried to another turn, task, account or subsequent buy.
@@ -253,6 +265,12 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
     },
     readAuctions: async rows=>{await guards();return auctions.read(rows);},
     priceTiers: () => root.UTCurrencyInputControl?.PRICE_TIERS?.map(row => ({ min: row.min, inc: row.inc })),
+    inspectDefinitionOwnership(definitionId) {
+      const result = trade.inspectDefinitionOwnerships([definitionId]);
+      return result[Number(definitionId)] || { definitionId: Number(definitionId), club: 0, transfer: 0, unassigned: 0, storage: 0 };
+    },
+    inspectDefinitionOwnerships: definitionIds => trade.inspectDefinitionOwnerships(definitionIds),
+    refreshDefinitionOwnerships: inspectClubOwnerships,
     async inspectOwned(row, {task} = {}) {
       await guards(); const result = task?.mode==='sell'?cachedOwned(row):await owned(row); assert();
       if(task?.sellSelection&&!marketSellMatches(task.sellSelection,{...result.candidate.item,rating:result.candidate.rating}))fail('HOLDING_PROTECTED');
@@ -292,7 +310,10 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
       } else if (!hit) { await refresh('unassigned'); await refresh('transfer'); }
       const cap = capabilities();
       if ((task?.schedule || task && !marketTaskAutoLists(task)) && ['search','buy','bid','move'].includes(action.kind) && cap.freeSlots < 1) fail('TRANSFER_FULL');
-      if (['buy','bid','search'].includes(action.kind)) {
+      if (task?.settings?.clubMissingOnly === true && ['buy','bid','search'].includes(action.kind)) {
+        const ownerships = await inspectClubOwnerships([action.definitionId]);
+        const ownership = ownerships[action.definitionId] || { club: 0 };
+        if (ownership?.club > 0) return { ready: true, skip: true, skipReason: 'MARKET_CLUB_VERSION_OWNED' };
         const count = repository.numItemsInCache(6), max = root.MAX_NEW_ITEMS;
         if (!Number.isSafeInteger(count) || !Number.isSafeInteger(max) || count < 0 || count >= max || cap.freeSlots < 1) fail('FUNDS_OR_CAPACITY');
         if (action.kind === 'buy' && trade.inspectPurchase(refFor(action)).status === 'loaded') fail('ITEM_OCCUPIED');
@@ -308,6 +329,10 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
     async send({ action, task, beforeDispatch, beforeRequest, executionScope }) {
       const mode=marketBuyMode(task);
       if(action.kind==='bid'&&mode==='bin'||action.kind==='buy'&&mode==='bid')fail('BUY_RULE_CHANGED');
+      if (task?.settings?.clubMissingOnly === true && ['search', 'buy', 'bid'].includes(action.kind)) {
+        const ownerships = await inspectClubOwnerships([action.definitionId]);
+        if (ownerships[action.definitionId]?.club > 0) fail('CLUB_VERSION_OWNED');
+      }
       const hit=hitSnapshot(action,task,executionScope);
       const listingMove=action.kind==='move'&&task.mode==='sell';
       if(!hit&&action.kind!=='list'&&!listingMove)await pace();
@@ -334,8 +359,17 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
             httpStatus, errorCode, ...(permissionDenied ? { localReason: 'FC27_MARKET_PERMISSION_DENIED' } : {}) })).catch(() => {});
         } catch { /* Diagnostics never alter a native dispatch or receipt. */ }
       };
-      const options = { beforeRequest, listingMove, beforeDispatch: item => {
+      const options = { beforeRequest: async () => {
+        await beforeRequest?.();
+        if (task?.settings?.clubMissingOnly === true && ['search', 'buy', 'bid'].includes(action.kind)) {
+          const ownerships = await inspectClubOwnerships([action.definitionId]);
+          if (ownerships[action.definitionId]?.club > 0) fail('CLUB_VERSION_OWNED');
+        }
+      }, listingMove, beforeDispatch: item => {
         assert();
+        if (task?.settings?.clubMissingOnly === true && ['search','buy','bid'].includes(action.kind)) {
+          if (trade.inspectDefinitionOwnership(action.definitionId)?.club > 0) fail('CLUB_VERSION_OWNED');
+        }
         if (['buy','bid'].includes(action.kind)) {
           if(hit)hitSnapshot(action,task,executionScope);
           if (task.mode === 'filter') {
