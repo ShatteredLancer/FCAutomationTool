@@ -13,13 +13,15 @@ export async function exerciseStreamlined(context) {
     const bundle = await build({ absWorkingDir: root, stdin: { resolveDir: root, contents: `
       export { mountFc27StreamlinedPanel } from './src/adapters/browser/fc27-streamlined-panel.js';
       export { createFc27StreamlinedSession } from './src/adapters/browser/fc27-streamlined-session.js';
+      export { createFc27StreamlinedExecution } from './src/adapters/browser/fc27-streamlined-execution.js';
       export { createFc27StreamlinedMarket } from './src/adapters/ea/fc27-streamlined-market.js';
       export { createGalleryReferencePrices } from './src/gallery/reference-prices.js';
       export { readFutbinBatchPrices } from './src/fc27/futbin-batch-prices.js';
       export { readFc27Context } from './src/adapters/ea/fc27-local-read.js';
       export { createStreamlinedPurchaseJournal } from './src/streamlined/purchase-journal.js';
+      export { createStreamlinedJournal } from './src/streamlined/journal.js';
       export { approvedStreamlinedPurchaseRoute, initialStreamlinedPurchaseDemand } from './src/streamlined/purchase-scope.js';
-      export { challenge, safeItem, policy, eligibility } from './tests/helpers/streamlined.js';
+      export { challenge, safeItem, policy, eligibility, seedTransferContribution } from './tests/helpers/streamlined.js';
     ` }, bundle: true, write: false, format: 'iife', globalName: 'StreamlinedSmoke', target: 'chrome120' });
     await page.setContent('<!doctype html><title>Streamlined offline</title><main id="native"></main>');
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
@@ -809,7 +811,11 @@ async function exerciseStreamlinedMarket(page) {
   await page.evaluate(() => {
     globalThis.streamlinedMount.dispose();
     const a = globalThis.StreamlinedSmoke;
-    let c = a.challenge({ scoreRequirement: 100 });
+    const persona = { id: 2, _sku: 'fixture', clubs: { _collection: { fixture: { platform: 'pc', sku: 'fixture', year: 2027 } } } };
+    const user = { id: 1, selectedPersona: 2, _personas: { _collection: { 2: persona } } };
+    const root = { APP_YEAR: 2027, APP_YEAR_SHORT: 27, services: { User: { currentUserId: 1, repository: { _collection: { 1: user } } } } };
+    const challenge = submittedScore => a.challenge({ context: a.readFc27Context(root), scoreRequirement: 100, submittedScore });
+    let c = challenge(0);
     const saved = new Map(), evidence = { calls: 0, mode: 'stopped', saved: [], record: null, now: 1000, holdPreflight: true, holdHoldings: true };
     globalThis.marketSmoke = evidence;
     let finish;
@@ -859,6 +865,9 @@ async function exerciseStreamlinedMarket(page) {
     };
     const session = a.createFc27StreamlinedSession({
       inspect: () => ({ context: c.context, challenge: c }), now: () => 100,
+      createCancellation: context => a.createFc27StreamlinedExecution(root, { context, localOnly: true,
+        get: async (key, fallback) => saved.get(key) ?? fallback, set: async (key, value) => saved.set(key, structuredClone(value)),
+        lockManager: { request: (name, options, task) => task({ name, mode: options.mode }) } }),
       get: async (key, fallback) => saved.get(key) ?? fallback,
       set: async (key, value) => { saved.set(key, value); evidence.saved.push(value); },
       readInputs: () => ({ context: c.context, challenge: c, policy: a.policy, eligibility: a.eligibility,
@@ -900,7 +909,7 @@ async function exerciseStreamlinedMarket(page) {
         await journal.write({ ...base, operationId: 'offline-settled-budget', budget: 625, submittedScore: 20,
           entries, fulfilled, demand: old.demand.map((count, index) => Math.max(count, fulfilled[index])),
           consumedIds: entries.map(entry => entry.itemId) });
-        c = a.challenge({ scoreRequirement: 100, submittedScore: 20 });
+        c = challenge(20);
         evidence.quoteLimited = false;
         evidence.settledBudget = true;
       };
@@ -909,6 +918,24 @@ async function exerciseStreamlinedMarket(page) {
         await journal.write({ ...old, supplyMisses: [101] });
         evidence.settledBudget = false;
       };
+      evidence.drift = () => { c = challenge(10); };
+      evidence.independent = async () => {
+        const inner = a.createStreamlinedJournal({
+          get: async (key, fallback) => saved.get(key) ?? fallback,
+          set: async (key, value) => saved.set(key, structuredClone(value)),
+        });
+        const record = await a.seedTransferContribution(inner, c, { start: 5, points: 2 });
+        execution.recoverPurchase = async () => ({ status: 'absent' });
+        transaction.recover = async () => ({ status: 'observed', record });
+      };
+      evidence.unresolved = async () => {
+        const old = await journal.read(c.context);
+        await journal.write({ ...old, operationId: 'offline-unresolved', entries: old.entries.map((entry, i) =>
+          ({ ...entry, state: i ? 'consumed' : 'move-pending', itemId: 9998 + i, tradeId: String(19998 + i) })),
+          consumedIds: [9999], fulfilled: old.fulfilled.map(n => n ? n - 1 : n) });
+      };
+      evidence.revise = async () => journal.write(await journal.read(c.context));
+      evidence.retirements = async () => (await journal.readRetired(c.context)).map(row => row.reason);
     };
     globalThis.streamlinedMount = a.mountFc27StreamlinedPanel({ document: globalThis.document, session, now: () => evidence.now,
       readTarget: () => ({ anchor: globalThis.document.getElementById('native'), setId: c.setId, challengeId: c.id }) });
@@ -1104,5 +1131,58 @@ async function exerciseStreamlinedMarket(page) {
   await page.getByText('按当前 325 金币上限换不到其他补卡。已排除刚搜空的版本，未买卡、未贡献。', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: '按方案购买并贡献', exact: true }).isVisible(), false);
   assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 8);
+  const cancel = page.getByRole('button', { name: '取消当前计划', exact: true });
+  await cancel.waitFor();
+  const previous = await page.locator('[data-result]').innerText();
+  await cancel.evaluate(node => node.click());
+  await page.evaluate(() => globalThis.marketSmoke.revise());
+  await cancel.click();
+  await page.getByText(/计划记录已变化，未取消/).waitFor();
+  assert.equal(await page.locator('[data-result]').innerText(), previous, 'Failed cancellation retains the previous preview');
+  assert.deepEqual(await page.evaluate(() => globalThis.marketSmoke.retirements()), ['user-replanned']);
+  await page.evaluate(() => globalThis.marketSmoke.drift());
+  await page.getByRole('button', { name: '生成方案', exact: true }).click();
+  await page.locator('[data-status]').filter({ hasText: '当前积分与计划不一致' }).waitFor();
+  await page.getByText(/旧计划 20 分，当前页面 10 分/).waitFor();
+  assert.match(await page.locator('[data-target]').innerText(), /10 \/ 100 · 剩余 90/);
+  await page.setViewportSize({ width: 390, height: 700 });
+  assert.ok(await cancel.evaluate(node => {
+    const box = node.getBoundingClientRect(), parent = node.closest('dialog').getBoundingClientRect();
+    return box.left >= parent.left && box.right <= parent.right && box.bottom <= parent.bottom;
+  }), 'Cancel action fits the narrow dialog');
+  await page.screenshot({ path: 'artifacts/fc27-browser/streamlined-cancel-drift.png' });
+  await page.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.evaluate(() => globalThis.marketSmoke.independent());
+  await page.getByRole('button', { name: 'FCAT 积分解题', exact: true }).click();
+  await page.getByText(/旧购卡计划 20 分，另一次贡献 15 分，当前页面 10 分/).waitFor();
+  await page.getByRole('button', { name: '核对并恢复', exact: true }).click();
+  await page.getByText(/旧购卡计划 20 分，另一次贡献 15 分，当前页面 10 分/).waitFor();
+  assert.match(await page.locator('[data-target]').innerText(), /10 \/ 100 · 剩余 90/);
+  await page.screenshot({ path: 'artifacts/fc27-browser/streamlined-cancel-independent.png' });
+  await cancel.click();
+  await page.getByText(/当前计划已取消/).waitFor();
+  assert.deepEqual(await page.evaluate(() => globalThis.marketSmoke.retirements()), ['user-replanned', 'user-cancelled']);
+  assert.equal(await cancel.isVisible(), true);
+  assert.equal(await page.locator('[data-result]').innerText(), '');
+  assert.equal(await page.locator('[data-contribute]').isVisible(), false);
+  await page.getByRole('button', { name: '生成方案', exact: true }).click();
+  await confirm.waitFor();
+  assert.match(await page.locator('[data-target]').innerText(), /10 \/ 100 · 剩余 90/);
+  assert.equal(await page.locator('[data-purchase-budget]').isEnabled(), true);
+  await cancel.click();
+  await page.getByText(/当前计划已取消/).waitFor();
+  assert.equal(await page.locator('[data-result]').innerText(), '');
+  await page.evaluate(() => globalThis.marketSmoke.unresolved());
+  await page.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.getByRole('button', { name: 'FCAT 积分解题', exact: true }).click();
+  await page.locator('[data-cancel-note]').filter({ hasText: '仅供预览' }).waitFor();
+  await cancel.click();
+  await page.locator('[data-status]').filter({ hasText: '已退出当前计划' }).waitFor();
+  await page.getByRole('button', { name: '生成方案', exact: true }).click();
+  await page.locator('[data-result]').filter({ hasText: '仅供预览' }).waitFor();
+  assert.equal(await page.locator('[data-contribute]').isEnabled(), false);
+  assert.deepEqual(await page.evaluate(() => globalThis.marketSmoke.retirements()), ['user-replanned', 'user-cancelled']);
+  assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 8, 'Cancel and regenerate never execute');
+  await page.setViewportSize({ width: 1280, height: 800 });
   assert.equal(requests, 0, 'The synthetic market UI must never make network requests');
 }

@@ -162,6 +162,7 @@ export function streamlinedExecutionMessage(reason, recovery = null, protection 
     FC27_BUY_NATIVE_REJECTED: 'EA 拒绝了买入尝试。已确认购入的材料保留，请稍后重试或导出诊断。',
     FC27_BUY_INSUFFICIENT_COINS: 'EA 返回金币不足。已确认购入的材料保留，未提高单卡限价或总预算。',
     FC27_STREAMLINED_PURCHASE_APPROVAL_EXPIRED: '本次执行授权已到期。已发生的交易保留；无未决回执时可再次点击继续。',
+    FC27_STREAMLINED_PURCHASE_APPROVAL_CHANGED: '原计划已取消或购买预算已变化。请重新生成方案，再确认本次预算。',
     FC27_STREAMLINED_PURCHASE_QUOTE_EXPIRED: '公共报价已过期且未能更新。已购材料保留；请重新生成方案，不使用过期报价。',
     FC27_STREAMLINED_PURCHASE_RECOVERY_REQUIRED: '购买或入库结果尚未确认，请核对并恢复；不会重复买入。',
     FC27_STREAMLINED_PURCHASE_HISTORY_ARCHIVED: '旧任务已退出并归档，不再阻止其他 SBC 的新采购。旧回执和已确认积分保留，未核对材料仍按实体隔离，不会重买或重跑旧任务。请重新生成当前方案并确认新预算。',
@@ -174,7 +175,15 @@ export function streamlinedExecutionMessage(reason, recovery = null, protection 
     FC27_STREAMLINED_PURCHASE_REMAINDER_RECOVERY_REQUIRED: '当前贡献记录还有已确认批次和未执行余批，请先核对恢复并完成库存余批，再执行含补卡的新路线。本次尚未买卡或移动材料。',
     FC27_STREAMLINED_PURCHASE_JOURNAL_READ_FAILED: '购买记录读取失败，请重试恢复或导出诊断。',
     FC27_STREAMLINED_PURCHASE_JOURNAL_WRITE_FAILED: '购买记录保存失败，请核对并恢复后继续。',
-    FC27_STREAMLINED_PROGRESS_CHANGED: '当前积分与方案不一致，已停止，请核对并恢复。',
+    FC27_STREAMLINED_PROGRESS_CHANGED: '当前积分与计划不一致，已停止执行。请核对 EA 当前积分。',
+    FC27_STREAMLINED_PLAN_CANCELLED: '当前计划已取消，已确认的积分和交易记录保留。请点击“生成方案”，按当前积分重新规划。',
+    FC27_STREAMLINED_CANCELLED_FOR_PREVIEW: '已退出当前计划。点击“生成方案”可按当前积分重新计算。待核对的记录已保留。',
+    FC27_STREAMLINED_REPLAN_PREVIEW_ONLY: '新方案仅供预览。原记录尚待核对，购买和贡献已禁用。',
+    FC27_STREAMLINED_CANCEL_PLAN_CHANGED: '计划记录已变化，未取消。请重新打开本题检查当前计划。',
+    FC27_STREAMLINED_CANCEL_INDEPENDENT_PLAN: '贡献记录与购卡记录无法一起归档。',
+    FC27_STREAMLINED_HISTORY_CONTRIBUTION_PENDING: '还有未核实的贡献批次，请先核对并恢复。',
+    FC27_STREAMLINED_BUSY: '另一个操作正在进行，请稍后重试。',
+    FC27_STREAMLINED_CANCELLED: '操作已停止。',
     FC27_STREAMLINED_PROTECTION_UNVERIFIED: '锁卡或当前主阵容信息尚未核验，请先打开 EA 主阵容，再返回生成方案；未投入新材料。',
     FC27_STREAMLINED_POLICY_CHANGED: '选材设置已变化，旧方案未继续投入。请生成新方案并确认执行；已确认积分保留，旧记录会先归档，未完成的纯库存批次可重新规划。',
     FC27_STREAMLINED_MATERIAL_CHANGED: '选中材料已变化或受到锁卡/主阵容保护，已停止；请核对记录后重新生成方案。',
@@ -257,8 +266,8 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     <small>库存遵循 FSU 材料保护；补卡按当前购买报价来源规划。路线估价不保证市场供应，选择路线不会购买或贡献。</small><button data-save>保存设置</button></section>
     <section data-result></section></div>
     <footer><output data-status aria-live="polite"></output><progress aria-label="执行进度" hidden></progress><small data-clock hidden></small><small data-final-progress hidden></small>
-      <small data-history-note hidden>确认已不再执行这项历史任务时，可将它退出活动队列。完整记录仍保留，不会把未知请求算作成功；其材料继续隔离。此操作不买卡、不移动、不贡献。</small>
-      <div class="actions"><button data-external-refresh hidden>刷新列表</button><button data-external-prepare class="primary" hidden disabled>准备贡献预览</button><button data-review-stock hidden>查看库存卡</button><button data-stop hidden>停止</button><button data-recover>核对并恢复</button><button data-archive-history hidden>退出并归档旧任务</button><button data-solve class="primary">生成方案</button><button data-contribute disabled hidden>贡献所选批次</button></div></footer></dialog>`;
+      <small data-history-note hidden></small><small data-cancel-note hidden></small>
+      <div class="actions"><button data-external-refresh hidden>刷新列表</button><button data-external-prepare class="primary" hidden disabled>准备贡献预览</button><button data-review-stock hidden>查看库存卡</button><button data-stop hidden>停止</button><button data-recover>核对并恢复</button><button data-cancel-plan hidden>取消当前计划</button><button data-archive-history hidden>退出并归档旧任务</button><button data-solve class="primary">生成方案</button><button data-contribute disabled hidden>贡献所选批次</button></div></footer></dialog>`;
   const node = key => shadow.querySelector(`[data-${key}]`), dialog = shadow.querySelector('dialog');
   let target = null, origin = null, busy = false, disposed = false, global = false, opened = 0;
   const rendered = new Set();
@@ -294,7 +303,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     && (shown.plan.route?.groups?.some(g => g.source === 'market')
     ? (shown.record?.submittedScore ?? shown.plan.challenge.submittedScore) < shown.plan.challenge.targetScore
     : selected.size > 0);
-  const clearRendered = () => { node('archive-history').hidden = true; node('history-note').hidden = true;
+  const clearRendered = () => { node('archive-history').hidden = true; node('cancel-plan').hidden = true; node('history-note').hidden = true; node('cancel-note').hidden = true;
     externalList?.dispose(); externalList = null;
     renderGeneration++; for (const dispose of rendered) dispose(); rendered.clear(); };
   const renderCard = (parent, item, generation = renderGeneration) => {
@@ -322,7 +331,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
   const same = (a, b) => !!a && !!b && a.anchor === b.anchor && a.setId === b.setId && a.challengeId === b.challengeId;
   const setBusy = value => {
     busy = value; entry.disabled = value; externalEntry.disabled = value;
-    for (const control of shadow.querySelectorAll('[data-settings] input,[data-settings] select,[data-settings] button,.tabs button,[data-solve],[data-recover],[data-archive-history]')) control.disabled = value;
+    for (const control of shadow.querySelectorAll('[data-settings] input,[data-settings] select,[data-settings] button,.tabs button,[data-solve],[data-recover],[data-cancel-plan],[data-archive-history]')) control.disabled = value;
     for (const control of shadow.querySelectorAll('[data-result] input')) control.disabled = value || control.dataset.settled === 'true';
     node('contribute').disabled = value || !contributionReady();
     node('external-refresh').disabled = value; node('external-prepare').disabled = value || !externalList?.keys().length;
@@ -381,6 +390,10 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     }
   };
   const selectScope = value => { global = value; node('local').setAttribute('aria-pressed', String(!value)); node('global').setAttribute('aria-pressed', String(value)); };
+  const renderTarget = (challenge, score = challenge.submittedScore, prefix = '') => {
+    const target = challenge.targetScore;
+    node('target').textContent = `${challenge.name ?? 'Streamlined SBC'} · ${prefix}${number(score)} / ${number(target)} · 剩余 ${number(Math.max(0, target - score))}`;
+  };
   const loadScope = async value => {
     if (busy) return; const serial = opened; setBusy(true);
     try { const result = await session.readSettings(value); if (serial === opened) { selectScope(value); applySettings(result.settings); } }
@@ -400,6 +413,46 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
   };
   on('close', close); dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
   on('local', () => loadScope(false)); on('global', () => loadScope(true)); on('stop', () => session.stop());
+  const offerCancellation = async serial => {
+    if (serial !== opened || externalMode || !origin || !session.inspectCancellation) return;
+    let checked;
+    try { checked = await session.inspectCancellation(); }
+    catch (error) { checked = { reason: safeReason(error) }; }
+    if (serial !== opened || externalMode || !same(origin, read())) return;
+    node('cancel-plan').hidden = !checked?.canCancel;
+    node('cancel-note').hidden = !!checked?.draftOnly || !checked?.canCancel && !checked?.reason;
+    if (checked?.previewOnly) {
+      renderTarget(checked.challenge);
+      node('cancel-note').textContent = '可取消并重新计算。原记录将保留，核对前新方案仅供预览。';
+    } else if (checked?.canCancel && !checked.draftOnly) {
+      const { savedScore, contributionScore, challenge } = checked;
+      const separate = Number.isSafeInteger(contributionScore) && contributionScore !== savedScore;
+      const drift = challenge && Number.isSafeInteger(savedScore) && (savedScore !== challenge.submittedScore || separate);
+      if (drift) renderTarget(challenge);
+      const history = separate ? `旧购卡计划 ${number(savedScore)} 分，另一次贡献 ${number(contributionScore)} 分` : `旧计划 ${number(savedScore)} 分`;
+      node('cancel-note').textContent = (drift ? `${history}，当前页面 ${number(challenge.submittedScore)} 分。` : '')
+        + '取消只归档本题计划，保留 EA 积分和交易记录，不退款、不耗卡。新预算需重新确认。';
+    } else if (checked?.reason) node('cancel-note').textContent = `暂不能取消：${streamlinedExecutionMessage(checked.reason)}`;
+  };
+  const finishAction = async serial => {
+    try { await offerCancellation(serial); }
+    finally { if (serial === opened || !origin) setBusy(false); }
+  };
+  on('cancel-plan', async () => {
+    if (busy || node('cancel-plan').hidden || !same(origin, read())) return;
+    const serial = opened; setBusy(true);
+    try {
+      const outcome = await session.cancelPlan();
+      if (serial !== opened) return;
+      node('status').textContent = streamlinedExecutionMessage(outcome.reason);
+      if (outcome.status !== 'cancelled') return;
+      clearRendered(); shown = null; selected.clear(); node('result').replaceChildren(); node('contribute').hidden = true;
+      node('review-stock').hidden = true; resetProgress();
+      renderTarget(outcome.challenge);
+      try { renderSetOverview(session.readSetOverview?.() ?? null); } catch { renderSetOverview(null); }
+    } catch (error) { if (serial === opened) node('status').textContent = streamlinedExecutionMessage(safeReason(error)); }
+    finally { await finishAction(serial); }
+  });
   on('review-stock', () => {
     const review = shadow.querySelector('[data-inventory-review]');
     if (review) { review.open = true; review.scrollIntoView({ block: 'start' }); }
@@ -413,12 +466,12 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     try {
       const result = await session.readSettings(); if (serial !== opened) return;
       const c = result.challenge, s = result.settings;
-      node('target').textContent = `${c.name ?? 'Streamlined SBC'} · ${number(c.submittedScore)} / ${number(c.targetScore)} · 剩余 ${number(c.remainingScore)}`;
+      renderTarget(c);
       try { renderSetOverview(session.readSetOverview?.() ?? null); } catch { renderSetOverview(null); }
       applySettings(s);
       node('status').textContent = '规划不会选卡或提交。'; selectScope(false);
     } catch (error) { if (serial === opened) node('status').textContent = safeReason(error); }
-    finally { setBusy(false); }
+    finally { await finishAction(serial); }
   });
   const readExternal = async () => {
     const serial = opened; setBusy(true); clearRendered(); session.clearPreview?.(); resetProgress();
@@ -426,8 +479,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     node('status').textContent = '读取当前外部库存…';
     try {
       const result = await session.readSettings(); if (serial !== opened) return;
-      const c = result.challenge;
-      node('target').textContent = `${c.name ?? 'Streamlined SBC'} · ${number(c.submittedScore)} / ${number(c.targetScore)} · 剩余 ${number(c.remainingScore)}`;
+      renderTarget(result.challenge);
       const snapshot = await session.readExternalInventory(result.settings); if (serial !== opened) return;
       if (snapshot.status !== 'observed') { node('status').textContent = streamlinedExecutionMessage(snapshot.reason, null, snapshot.protectionFailure); return; }
       externalList = renderStreamlinedExternalSelection({ document, parent: node('result'), snapshot, renderCard,
@@ -500,6 +552,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
         renderBudgetOffer(output); renderSupply(output); renderTransfer(output); return;
       }
       shown = result;
+      renderTarget(result.plan.challenge, result.record?.submittedScore);
       const marketRun = result.plan.route?.groups?.some(group => group.source === 'market') === true;
       const orderedExternal = result.externalSelection === true;
       const addition = result.plan.execution?.budgetAddition;
@@ -579,7 +632,8 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
             try { const next = await session.selectRoute(route.id); if (serial === opened) { renderResult(next);
               node('status').textContent = next.plan?.execution?.quoteLimited === true ? '报价覆盖不完整：请核对清单，点击执行即确认；尚未购买或贡献。'
                 : next.reason ?? '已选择路线，未购买或贡献。'; } }
-            catch (error) { node('status').textContent = safeReason(error); } finally { setBusy(false); }
+            catch (error) { if (serial === opened) node('status').textContent = safeReason(error); }
+            finally { await finishAction(serial); }
           });
         }
       }
@@ -755,7 +809,8 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
           : `搜索节点 ${number(p.nodes)} / ${number(p.maxNodes)} · 候选 ${number(p.candidates)} · ${number(p.elapsedMs)} ms`;
       } });
       if (serial !== opened) return;
-      node('status').textContent = streamlinedPurchaseResumeMessage(result) ?? (result.status === 'cancelled' ? '已停止。'
+      node('status').textContent = result.executionReason === 'FC27_STREAMLINED_REPLAN_PREVIEW_ONLY'
+        ? streamlinedExecutionMessage(result.executionReason) : streamlinedPurchaseResumeMessage(result) ?? (result.status === 'cancelled' ? '已停止。'
         : ['FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT', 'FC27_STREAMLINED_BUDGET_ADDITION_UNAVAILABLE', 'FC27_STREAMLINED_BUDGET_ADDITION_INVALID'].includes(result.reason)
           ? streamlinedExecutionMessage(result.reason)
         : result.reason === 'FC27_STREAMLINED_PURCHASE_NO_SUPPLY' && result.excludedNoSupply > 0
@@ -769,9 +824,9 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
             ? streamlinedExecutionMessage(result.reason, null, result.protectionFailure) : result.reason
             ?? { ready: '方案已生成，尚未购买或贡献。', partial: '部分方案已生成，请核对材料与剩余需求。', blocked: '未生成可执行方案。' }[result.status] ?? result.status);
       renderResult(result);
-      if (result.recoveryAttempted) showOutcome(result);
-    } catch (error) { if (serial === opened) node('status').textContent = safeReason(error); }
-    finally { setBusy(false); }
+      if (result.recoveryAttempted || result.reason === 'FC27_STREAMLINED_PROGRESS_CHANGED') showOutcome(result);
+    } catch (error) { if (serial === opened) node('status').textContent = streamlinedExecutionMessage(safeReason(error)); }
+    finally { await finishAction(serial); }
   };
   on('solve', () => solve());
   const showOutcome = result => {
@@ -800,7 +855,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
         ? `旧 SBC（Set ${old?.setId ?? '?'} / Challenge ${old?.challengeId ?? '?'}）已确认 ${number(old?.confirmedBatches)} 批、未发送 ${number(old?.waitingBatches)} 批，没有未知请求。确认不再继续旧任务时，可结束余批；完整回执保留，不移动或消耗任何卡。`
         : `确认不再执行历史任务${name}（Set ${old?.setId ?? '?'} / Challenge ${old?.challengeId ?? '?'}）时，可退出活动队列。完整记录仍保留，不会把未知请求算作成功；其材料继续隔离。此操作不买卡、不移动、不贡献。`;
       if (result.historyAction.kind === 'restart') {
-        node('archive-history').textContent = result.record?.inventoryReplanRequired ? '按最新库存重算' : '结束本方案';
+        node('archive-history').textContent = result.record?.inventoryReplanRequired ? '按最新库存重算' : '结束并保留预算';
         node('history-note').textContent = result.record?.inventoryReplanRequired
           ? '已确认原批未发送。按当前库存和剩余积分重算，旧回执与预算保留；这里只出方案，不买卡、不贡献。'
           : `要重新选卡，可结束本方案。已确认积分与购卡记录保留，已入库的卡可按当前库存规则重新选择。${result.record?.spent > 0 || result.record?.plan?.execution?.replanBudget !== undefined
@@ -849,8 +904,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     }
     if (result.record) {
       const score = confirmed?.submittedScore ?? result.record.submittedScore;
-      const target = confirmed?.targetScore ?? result.record.plan.challenge.targetScore;
-      node('target').textContent = `${result.record.plan.challenge.name} · ${previousCycle ? '上一轮 ' : ''}${number(score)} / ${number(target)} · 剩余 ${number(Math.max(0, target - score))}`;
+      renderTarget(result.record.plan.challenge, score, previousCycle ? '上一轮 ' : '');
     }
   };
   on('contribute', async () => {
@@ -868,8 +922,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
           if (serial !== opened) return;
           executionStep(p);
           if (Number.isSafeInteger(p.submittedScore)) {
-            const target = result.plan.challenge.targetScore;
-            node('target').textContent = `${result.plan.challenge.name} · ${number(p.submittedScore)} / ${number(target)} · 剩余 ${number(Math.max(0, target - p.submittedScore))}`;
+            renderTarget(result.plan.challenge, p.submittedScore);
           }
           const materializeLabel = { 'checking-source': '检查外部卡', 'checking-club': '核对 Club',
             'journal-pending': '写入恢复记录', 'move-request': '请求移入 Club',
@@ -893,7 +946,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
           && !['FC27_STREAMLINED_PURCHASE_NO_SUPPLY', 'FC27_STREAMLINED_BUDGET_PARTIAL_DONE'].includes(outcome.reason) });
       showOutcome(outcome);
     } catch (error) { if (serial === opened) showOutcome({ reason: safeReason(error) }); }
-    finally { setBusy(false); }
+    finally { await finishAction(serial); }
   });
   on('recover', async () => {
     if (busy) return;
@@ -911,7 +964,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       if (outcome.preview) renderResult(outcome.preview);
       showOutcome(outcome);
     } catch (error) { if (serial === opened) showOutcome({ reason: safeReason(error) }); }
-    finally { setBusy(false); }
+    finally { await finishAction(serial); }
   });
   on('archive-history', async () => {
     if (busy || node('archive-history').hidden) return;
@@ -927,7 +980,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       }
       showOutcome(outcome);
     } catch (error) { if (serial === opened) showOutcome({ reason: safeReason(error) }); }
-    finally { setBusy(false); }
+    finally { await finishAction(serial); }
     if (replan && serial === opened) await solve();
   });
   update(); const timer = schedule(update, 900);

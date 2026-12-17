@@ -10,7 +10,8 @@ import { maintainFc27PuzzlePurchases } from './fc27-puzzle-buy-lifecycle.js';
 import { galleryPurchasePendingKey } from '../../gallery/purchase-session.js';
 import { assertGalleryRelistSettled } from '../../gallery/relist-recovery.js';
 import { createStreamlinedPurchaseJournal, verifyStreamlinedPurchasedItem, streamlinedPurchaseNeedsRecovery,
-  streamlinedPurchaseAudit, canRetireStreamlinedPurchase, canRestartStreamlinedPurchase } from '../../streamlined/purchase-journal.js';
+  streamlinedPurchaseAudit, canRetireStreamlinedPurchase, canRestartStreamlinedPurchase,
+  canCancelStreamlinedPurchase } from '../../streamlined/purchase-journal.js';
 import { createFc27StreamlinedProgressReader } from '../ea/fc27-streamlined-progress.js';
 import { createFc27StreamlinedPurchaseAdapter } from '../ea/fc27-streamlined-purchase.js';
 import { createStreamlinedProcurement } from '../../streamlined/procurement.js';
@@ -31,9 +32,14 @@ export async function assertStreamlinedOtherTransactions(get, context) {
 
 export async function createFc27StreamlinedExecution(root, { context, plan = null, get, set, lockManager, prices = null,
   canWrite = () => false, diagnosticLog = null, now = () => Date.now(), createMaintenance = createFc27StreamlinedPageMaintenance,
-  createProvider = createFc27StreamlinedProvider, createPurchaseAdapter = createFc27StreamlinedPurchaseAdapter } = {}) {
-  await maintainFc27PuzzlePurchases(root, { get, set });
-  await assertStreamlinedOtherTransactions(get, context);
+  createProvider = createFc27StreamlinedProvider, createPurchaseAdapter = createFc27StreamlinedPurchaseAdapter,
+  localOnly = false } = {}) {
+  // Local cancellation must remain available when an EA reader or a native
+  // compatibility check cannot initialize. It never constructs a provider.
+  if (!localOnly) {
+    await maintainFc27PuzzlePurchases(root, { get, set });
+    await assertStreamlinedOtherTransactions(get, context);
+  }
   if (!same(readFc27Context(root), context)) fail('CONTEXT_CHANGED');
   const persistence = createFc27StreamlinedPersistence({ context, get, set, lockManager,
     readContext: () => readFc27Context(root), now,
@@ -42,6 +48,10 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
     beforeReplace: async (previous, next) => {
       const saved = await marketJournal.read(context);
       if (saved && await marketJournal.isRetired(saved)) return;
+      // A new procurement may already own the outer slot while the single
+      // inner slot still contains the archived run's exact snapshot. Its
+      // released Club cards are not evidence of a second dispatch.
+      if (saved?.contribution && await marketJournal.isRetiredContribution(previous)) return;
       // A known rejection committed no materials. Only the active procurement
       // marker can approve its replacement by a differently composed wave.
       // Unknown/confirmed overlaps still use the original handoff guards.
@@ -58,6 +68,71 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
   const materializationJournal = createStreamlinedMaterializationJournal({ context, ...materializationStorage,
     assertCurrent: () => { if (!same(readFc27Context(root), context)) fail('CONTEXT_CHANGED'); } });
   const marketJournal = createStreamlinedPurchaseJournal({ get, set, assertHeld: persistence.assertHeld });
+  let cancellation = null, cancelEpoch = 0;
+  const cancellationTarget = (saved, challenge) => saved.challenge.id === challenge.id
+    && saved.challenge.setId === challenge.setId && saved.challenge.targetScore === challenge.targetScore;
+  const cancellationActions = {
+    async inspectCancellation(challenge) {
+      cancellation = null;
+      const epoch = cancelEpoch;
+      const saved = await marketJournal.read(context);
+      const current = await persistence.journal.read(context);
+      const preview = reason => ({ canCancel: false, reason, reserved: [
+        ...(saved?.entries.filter(entry => ['consumed', 'missing', 'buy-pending', 'bought', 'move-pending'].includes(entry.state))
+          .map(entry => entry.itemId) ?? []),
+        ...(current?.batches.filter(batch => ['pending', 'unknown', 'confirmed'].includes(batch.state))
+          .flatMap(batch => batch.refs.map(ref => ref.id)) ?? []),
+      ] });
+      if (current?.batches.some(batch => ['pending', 'unknown'].includes(batch.state))) {
+        return preview('FC27_STREAMLINED_HISTORY_CONTRIBUTION_PENDING');
+      }
+      if (!saved || !cancellationTarget(saved, challenge) || saved.completed) return null;
+      const retired = await marketJournal.retirementReason(saved);
+      if (retired) return retired === 'user-replanned' && challenge.submittedScore < saved.submittedScore
+        ? preview('FC27_STREAMLINED_PROGRESS_CHANGED') : null;
+      if (saved.contribution) return preview('FC27_STREAMLINED_HISTORY_CONTRIBUTION_PENDING');
+      if (saved.entries.some(entry => ['buy-pending', 'move-pending', 'bought'].includes(entry.state))) {
+        return preview('FC27_STREAMLINED_PURCHASE_RECOVERY_REQUIRED');
+      }
+      if (!canCancelStreamlinedPurchase(saved, current)) {
+        return preview('FC27_STREAMLINED_CANCEL_INDEPENDENT_PLAN');
+      }
+      await materializationJournal.assertSettled();
+      await assertStreamlinedOtherTransactions(get, context);
+      if (!same(readFc27Context(root), context)) fail('CONTEXT_CHANGED');
+      if (epoch !== cancelEpoch) fail('CANCELLED');
+      cancellation = { saved, current };
+      return { canCancel: true, savedScore: saved.submittedScore,
+        ...(current?.batches.some(batch => batch.state === 'confirmed') ? { contributionScore: current.submittedScore } : {}) };
+    },
+    async cancelPlan(challenge, checkTarget = () => {}) {
+      if (!cancellation) fail('CANCEL_PLAN_CHANGED');
+      const expected = cancellation, epoch = cancelEpoch;
+      const release = await persistence.lock.acquire(context);
+      if (typeof release !== 'function') fail('BUSY');
+      try {
+        const saved = await marketJournal.read(context), current = await persistence.journal.read(context);
+        if (!same(saved, expected.saved) || !same(current, expected.current) || await marketJournal.isRetired(saved)) fail('CANCEL_PLAN_CHANGED');
+        if (!cancellationTarget(saved, challenge) || !canCancelStreamlinedPurchase(saved, current)) fail('CANCEL_PLAN_CHANGED');
+        await assertStreamlinedOtherTransactions(get, context);
+        await materializationJournal.assertSettled();
+        // History copy and retirement index are separate, potentially
+        // compressed writes. Check again after encoding, before each write.
+        const check = () => {
+          persistence.assertHeld();
+          if (epoch !== cancelEpoch) fail('CANCELLED');
+          checkTarget();
+        };
+        check();
+        const guarded = createStreamlinedPurchaseJournal({ get, assertHeld: check,
+          set: (key, value) => { check(); return set(key, value); } });
+        await guarded.retire(saved, current, 'user-cancelled');
+        cancellation = null;
+        return { status: 'cancelled', reason: 'FC27_STREAMLINED_PLAN_CANCELLED' };
+      } finally { await release(); }
+    },
+  };
+  if (localOnly) return Object.freeze({ ...cancellationActions, stop() { cancelEpoch++; cancellation = null; } });
   const checkOtherTransactions = async (plan, batch) => {
     await assertStreamlinedOtherTransactions(get, context);
     await materializationJournal.assertSettled();

@@ -538,6 +538,8 @@ const streamlinedSession = createFc27StreamlinedSession({
   readMarketCandidates: createFc27StreamlinedMarket(unsafeWindow, {
     catalog: createFc27StreamlinedCatalog({ gmRequest: GM_xmlhttpRequest }), prices: publicPrices, diagnosticLog }),
   get: GM_getValue, set: GM_setValue, prices: publicPrices, diagnosticLog,
+  createCancellation: context => createFc27StreamlinedExecution(unsafeWindow, { context, localOnly: true,
+    get: GM_getValue, set: GM_setValue, lockManager: unsafeWindow.navigator.locks }),
   createExecution: (context, plan) => createFc27StreamlinedExecution(unsafeWindow, { context, plan,
     get: GM_getValue, set: GM_setValue, prices: publicPrices, diagnosticLog, lockManager: unsafeWindow.navigator.locks,
     canWrite: () => __FCAT_LIVE_ENABLED__ }),

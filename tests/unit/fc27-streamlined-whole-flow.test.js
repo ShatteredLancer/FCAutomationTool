@@ -3,7 +3,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { streamlinedRuntime } from '../helpers/fc27-streamlined-runtime.js';
 import { finishNativeIo } from '../helpers/native-io-timers.js';
-import { safeItem, eligibility } from '../helpers/streamlined.js';
+import { safeItem, eligibility, seedTransferContribution } from '../helpers/streamlined.js';
 import { readFc27StreamlinedInputs, projectFc27StreamlinedItem } from '../../src/adapters/ea/fc27-streamlined-read.js';
 import { createFc27StreamlinedExecution } from '../../src/adapters/browser/fc27-streamlined-execution.js';
 import { createFc27StreamlinedSession } from '../../src/adapters/browser/fc27-streamlined-session.js';
@@ -21,10 +21,10 @@ import rarity11502 from '../fixtures/fc27-item-rarity-11502.json';
 
 afterEach(() => vi.useRealTimers());
 
-async function fixture({ fault = null, innerState = 'rejected', reloadDelta = null, useNativeRarity = false, incident233 = false, budgetReplay = false } = {}) {
+async function fixture({ fault = null, innerState = 'rejected', reloadDelta = null, useNativeRarity = false, incident233 = false, budgetReplay = false, incident360 = false } = {}) {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-08T03:01:00Z'));
-  const targetScore = incident233 ? 85000 : 16000, submittedScore = incident233 ? 0 : 10550;
-  const setId = incident233 ? 233 : 31, challengeId = incident233 ? 316 : 61;
+  const targetScore = incident233 ? 85000 : incident360 ? 60000 : 16000, submittedScore = incident233 ? 0 : 10550;
+  const setId = incident233 ? 233 : incident360 ? 265 : 31, challengeId = incident233 ? 316 : incident360 ? 360 : 61;
   const now = () => Date.now(), f = streamlinedRuntime({ targetScore,
     endTime: reloadDelta === null ? 0 : Math.floor(now() / 1000) + 3600 });
   Object.assign(f.challenge, { id: challengeId, setId }); Object.assign(f.set, { id: setId });
@@ -184,7 +184,7 @@ async function fixture({ fault = null, innerState = 'rejected', reloadDelta = nu
         return { success: true, status: 200, response: { setId, challengeId,
           submittedScore: f.replies.rows[0].submittedScore, grantedChallengeAwards: complete ? [{ type: 'pack' }] : [] } };
       } }) }) };
-  const execution = () => createFc27StreamlinedExecution(f.root, options);
+  const execution = (_context, _plan, overrides) => createFc27StreamlinedExecution(f.root, { ...options, ...overrides });
   if (reloadDelta !== null) { f.set.endTime += reloadDelta; f.replies.set.endTime = f.set.endTime; }
   return { f, context, memory, get, set, outer, inner, plan, execution, buys, moves, contributions, allAttempts, fault, events,
     report: () => ({ score: f.replies.rows[0].submittedScore, buys: buys.length, spentNew: buys.reduce((sum, row) => sum + row.price, 0),
@@ -595,6 +595,270 @@ it('ends a checked plan for this SBC, releases its two Club purchases and fences
   const approval = { fingerprint: next.plan.fingerprint, batchIndices: [0], allowPartial: true };
   expect(await finishNativeIo(newSession.contribute(approval))).toMatchObject({ status: 'partial', record: { submittedScore: 12210 } });
   expect(f.buys).toHaveLength(0); expect(f.contributions.flat().sort()).toEqual([101, 102]);
+});
+
+it('cancels a settled plan despite a score mismatch without reading EA progress or repeating writes', async () => {
+  const f = await fixture(), forbidden = vi.fn(() => { throw Error('No native initialization during cancellation'); });
+  const execution = await f.execution(f.context, null, { localOnly: true,
+    createMaintenance: forbidden, createProvider: forbidden, createPurchaseAdapter: forbidden });
+  const saved = await f.outer.read(f.context), inner = await f.inner.read(f.context), before = f.report();
+  f.f.challenge.submittedScore = 9000;
+  f.f.replies.rows[0].submittedScore = 9000;
+  const challenge = readFc27StreamlinedInputs(f.f.root).challenge;
+  f.f.calls.length = 0;
+  expect(await execution.inspectCancellation(challenge)).toMatchObject({ canCancel: true });
+  expect(await execution.cancelPlan(challenge)).toMatchObject({ status: 'cancelled' });
+  expect(forbidden).not.toHaveBeenCalled();
+  expect(f.f.calls).toEqual([]);
+  expect(f.report()).toEqual({ ...before, score: 9000 });
+  expect(await f.outer.read(f.context)).toEqual(saved);
+  expect(await f.outer.readRetired(f.context)).toMatchObject([{ reason: 'user-cancelled', record: saved, contributionJournal: inner }]);
+  expect(await f.outer.reservedIds(f.context)).toEqual(saved.consumedIds);
+  const reload = await f.execution();
+  expect(await cancellationSession(f).inspectCancellation()).toMatchObject({ draftOnly: true });
+  expect(await finishNativeIo(reload.purchase(f.plan, { approved: true, fingerprint: f.plan.fingerprint, budget: saved.budget })))
+    .toMatchObject({ reason: 'FC27_STREAMLINED_PURCHASE_HISTORY_RETIRED' });
+  expect(f.buys).toEqual([]); expect(f.contributions).toEqual([]);
+});
+
+function cancellationSession(f, options = {}) {
+  return createFc27StreamlinedSession({ get: f.get, set: f.set, createExecution: f.execution,
+    createCancellation: context => f.execution(context, null, { localOnly: true }),
+    inspect: () => ({ context: f.context, challenge: readFc27StreamlinedInputs(f.f.root).challenge }),
+    readInputs: (config, freshClub) => readFc27StreamlinedInputs(f.f.root, config, freshClub), ...options });
+}
+
+it('cancels 265/360 after a separate Transfer contribution and replans from the page score on reload', async () => {
+  const f = await fixture({ incident360: true });
+  const old = await f.outer.read(f.context);
+  const entries = old.entries.map(row => ({ ...row, state: 'consumed' }));
+  const saved = await f.outer.write({ ...old, entries, submittedScore: 49000, consumedIds: entries.map(row => row.itemId),
+    fulfilled: old.fulfilled.map((_, i) => entries.filter(row => row.groupIndex === i).length) });
+  const inner = await seedTransferContribution(f.inner, saved.challenge);
+  f.f.root.repositories.Item.getUnassignedItems = () => [];
+  f.f.root.repositories.Item.getTransferItems = () => [];
+  expect(streamlinedPurchaseAudit(saved)).toMatchObject({ purchasesSettled: true });
+  f.f.challenge.submittedScore = f.f.replies.rows[0].submittedScore = 5500;
+  const session = cancellationSession(f);
+  expect(await session.plan({ mode: 'inventory', sources: ['club'] })).toMatchObject({ reason: 'FC27_STREAMLINED_PROGRESS_CHANGED' });
+  const recovered = await finishNativeIo(session.recover());
+  expect(recovered, recovered.reason).toMatchObject({ status: 'observed', record: { submittedScore: 48100 } });
+  f.f.calls.length = 0;
+  const before = f.report();
+  expect(await session.inspectCancellation()).toMatchObject({ canCancel: true, savedScore: 49000, contributionScore: 48100,
+    challenge: { id: 360, setId: 265, submittedScore: 5500 } });
+  await expect(f.outer.retire(saved, inner, 'user-replanned')).rejects.toThrow('PURCHASE_RECOVERY_REQUIRED');
+  expect(await session.cancelPlan()).toMatchObject({ status: 'cancelled' });
+  expect(f.f.calls).toEqual([]);
+  expect(await f.outer.readRetired(f.context)).toEqual([{ reason: 'user-cancelled', at: expect.any(Number), record: saved, contributionJournal: inner }]);
+  expect(await f.outer.reservedIds(f.context)).toEqual([...saved.consumedIds, 301, 302, 303, 304, 305]);
+  const reloaded = cancellationSession(f, { readClubForReplan: async () =>
+    [101, 301, 401].map(id => f.f.root.factories.Item.createItem({ id, resourceId: id === 101 ? 201 : 501 })) });
+  expect(await reloaded.inspectCancellation()).toMatchObject({ draftOnly: true });
+  expect(await finishNativeIo(reloaded.recover())).toMatchObject({ status: 'absent' });
+  const next = await finishNativeIo(reloaded.plan({ mode: 'inventory', sources: ['club'] }));
+  expect(next, next.reason).toMatchObject({ status: 'partial', plan: { challenge: { submittedScore: 5500, remainingScore: 54500 } } });
+  expect(next.plan.items.map(row => row.id)).toEqual([401]);
+  expect(f.report()).toEqual(before);
+});
+
+it.each(['child', 'receipt', 'replacement', 'score'])('keeps independent contribution evidence when %s is inconsistent', async mismatch => {
+  const f = await fixture(), target = f.plan.challenge;
+  const inner = await seedTransferContribution(f.inner, mismatch === 'child' ? { ...target, id: 62 } : target,
+    { start: 500, points: 500 });
+  if (mismatch === 'receipt') delete inner.batches[0].receipt;
+  if (mismatch === 'replacement') delete inner.batches[0].replacementsConfirmed;
+  if (mismatch === 'score') inner.submittedScore++;
+  await f.inner.write(f.context, inner, inner.revision);
+  const session = cancellationSession(f), before = structuredClone(f.memory);
+  expect(await session.inspectCancellation()).toMatchObject({ canCancel: true, previewOnly: true });
+  expect(await session.cancelPlan()).toMatchObject({ status: 'cancelled', previewOnly: true });
+  expect(f.memory).toEqual(before);
+});
+
+it('exits a confirmed purchase run after progress drift, then uses the current score on reload', async () => {
+  const f = await fixture({ fault: 'no-supply' });
+  const result = await finishNativeIo((await f.execution()).purchase(f.plan, { approved: true, fingerprint: f.plan.fingerprint, budget: 8568 }));
+  expect(result.record.submittedScore).toBe(12210);
+  expect(streamlinedPurchaseAudit(result.record)).toMatchObject({ pendingWriteCount: 0, unconsumedPurchaseCount: 0 });
+  expect((await f.inner.read(f.context)).batches[0].state).toBe('confirmed');
+  f.f.challenge.submittedScore = f.f.replies.rows[0].submittedScore = 9000;
+  const session = cancellationSession(f);
+  expect(await finishNativeIo(session.plan({ mode: 'inventory', sources: ['club'] })))
+    .toMatchObject({ reason: 'FC27_STREAMLINED_PROGRESS_CHANGED' });
+  f.f.calls.length = 0;
+  const before = f.report();
+  expect(await session.inspectCancellation()).toMatchObject({ canCancel: true, savedScore: 12210, challenge: { submittedScore: 9000 } });
+  expect(await session.cancelPlan()).toMatchObject({ status: 'cancelled' });
+  expect(await session.cancelPlan()).toMatchObject({ status: 'blocked' });
+  expect(f.f.calls).toEqual([]);
+  const reloaded = cancellationSession(f, { readClubForReplan: async () =>
+    [101, 102, 103].map(id => f.f.root.factories.Item.createItem({ id, resourceId: id + 100 })) });
+  expect(await reloaded.inspectCancellation()).toMatchObject({ draftOnly: true });
+  const next = await finishNativeIo(reloaded.plan({ mode: 'inventory', sources: ['club'] }));
+  expect(next).toMatchObject({ status: 'partial', plan: { challenge: { submittedScore: 9000 } } });
+  expect(next.plan.items.map(row => row.id)).toEqual([103]);
+  expect(await f.outer.readRetired(f.context)).toHaveLength(1);
+  expect(f.report()).toEqual(before);
+});
+
+const syntheticMarket = (root, saved) => async ({ input }) => {
+  const market = saved.route.groups.filter(group => group.source === 'market')
+    .flatMap(group => group.items).filter(row => row.definitionId >= 203 && row.definitionId <= 206);
+  for (const item of market) input.registerMarketEntity(item, {
+    ...root.factories.Item.createItem({ id: 0, resourceId: item.definitionId }), concept: true });
+  return { market, pricePolicy: { source: 'futbin' } };
+};
+
+it('cancels without carrying the old cap or supply misses into a newly approved mixed plan', async () => {
+  const f = await fixture(), root = f.f.root;
+  root.crypto.randomUUID = () => 'synthetic-after-cancellation';
+  const saved = await f.outer.read(f.context);
+  await f.outer.write({ ...saved, budget: saved.spent + 150, supplyMisses: [203, 204, 205, 206] });
+  f.f.challenge.submittedScore = f.f.replies.rows[0].submittedScore = 9000;
+  const readClubForReplan = vi.fn(async check => {
+    check(); return f.f.state.players.map(raw => root.factories.Item.createItem(raw));
+  });
+  const session = cancellationSession(f, { readClubForReplan, readMarketCandidates: syntheticMarket(root, saved) });
+  expect(await session.inspectCancellation()).toMatchObject({ canCancel: true });
+  expect(await session.cancelPlan()).toMatchObject({ status: 'cancelled' });
+  const next = await finishNativeIo(session.plan({ mode: 'inventory-market', objective: 'inventory-first', sources: ['club'] }));
+  expect(next, next.reason).toMatchObject({ status: 'ready', plan: { challenge: { submittedScore: 9000 } } });
+  expect(next.plan.items.filter(item => item.source === 'inventory').map(item => item.id).sort()).toEqual([101, 102]);
+  expect(readClubForReplan).toHaveBeenCalledOnce();
+  expect(next.purchaseCost).toBeGreaterThan(150);
+  expect(next.plan.execution.replannedAfter).toBe(saved.operationId);
+  for (const key of ['priorPurchaseSpent', 'replanBudget', 'carriedSupplyMisses']) expect(next.plan.execution[key]).toBeUndefined();
+  expect(next.budgetOffer).toBeNull();
+  expect(await session.contribute({ fingerprint: f.plan.fingerprint, budget: saved.budget })).toMatchObject({ status: 'blocked' });
+  expect(f.report()).toMatchObject({ buys: 0, moves: 0, contributedIds: [] });
+  const executed = await finishNativeIo(session.contribute({ fingerprint: next.plan.fingerprint, batchIndices: [0], budget: 7500 }));
+  expect(executed, JSON.stringify({ reason: executed.reason, report: f.report(), events: f.events.slice(-4),
+    inner: (await f.inner.read(f.context))?.batches.map(b => b.state) })).toMatchObject({ status: 'completed', record: { budget: 7500 } });
+  expect(executed.record.spent).toBe(f.report().spentNew);
+  expect(f.buys.length).toBeGreaterThan(0);
+  expect(f.report().contributedIds).toEqual(expect.arrayContaining([101, 102]));
+});
+
+it('fences a preview from another tab which still spends the cancelled budget', async () => {
+  const f = await fixture({ fault: 'no-supply' });
+  await finishNativeIo((await f.execution()).purchase(f.plan, { approved: true, fingerprint: f.plan.fingerprint, budget: 8568 }));
+  const saved = await f.outer.read(f.context);
+  f.f.challenge.submittedScore = saved.submittedScore;
+  const old = await f.outer.write({ ...saved, supplyMisses: [], supplyMissEvidence: [] });
+  const other = cancellationSession(f, { readMarketCandidates: syntheticMarket(f.f.root, old) });
+  const { plan: stale } = await finishNativeIo(other.plan({ mode: 'market', sources: ['club'] }));
+  expect(stale?.execution?.replanBudget).toBe(old.budget - old.spent);
+  const session = cancellationSession(f);
+  expect(await session.inspectCancellation()).toMatchObject({ canCancel: true });
+  expect(await session.cancelPlan()).toMatchObject({ status: 'cancelled' });
+  const before = f.report();
+  f.f.root.crypto.randomUUID = () => 'stale-budget';
+  const replay = await finishNativeIo(other.contribute({ fingerprint: stale.fingerprint, batchIndices: [0],
+    budget: stale.execution.replanBudget }));
+  expect(replay.reason).toBe('FC27_STREAMLINED_PURCHASE_APPROVAL_CHANGED');
+  expect(await f.outer.read(f.context)).toEqual(old);
+  expect(f.report()).toEqual(before);
+});
+
+it('does not publish cancellation after a child switch during the history copy; retry keeps one archive', async () => {
+  const f = await fixture(), original = readFc27StreamlinedInputs(f.f.root).challenge;
+  let challenge = original;
+  const session = cancellationSession(f, { inspect: () => ({ context: f.context, challenge }),
+    createCancellation: context => f.execution(context, null, { localOnly: true, set: async (key, value) => {
+      await f.set(key, value);
+      if (key.includes(':history:')) challenge = { ...original, id: 62 };
+    } }) });
+  expect(await session.inspectCancellation()).toMatchObject({ canCancel: true });
+  expect(await session.cancelPlan()).toMatchObject({ status: 'blocked' });
+  expect(await f.outer.readRetired(f.context)).toEqual([]);
+  const retry = cancellationSession(f);
+  expect(await retry.inspectCancellation()).toMatchObject({ canCancel: true });
+  expect(await retry.cancelPlan()).toMatchObject({ status: 'cancelled' });
+  expect(await f.outer.readRetired(f.context)).toHaveLength(1);
+});
+
+it.each(['buy-pending', 'bought', 'move-pending', 'pending', 'unknown'])('keeps %s evidence active when cancellation is unsafe', async state => {
+  const contribution = ['pending', 'unknown'].includes(state);
+  const f = await fixture({ innerState: contribution ? state : 'rejected' });
+  if (!contribution) {
+    const saved = await f.outer.read(f.context), item = saved.entries.find(row => row.itemId === 101);
+    item.state = state;
+    if (state === 'buy-pending') saved.spent -= item.price;
+    await f.outer.write(saved);
+  }
+  const before = structuredClone(f.memory), session = cancellationSession(f);
+  expect(await session.inspectCancellation()).toMatchObject({ canCancel: true, previewOnly: true, reason: contribution
+    ? 'FC27_STREAMLINED_HISTORY_CONTRIBUTION_PENDING' : 'FC27_STREAMLINED_PURCHASE_RECOVERY_REQUIRED' });
+  expect(await session.cancelPlan()).toMatchObject({ status: 'cancelled', previewOnly: true });
+  expect(f.memory).toEqual(before);
+  f.f.root.repositories.Item.club.items._collection[103] = f.f.root.factories.Item.createItem({ id: 103, resourceId: 203 });
+  f.f.challenge.submittedScore = f.f.replies.rows[0].submittedScore = 9000;
+  const next = await finishNativeIo(session.plan({ mode: 'inventory', sources: ['club'] }));
+  expect(next, next.reason).toMatchObject({ liveExecutionEnabled: false, executionReason: 'FC27_STREAMLINED_REPLAN_PREVIEW_ONLY',
+    plan: { challenge: { submittedScore: 9000 } } });
+  expect(next.plan.items.map(row => row.id)).not.toContain(101);
+  expect(await session.contribute({ fingerprint: next.plan.fingerprint, batchIndices: [0], allowPartial: true })).toMatchObject({ status: 'blocked' });
+  expect(f.memory).toEqual(before);
+  expect(f.report()).toMatchObject({ buys: 0, moves: 0, contributedIds: [] });
+});
+
+it('allows cancelling an unreadable purchase record and switching routes without enabling execution', async () => {
+  const f = await fixture(), old = await f.outer.read(f.context);
+  f.memory.set(streamlinedPurchaseKey(f.context), { schema: 0 });
+  const before = structuredClone(f.memory), createExecution = vi.fn(f.execution);
+  const session = cancellationSession(f, { createExecution, readMarketCandidates: syntheticMarket(f.f.root, old) });
+  expect(await session.inspectCancellation()).toMatchObject({ canCancel: true, previewOnly: true });
+  expect(await session.cancelPlan()).toMatchObject({ status: 'cancelled', previewOnly: true });
+  session.clearPreview();
+  const next = await finishNativeIo(session.plan({ mode: 'market', sources: ['club'] }));
+  expect(next, next.reason).toMatchObject({ status: 'ready', liveExecutionEnabled: false });
+  const switched = await session.selectRoute(next.routes.at(-1).id);
+  expect(switched).toMatchObject({ liveExecutionEnabled: false, executionReason: 'FC27_STREAMLINED_REPLAN_PREVIEW_ONLY' });
+  expect(await session.contribute({ fingerprint: switched.plan.fingerprint, budget: 7500 })).toMatchObject({ status: 'blocked' });
+  expect(createExecution).not.toHaveBeenCalled();
+  expect(f.memory).toEqual(before);
+});
+
+it('still cancels for preview when the history write fails, then retries a durable cancellation', async () => {
+  const f = await fixture(), before = structuredClone(f.memory);
+  let full = true;
+  const session = cancellationSession(f, { createCancellation: context => f.execution(context, null, {
+    localOnly: true, set: async (key, value) => {
+      if (full) throw Error('storage full');
+      await f.set(key, value);
+    },
+  }) });
+  expect(await session.inspectCancellation()).toMatchObject({ canCancel: true, savedScore: 10550 });
+  expect(await session.cancelPlan()).toMatchObject({ status: 'cancelled', previewOnly: true });
+  expect(f.memory).toEqual(before);
+  expect(await finishNativeIo(session.plan({ mode: 'inventory', sources: ['club'] }))).toMatchObject({
+    status: 'partial', liveExecutionEnabled: false, executionReason: 'FC27_STREAMLINED_REPLAN_PREVIEW_ONLY',
+  });
+  full = false;
+  expect(await session.inspectCancellation()).toMatchObject({ canCancel: true, savedScore: 10550 });
+  expect(await session.cancelPlan()).toMatchObject({ status: 'cancelled', reason: 'FC27_STREAMLINED_PLAN_CANCELLED' });
+  expect(await f.outer.readRetired(f.context)).toHaveLength(1);
+  expect(f.report()).toMatchObject({ buys: 0, moves: 0, contributedIds: [] });
+});
+
+it.each(['stop', 'account', 'child', 'inner', 'outer'])('refuses stale cancellation after %s changes', async change => {
+  const f = await fixture(), origin = { context: f.context, challenge: readFc27StreamlinedInputs(f.f.root).challenge };
+  const session = cancellationSession(f, { inspect: () => origin });
+  expect(await session.inspectCancellation()).toMatchObject({ canCancel: true });
+  if (change === 'stop') session.stop();
+  if (change === 'account') origin.context = { ...f.context, personaId: 'other' };
+  if (change === 'child') origin.challenge = { ...origin.challenge, id: 62 };
+  if (change === 'inner') {
+    const inner = await f.inner.read(f.context);
+    inner.batches[0].state = 'unknown';
+    await f.inner.write(f.context, inner, inner.revision);
+  }
+  if (change === 'outer') await f.outer.write(await f.outer.read(f.context));
+  const before = structuredClone(f.memory);
+  expect(await session.cancelPlan()).toMatchObject({ status: 'blocked' });
+  expect(f.memory).toEqual(before);
+  expect(f.report()).toMatchObject({ held: false, buys: 0, moves: 0, contributedIds: [] });
 });
 
 it('recovers a missing-stock checkpoint interruption without sending the original batch', async () => {

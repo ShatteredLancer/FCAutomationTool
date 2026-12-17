@@ -54,13 +54,17 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
       let replace = false;
       if (record && record.fingerprint !== fingerprint) {
         if (reconcileOnly || streamlinedPurchaseNeedsRecovery(record) && !await journal.isRetired?.(record)) fail('PURCHASE_RECOVERY_REQUIRED');
-        const retired = addition ? await journal.retirementReason(record) : null;
+        const retired = await journal.retirementReason?.(record) ?? null;
+        // The same challenge can still be open in another tab. Only a
+        // preview created after cancellation can start a fresh purchase.
+        if (sameTarget && retired === 'user-cancelled' && (plan.execution?.replannedAfter !== record.operationId
+            || plan.execution.replanBudget !== undefined || plan.execution.priorPurchaseSpent !== undefined)) fail('PURCHASE_APPROVAL_CHANGED');
         if (addition) {
           const offer = streamlinedBudgetAdditionOffer(record, retired);
           if (!offer || !integer(addition.amount, 1) || addition.priorRevision !== record.revision
               || addition.priorRemaining !== offer.remaining || plan.execution.priorPurchaseSpent !== offer.spent) fail('PURCHASE_APPROVAL_CHANGED');
         }
-        if (sameTarget && carriesStreamlinedPurchaseBudget(record)) {
+        if (sameTarget && retired !== 'user-cancelled' && carriesStreamlinedPurchaseBudget(record)) {
           if (plan.execution?.replannedAfter !== record.operationId
               || plan.execution.replanBudget !== record.budget - record.spent + (addition?.amount ?? 0)
               || (plan.execution.priorPurchaseSpent !== undefined || record.plan?.execution?.priorPurchaseSpent !== undefined)

@@ -1,8 +1,8 @@
 import { contextKey } from '../fc27/prelaunch-contract.js';
 import { integer, same, fail } from './contract.js';
-import { assertStreamlinedPlan } from './plan.js';
+import { assertStreamlinedPlan, pendingStreamlinedReplacement } from './plan.js';
 import { approvedStreamlinedPurchaseRoute } from './purchase-scope.js';
-import { validateStreamlinedJournal } from './journal.js';
+import { validateStreamlinedJournal, streamlinedContributionRetirementReason } from './journal.js';
 import { createCompactStorage } from '../runtime/compact-storage.js';
 
 const hasConfirmedCompletion = record => record?.completed === true && integer(record.challenge?.targetScore, 1)
@@ -110,6 +110,28 @@ export function canRestartStreamlinedPurchase(record, inner) {
       && batch.receipt.submittedScore <= record.submittedScore && batch.refs.every(ref => consumed.has(ref.id));
   });
 }
+
+// A manual stock contribution can replace the latest batch in the shared
+// journal. Cancel both histories together without treating its score, cards
+// or receipts as purchases. Budget-preserving restart still needs an exact
+// handoff. Callers validate both snapshots before evaluating this predicate.
+export function canCancelStreamlinedPurchase(record, inner) {
+  if (!canRestartStreamlinedPurchase(record, null)) return false;
+  if (!inner) return true;
+  const { challenge, execution, items } = inner.plan;
+  if (challenge.setId !== record.challenge.setId || challenge.id !== record.challenge.id
+      || challenge.targetScore !== record.challenge.targetScore
+      || inner.batches.some(batch => pendingStreamlinedReplacement(inner, batch))) return false;
+  if (execution?.purchaseOperationId || execution?.purchaseScope || items.some(item => item.purchaseReceipt)) {
+    return canRestartStreamlinedPurchase(record, inner);
+  }
+  if (!inner.batches.some(batch => batch.state === 'confirmed')) return canRestartStreamlinedPurchase(record, inner);
+  const reason = streamlinedContributionRetirementReason(inner);
+  return reason === null || reason === 'FC27_STREAMLINED_HISTORY_NO_REMAINDER';
+}
+
+const canClosePlan = (reason, record, inner) => reason === 'user-cancelled'
+  ? canCancelStreamlinedPurchase(record, inner) : canRestartStreamlinedPurchase(record, inner);
 
 // Redacted audit only. Missing legacy/foreign fields stay unknown, not zero.
 export function streamlinedPurchaseAudit(record) {
@@ -225,7 +247,7 @@ export function createStreamlinedPurchaseJournal({ get, set, assertHeld = () => 
     if (!Array.isArray(rows) || rows.length > 50) fail('PURCHASE_ARCHIVE_INVALID');
     const operations = new Set();
     for (const row of rows) {
-      if (!['user-abandoned', 'user-replanned'].includes(row?.reason) || !integer(row.at) || !row.record
+      if (!['user-abandoned', 'user-replanned', 'user-cancelled'].includes(row?.reason) || !integer(row.at) || !row.record
           || operations.has(row.record.operationId)) fail('PURCHASE_ARCHIVE_INVALID');
       validateStreamlinedPurchase(row.record, context); streamlinedPurchaseReservedIds(row.record);
       if (row.record.entries.some(entry => ['buy-pending', 'move-pending'].includes(entry.state))) fail('PURCHASE_ARCHIVE_INVALID');
@@ -236,7 +258,8 @@ export function createStreamlinedPurchaseJournal({ get, set, assertHeld = () => 
             || !canRetireStreamlinedPurchase(row.record, row.contributionJournal)) fail('PURCHASE_ARCHIVE_INVALID');
       }
       operations.add(row.record.operationId);
-      if (row.reason === 'user-replanned' && !canRestartStreamlinedPurchase(row.record, row.contributionJournal)) fail('PURCHASE_ARCHIVE_INVALID');
+      if (['user-replanned', 'user-cancelled'].includes(row.reason)
+          && !canClosePlan(row.reason, row.record, row.contributionJournal)) fail('PURCHASE_ARCHIVE_INVALID');
     }
     return structuredClone(rows);
   };
@@ -246,9 +269,14 @@ export function createStreamlinedPurchaseJournal({ get, set, assertHeld = () => 
     return row?.reason ?? null;
   };
   const isRetired = async record => !!await retirementReason(record);
-  const reservedFor = row => row.reason === 'user-replanned' ? row.record.consumedIds : [...streamlinedPurchaseReservedIds(row.record),
-    ...(row.contributionJournal?.batches.filter(batch => ['waiting', 'pending', 'unknown'].includes(batch.state))
-      .flatMap(batch => batch.refs.map(ref => ref.id)) ?? [])];
+  const reservedFor = row => {
+    if (row.reason === 'user-replanned') return row.record.consumedIds;
+    const cancelled = row.reason === 'user-cancelled';
+    const states = cancelled ? ['confirmed'] : ['waiting', 'pending', 'unknown'];
+    return [...(cancelled ? row.record.consumedIds : streamlinedPurchaseReservedIds(row.record)),
+      ...(row.contributionJournal?.batches.filter(batch => states.includes(batch.state))
+        .flatMap(batch => batch.refs.map(ref => ref.id)) ?? [])];
+  };
   const reservedIds = async context => [...new Set((await readRetired(context)).flatMap(reservedFor))];
   const isRetiredContribution = async record => {
     const row = (await readRetired(record.context)).find(row => row.contributionJournal?.plan.fingerprint === record.plan.fingerprint);
@@ -312,8 +340,8 @@ export function createStreamlinedPurchaseJournal({ get, set, assertHeld = () => 
     }
     if (rows.length >= 50) fail('PURCHASE_ARCHIVE_FULL');
     if (!canRetireStreamlinedPurchase(record, contributionJournal)) fail('PURCHASE_RECOVERY_REQUIRED');
-    if (!['user-abandoned', 'user-replanned'].includes(reason)
-        || reason === 'user-replanned' && !canRestartStreamlinedPurchase(record, contributionJournal)) fail('PURCHASE_RECOVERY_REQUIRED');
+    if (!['user-abandoned', 'user-replanned', 'user-cancelled'].includes(reason)
+        || ['user-replanned', 'user-cancelled'].includes(reason) && !canClosePlan(reason, record, contributionJournal)) fail('PURCHASE_RECOVERY_REQUIRED');
     if (contributionJournal && (contributionJournal.plan.challenge.id !== record.challenge.id
         || contributionJournal.plan.challenge.setId !== record.challenge.setId)) fail('PURCHASE_ARCHIVE_INVALID');
     const key = `${streamlinedPurchaseKey(record.context)}:history:${encodeURIComponent(record.operationId)}:${record.revision}`;

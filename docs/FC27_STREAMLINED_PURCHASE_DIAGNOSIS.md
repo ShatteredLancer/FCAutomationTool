@@ -181,3 +181,161 @@ Actual account search responses, supply and end-to-end automatic completion
 remain unverified. Passing offline tests and the previous quote fix do not
 prove real-account completion or market availability. No real purchases,
 moves, contributions, journal clearing or browser installation were performed.
+
+## 15 December 2026 — cancel a settled purchase plan when points differ (local 27.0.137)
+
+Historical first attempt. The cancellation restrictions and verification
+results below are superseded by **27.0.138 implementation and verification**.
+
+### Confirmed behavior
+
+The 27.0.136 incident (Set 265 / Challenge 360) showed a saved 49,000 / 60,000
+and a 5,500 / 60,000 page projection. The purchase log reported two confirmed
+batches, 12 consumed cards, 20,300 spent out of 42,631, no pending write and no
+unconsumed purchases. Generate enforced the saved score while carrying the old
+balance. Recovery could restore the same record, and continuing hit the progress
+check again. There was also an inventory identity conflict. The log does not
+establish why the two scores diverged or which projection was current on EA.
+
+Reinstall the root userscript and refresh the Web App. Open the original child
+challenge → **FCAT 积分解题** → **取消当前计划** → **生成方案**. There is no need to
+continue a purchase or run recovery first. Check the new preview against the
+EA challenge before approving it. The button operates on the same account,
+set, child and target only. It compares local records and displays both scores
+when different, but neither requires equality nor requests a server score.
+After cancellation, the next preview uses the score and inventory
+available to the normal planning path and requires a new purchase approval;
+the cancelled plan's spending limit is not inherited. The complete old
+purchase/contribution evidence remains archived. Confirmed consumed item IDs
+stay quarantined; bought-but-not-moved cards block cancellation. Settled Club
+holdings may be rediscovered through the normal inventory read.
+
+Cancellation never buys, moves, contributes, or clears a record. An unknown
+buy/move/contribution, an unsettled journal, a changed journal revision, or an
+unverified identity must continue to block cancellation and explain that
+reconciliation is required. This action is separate from continuing the old
+plan, ending with the old budget, and archiving a different SBC's history.
+It does not change pure-inventory recovery, Gallery, FSU protections, or
+trading rules. It does not refund coins, return consumed cards or reset EA.
+
+### Implementation steps
+
+1. Reuse `canRestartStreamlinedPurchase` with a distinct `user-cancelled`
+   retirement reason. Validate archived evidence and reserve the consumed
+   identities. A new procurement can replace the exact archived contribution
+   snapshot even if it reuses Club cards from a rejected wave.
+2. Offer cancellation on open and after preview, route selection, recovery
+   or execution. The local-only executor skips native provider setup. Recheck the
+   exact saved outer and inner journals under the existing account lock before
+   retirement and check the target again before each local write. Do not act on
+   a pending purchase, move, contribution or separate active inventory plan.
+3. Clear the old preview on success. Use the current child score, refresh Club
+   when selected, and drop the old balance, spend carry and supply exclusions.
+   Keep the old operation reference to block stale authorizations from another
+   tab. A new explicit confirmation is required before any purchase.
+4. Run the cross-step cases in `tests/unit/fc27-streamlined-whole-flow.test.js`
+   and the offline panel in `scripts/browser-inspection/streamlined-smoke.mjs`,
+   then check the full suite and builds.
+
+### Scenario matrix and acceptance
+
+| Scenario | Expected result | Evidence |
+| --- | --- | --- |
+| Page score differs; writes settled | Cancel without progress GET, buy, move or contribution; Generate uses current score | Whole-flow 12,210 → 9,000 and offline Chrome 20 → 10; passed |
+| Confirmed Club purchases remain | Full receipts archived; new mixed plan may reuse Club stock after a new click | Whole-flow 101/102, old balance 150, new authorization 7,500; passed |
+| Consumed IDs | Exact copies unavailable even if stale inventory returns them | Whole-flow with 101/102 consumed, only 103 selected; passed |
+| Unsettled purchase or contribution | Keep active evidence, no cancellation or EA calls | Whole-flow buy-pending, bought, move-pending, pending, unknown; passed |
+| Account, child or journal changes, Stop | No retirement on stale selection, interrupted local copy permits retry | Whole-flow plus Chrome stale revision with preview retained; passed |
+| Repeated click, reload or old tab | One retirement, no replay or stale budget | Whole-flow stale preview and Chrome untrusted click; passed |
+| Original logged-in account | Verify child score and new preview only, no automatic contribution | Pending user check |
+
+### 27.0.137 status and resume point
+
+Local source and root/dist build complete. The 47 whole-flow cases passed.
+The offline narrow-screen evidence is `artifacts/fc27-browser/streamlined-cancel-drift.png`.
+Root and dist 27.0.137: 3,256,557 bytes, SHA256
+`11c811b9645b6122f11221105da1d4013ec9035157b75c957a02d7d3faba936b`.
+FC27 focused: 108 files / 2,082 tests and the full offline Chrome run passed
+(`node scripts/verify-fc27-prelaunch.mjs --browser`). Full `npm run verify` stopped
+at 6,993/6,994 passing: `market-task-composition.test.js:188` (Unassigned
+capacity). Replayed in isolation using HEAD sources in memory: the same
+failure occurred, with three bids instead of one. Substituting only the
+parent of aa8c105's market adapter passed. In aa8c105, the capacity test in
+`fc27-market-task-native.js` is inside the Club-missing-only condition.
+This is a separate trading regression, not changed here. Build, dist and FSU
+asset checks were therefore also run separately and passed.
+
+No version bump, installation, real account cancellation or EA transaction.
+Leave all private diagnostics outside Git. Before live acceptance confirm
+the same account and child, then use the button and inspect the remaining
+score on Generate. If an unsettled record is reported, reconcile it first;
+do not clear storage or continue a mismatched plan.
+
+### 2026-12-16 — Cancel after an independent inventory contribution
+
+The 16:37 UTC export shows four failed previews on 27.0.137 for Set 265,
+Challenge 360. Each recovery ignored the settled purchase history (12 cards,
+two batches, no pending purchases or holdings) and observed the separate
+48,100-point contribution. The earlier purchase checkpoint was 49,000.
+The external selection contributed five Club copies from 20,600 to 48,100,
+followed by five successful Transfer replacements. The child in the screenshot
+shows 5,500 / 60,000. This does not establish the current server score.
+The first fix required the inner contribution to belong to the purchase.
+It hid Cancel even after both operations had settled.
+
+Plan and acceptance for this follow-up
+
+| Start and action | Expected result and evidence to collect |
+| --- | --- |
+| Settled purchase and separate confirmed stock/Transfer record on the same child, open directly or recover | Show the current page score and both historical scores. Offer Cancel without an EA request. Test the production journals and offline Chrome. |
+| Click Cancel, reopen and generate | Save both exact snapshots in one retirement entry. Keep both sets of consumed IDs excluded and replacement cards available. Drop old purchase authorization. No EA writes or automatic execution. |
+| Child, revision, receipt or replacement state differs, or a write is pending | Keep unresolved evidence and block unsafe retirement. Preserve the existing budget-restart contract. Test negative paths and repeated clicks. |
+| Original account | User can cancel from the normal dialog and inspect the newly calculated remainder. Real account verification pending. |
+
+Initial plan — reproduce the mixed history with synthetic IDs, then update
+the local archive validation, score display and browser coverage.
+
+The user further requested an exit and recalculation for every mismatch.
+Keep Cancel available in the main dialog, including an unsaved preview.
+For unresolved writes, conflicting records or unreadable history, discard
+the selected preview and detach this child for read-only replanning in
+the current session. Preserve the evidence. Do not offer purchase or
+contribution from this preview, including after switching routes. Explicit
+recovery can recheck the original record. Verify unknown writes, a broken
+journal, a plain draft, and a changed child separately. A stale click must
+never archive a different snapshot.
+
+### 27.0.138 implementation and verification
+
+- The main dialog keeps Cancel available when idle. With only an unsaved
+  draft it clears the preview. With the two settled records above, one
+  local retirement entry preserves both snapshots. Only the confirmed
+  donors, never the incoming replacement copies, join the purchase's
+  consumed-ID exclusions. The budget-preserving restart predicate is unchanged.
+- If an unknown operation, inconsistent evidence, or a storage failure
+  prevents archival, the dialog exits the plan and can generate an estimate
+  for the current child without constructing an execution adapter. The
+  restriction also applies when selecting another route. This fallback is
+  in memory, not a durable settlement. A page reload or explicit recovery
+  returns to the original evidence. Never clear the account store.
+- Whole-flow tests passed (54). Synthetic Set 265 / child 360 replay
+  reproduced blocked generation and observed recovery before the fix.
+  After cancellation and session recreation the child starts at 5,500,
+  remaining 54,500. A stale Club donor is skipped and the corresponding
+  replacement is eligible. Unknown writes, a corrupt journal and a failed
+  archive write preserve the evidence. No automatic purchase, move or
+  contribution. Chrome fixture at 390 × 700 checks both the mixed history
+  and a separate unresolved move, zero network requests. Evidence:
+  `artifacts/fc27-browser/streamlined-cancel-independent.png`.
+- Pending real-account check: install the new userscript, refresh the Web
+  App and open FCAT 积分解题 in the relevant child. Choose 取消当前计划
+  directly, then 生成方案. Compare the child score and remainder to the
+  current EA page before considering any further action. Neither step
+  consumes cards. No real account changes in this validation.
+- 27.0.138 verification: FC27 prelaunch 108 files / 2,089 tests and the
+  full offline Chrome suite passed. Root and dist match, 3,261,849 bytes,
+  SHA256 `dc17973618385907a9b3b1ddcbf7b6d3de576ef6e39e5687c52b6446ddb4084d`.
+  FSU assets unchanged (26.09.12). Full verify: 7,000 / 7,001 passed;
+  the existing trading capacity case at market-task-composition.test.js:188
+  still fails as on aa8c105. No trading logic or test expectations changed
+  in the Streamlined commit. Build, dist, and FSU checks passed separately.
