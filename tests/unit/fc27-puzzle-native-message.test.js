@@ -1,6 +1,15 @@
 import { expect, it } from 'vitest';
 import { formatFc27PuzzleNativeResult, formatFc27PuzzleProgress } from '../../src/adapters/browser/fc27-puzzle-native-button.js';
 
+it('distinguishes a Club reload from a market search and provides a manual recovery action', () => {
+  expect(formatFc27PuzzleProgress({ stage: 'planning', phase: 'inventory-wait' })).toContain('等待');
+  expect(formatFc27PuzzleProgress({ stage: 'planning', phase: 'inventory-reload',
+    inventoryClubCount: 23, requestedCount: 864 })).toMatch(/重载.*23.*864/);
+  const text = formatFc27PuzzleNativeResult({ status: 'blocked', reason: 'FC27_PUZZLE_INVENTORY_RELOAD_FAILED' });
+  expect(text).toContain('Reload Data');
+  expect(text).toContain('解题填充');
+});
+
 it('shows both the pending TOTW and the pending normal cards in one plan', () => {
   const message = formatFc27PuzzleNativeResult({ status: 'concept-filled', needsTotwPurchase: true,
     purchaseCount: 9, teamRating: 81, estimatedCost: 14000 });
@@ -160,6 +169,16 @@ it('distinguishes a market runtime fingerprint stop from a puzzle shortage', () 
 
 it('preserves the verified save message', () => {
   expect(formatFc27PuzzleNativeResult({ status: 'filled', saved: true })).toBe('阵容已保存，未提交 SBC。');
+});
+
+it('254/348: reports zero additional cost rather than a retained baseline when the joint winner is owned', () => {
+  const message = formatFc27PuzzleNativeResult({ status: 'filled', saved: true, materialValue: null,
+    valueReason: 'FC27_PUZZLE_VALUE_INCOMPLETE', procurementSummary: { purchaseCount: 0, ownedCount: 11,
+      diagnostics: { incumbentProvided: false, requestedObjective: 'material-value', objective: 'additional-coins' } } });
+  expect(message).toContain('全部使用库存卡');
+  expect(message).toContain('新增购卡支出 0');
+  expect(message).toContain('未完成材料总值比较');
+  expect(message).not.toMatch(/保留原|补卡建议|待购概念卡/);
 });
 
 it('labels a concept estimate as incremental purchases, not full material value', () => {

@@ -168,17 +168,25 @@ export function snapshotFc27ClubPlayer(item, root) {
   return Object.freeze({ ...snapshot, safetyFingerprint: JSON.stringify(snapshot), marketAverage });
 }
 
-export function readFc27CachedClub(root) {
-  const context = readFc27Context(root);
+function cachedClubPlayers(root) {
   const playerType = at(root, ['ItemType', 'PLAYER']);
   if (playerType !== 'player') throw new Error('FC27_PLAYER_TYPE_UNVERIFIED');
   const cached = entries(at(root, ['repositories', 'Item', 'club', 'items']));
-  const items = cached.filter(item => ownData(item, 'type') === playerType || isFc27PlayerItem(item))
-    .map(item => snapshotFc27ClubPlayer(item, root));
+  return { cachedEntries: cached.length, players: cached.filter(isFc27PlayerItem) };
+}
+
+// Count exactly the same Club players as the planner, before Storage, reservations
+// or material filters, without normalizing every player twice.
+export const countFc27CachedClubPlayers = root => cachedClubPlayers(root).players.length;
+
+export function readFc27CachedClub(root) {
+  const context = readFc27Context(root);
+  const { cachedEntries, players } = cachedClubPlayers(root);
+  const items = players.map(item => snapshotFc27ClubPlayer(item, root));
   if (new Set(items.map(item => item.id)).size !== items.length) throw new Error('FC27_CACHED_ITEM_IDENTITY_CONFLICT');
   if (JSON.stringify(readFc27Context(root)) !== JSON.stringify(context)) throw new Error('FC27_CONTEXT_CHANGED');
   return Object.freeze({ schema: 1, context, kind: 'cached-club-inspection', status: 'partial',
-    complete: false, liveExecutionEnabled: false, cachedEntries: cached.length, items: Object.freeze(items) });
+    complete: false, liveExecutionEnabled: false, cachedEntries, items: Object.freeze(items) });
 }
 
 // Read a cached EA item pile without refreshing it.  Puzzle planning uses the

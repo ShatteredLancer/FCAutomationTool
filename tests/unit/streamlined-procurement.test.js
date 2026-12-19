@@ -129,6 +129,23 @@ it('searches within the remaining budget instead of skipping a cheaper offer bec
   expect(result.record.entries[0].cap).toBe(200); expect(market.purchaseMaxBuy).toBe(250);
 });
 
+it('records the actual definition of an authorized same-rating fallback offer', async () => {
+  const market = { ...item(0, 201, 20, 'market'), rating: 87 }, plan = planFor({ market: [market] }), { journal } = setup();
+  const fallback = { definitionId: 202, itemId: 401, tradeId: '501', price: 200,
+    fallbackFrom: 201, fallbackAuthorized: true, rating: 87, points: 20 };
+  fallback.fallbackItem = { ...item(0, 202, 20, 'market'), rating: 87, fallbackFrom: 201,
+    fallbackAuthorized: true, quote: { source: 'futgg', definitionId: 202, price: 200, fetchedAt: 1, expiresAt: 10000 } };
+  const adapter = baseAdapter([{ ...market, id: 401, definitionId: 202, source: 'inventory', key: 'item:401' }], {
+    find: vi.fn(async () => fallback), buy: vi.fn(async entry => ({ ...entry, status: 'bought' })),
+    materialize: vi.fn(async entries => entries.map(entry => ({ groupIndex: entry.groupIndex,
+      item: { ...market, id: entry.itemId, definitionId: entry.definitionId, source: 'inventory', pile: 'club', points: 20 } }))),
+  });
+  const result = await createStreamlinedProcurement({ journal, lock, adapter, operationId: () => 'fallback-op', now: Date.now })
+    .execute(plan, approval(plan));
+  expect(result).toMatchObject({ status: 'completed', record: { spent: 200,
+    entries: [{ definitionId: 202, fallbackFrom: 201, state: 'consumed' }] } });
+});
+
 it('contributes approved inventory and persists exact consumed identity', async () => {
   const inv = item(11, 101), plan = planFor({ inventory: [inv] }), { journal } = setup();
   const adapter = baseAdapter([inv]);

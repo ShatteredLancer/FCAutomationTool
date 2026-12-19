@@ -241,14 +241,17 @@ export async function createFc27PuzzleBuyAdapter(root, { canWrite, assertTarget,
             searchCeiling: maxBuy, attempt: ++searchAttempt, attemptLimit: attempts,
             ...responseCodes(reply), count: reply.data?.items?.length ?? 0 });
           if (reply.success && (!Array.isArray(reply.data?.items) || reply.data.items.some(card => card.definitionId !== definitionId))) fail('FC27_BUY_QUOTE_UNVERIFIED');
-          if (reply.success && skipRejectedListings) {
-            const items = reply.data.items.filter(card => !rejectedListings.has(offerKey(definitionId, card.id, String(card.getAuctionData()?.tradeId))));
-            if (items.length !== reply.data.items.length) diagnostic('offer-filter', { definitionId, count: items.length,
-              skippedCount: reply.data.items.length - items.length });
-            return { ...reply, data: { ...reply.data, items } };
-          }
           return reply;
-        } });
+        },
+        filter: card => {
+          const auction = card?.getAuctionData?.();
+          if (!auction) return true;
+          if (skipRejectedListings && rejectedListings.has(offerKey(definitionId, card.id, String(auction.tradeId)))) return false;
+          if (typeof excludeOffer === 'function' && excludeOffer(Object.freeze({ definitionId, itemId: card.id,
+            tradeId: String(auction.tradeId), price: auction.buyNowPrice }), currentRecord) === true) return false;
+          return true;
+        },
+        onFiltered: ({ count, skippedCount }) => diagnostic('offer-filter', { definitionId, count, skippedCount }) });
       // EA may return a stale/out-of-filter entity. Never interpret it as
       // permission to pay above the approved cap, even if it is the cheapest.
       const priced = found.filter(card => Number.isSafeInteger(card.getAuctionData()?.buyNowPrice)

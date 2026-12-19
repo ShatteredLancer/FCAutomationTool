@@ -3,7 +3,7 @@ import { integer, fail } from '../../streamlined/contract.js';
 // Public FUT.GG routes discovered by EA set id. Only anonymous catalogue
 // requests; these prices are never purchase authority or EA score evidence.
 export function createFc27StreamlinedCatalog({ gmRequest, now = () => Date.now() }) {
-  const cache = new Map(), pending = new Map();
+  const cache = new Map(), pending = new Map(), ratingCache = new Map(), ratingPending = new Map();
   const read = path => {
     const old = cache.get(path);
     if (old && now() - old.at < 300000) return Promise.resolve(old.value);
@@ -26,7 +26,34 @@ export function createFc27StreamlinedCatalog({ gmRequest, now = () => Date.now()
     }).finally(() => pending.delete(path));
     pending.set(path, promise); return promise;
   };
-  return Object.freeze({ async load({ challenge, context, policy, check = () => {}, onProgress = () => {} }) {
+  const discoverRating = async ({ rating, platform = 'pc', check = () => {} } = {}) => {
+    if (!integer(rating, 1, 99) || !['pc', 'ps5'].includes(platform)) fail('CATALOG_FALLBACK_INPUT_INVALID');
+    check();
+    const key = `${rating}:${platform}`;
+    const cached = ratingCache.get(key);
+    if (cached && cached.expiresAt > now()) return [...cached.ids];
+    if (ratingPending.has(key)) return [...await ratingPending.get(key)];
+    const promise = new Promise((resolve, reject) => {
+      const error = code => reject(Error(`FC27_STREAMLINED_FALLBACK_${code}`));
+      if (typeof gmRequest !== 'function') return error('UNAVAILABLE');
+      const url = `https://rest.futnext.com/players/filter?rating=${rating}&platform=${platform === 'pc' ? 'pc' : 'console'}`;
+      gmRequest({ method: 'GET', url, anonymous: true, timeout: 15000,
+        onload: response => {
+          if (response.finalUrl && response.finalUrl !== url) return error('REDIRECT');
+          if (response.status !== 200 || typeof response.responseText !== 'string' || response.responseText.length > 200000) return error('RESPONSE_INVALID');
+          try {
+            const parsed = JSON.parse(response.responseText), values = parsed?.ids ?? parsed?.data?.ids;
+            if (!Array.isArray(values) || values.length > 500 || !values.every(value => integer(Number(value), 1))) return error('RESPONSE_INVALID');
+            const ids = [...new Set(values.map(Number))];
+            if (!ids.length) return error('EMPTY');
+            ratingCache.set(key, { ids, expiresAt: now() + 300000 }); resolve(ids);
+          } catch { error('RESPONSE_INVALID'); }
+        }, onerror: () => error('NETWORK'), ontimeout: () => error('TIMEOUT') });
+    }).finally(() => ratingPending.delete(key));
+    ratingPending.set(key, promise);
+    const ids = await promise; check(); return [...ids];
+  };
+  return Object.freeze({ discoverRating, async load({ challenge, context, policy, check = () => {}, onProgress = () => {} }) {
     if (context?.season !== '27' || !integer(challenge?.setId, 1) || !integer(challenge.id, 1)) fail('CATALOG_INPUT_INVALID');
     const platform = /^pc:/i.test(context.platform) ? 'pc' : /^(psn|xbox):/i.test(context.platform) ? 'ps5' : null;
     if (!platform) fail('CATALOG_PLATFORM_INVALID');

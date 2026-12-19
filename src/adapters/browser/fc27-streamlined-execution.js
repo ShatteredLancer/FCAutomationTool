@@ -33,7 +33,7 @@ export async function assertStreamlinedOtherTransactions(get, context) {
 export async function createFc27StreamlinedExecution(root, { context, plan = null, get, set, lockManager, prices = null,
   canWrite = () => false, diagnosticLog = null, now = () => Date.now(), createMaintenance = createFc27StreamlinedPageMaintenance,
   createProvider = createFc27StreamlinedProvider, createPurchaseAdapter = createFc27StreamlinedPurchaseAdapter,
-  localOnly = false } = {}) {
+  candidateCatalog = null, localOnly = false } = {}) {
   // Local cancellation must remain available when an EA reader or a native
   // compatibility check cannot initialize. It never constructs a provider.
   if (!localOnly) {
@@ -177,7 +177,7 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
     if (!plan?.route?.groups?.some(group => group.source === 'market')) return null;
     await materializationJournal.assertSettled();
     const contribution = { adapter, journal: persistence.journal };
-    const native = await createPurchaseAdapter(root, { plan, persistence, canWrite, get, set, now, prices, contributionAdapter: contribution,
+    const native = await createPurchaseAdapter(root, { plan, persistence, canWrite, get, set, now, prices, candidateCatalog, contributionAdapter: contribution,
       onEvent: row => { try { Promise.resolve(diagnosticLog?.record?.({ area: 'streamlined',
         event: row.stage?.startsWith('contribution-') ? 'contribution-transaction' : 'purchase-native',
         phase: row.stage, status: row.status, currentScore: row.currentScore, targetScore: row.targetScore,

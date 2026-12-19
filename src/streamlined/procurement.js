@@ -102,7 +102,7 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
           fingerprint: approval.fingerprint, plan, challenge: plan.challenge, policy: plan.policy, route,
           ...(plan.execution?.purchaseScope ? { demand: initialStreamlinedPurchaseDemand(plan, route) } : {}),
           budget: approval.budget, spent: 0, submittedScore: plan.challenge.submittedScore,
-          consumedIds: [], fulfilled: route.groups.map(() => 0), contribution: null, completed: false,
+          consumedIds: [], fulfilled: route.groups.map(() => 0), fallbackItems: [], contribution: null, completed: false,
           entries: inventoryEntries }, record?.revision ?? 0);
       }
       if (!reconcileOnly && record.budget !== approval.budget) fail('PURCHASE_APPROVAL_CHANGED');
@@ -262,7 +262,10 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
               break;
             }
             const previous = record.entries.find(e => e.itemId === offer.itemId || e.tradeId === offer.tradeId);
-            const mismatch = offer.definitionId !== candidate.definitionId ? 'definition'
+            const fallback = offer.fallbackAuthorized === true && offer.fallbackFrom === candidate.definitionId
+              && offer.definitionId !== candidate.definitionId && offer.rating === candidate.rating
+              && offer.points === candidate.points;
+            const mismatch = offer.definitionId !== candidate.definitionId && !fallback ? 'definition'
               : !integer(offer.price, 150, cap) ? 'price' : !integer(offer.itemId, 1) ? 'item'
                 : typeof offer.tradeId !== 'string' || !/^[1-9]\d{0,19}$/.test(offer.tradeId) ? 'trade'
                   : previous && (previous.definitionId !== offer.definitionId || previous.itemId !== offer.itemId
@@ -276,8 +279,22 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
               report('search-result', { definitionId: candidate.definitionId, count: 0,
                 reason: 'FC27_STREAMLINED_PURCHASE_KNOWN_LISTING' }); continue;
             }
+            if (fallback) {
+              const fallbackItem = offer.fallbackItem;
+              if (!fallbackItem || fallbackItem.source !== 'market' || fallbackItem.definitionId !== offer.definitionId
+                  || fallbackItem.points !== candidate.points || fallbackItem.purchaseMaxBuy < offer.price
+                  || fallbackItem.fallbackFrom !== candidate.definitionId) {
+                const error = new Error('FC27_STREAMLINED_PURCHASE_OFFER_CHANGED'); error.offerMismatch = 'fallback'; throw error;
+              }
+              record.fallbackItems ??= [];
+              if (!record.fallbackItems.some(row => row.groupIndex === slot.groupIndex
+                  && row.item?.definitionId === fallbackItem.definitionId)) {
+                record.fallbackItems.push({ groupIndex: slot.groupIndex, item: structuredClone(fallbackItem) });
+              }
+            }
             const index = record.entries.length;
             record.entries.push({ ...offer, source: 'market', key: `${record.operationId}:${index}`, groupIndex: slot.groupIndex, cap, state: 'buy-pending' });
+            attempted.add(offer.definitionId);
             await save(); report('buying');
             if (stopped || now() >= approval.expiresAt) {
               record.entries.splice(index, 1); await save(); await check();

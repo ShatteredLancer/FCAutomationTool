@@ -154,7 +154,7 @@ export function readFc27PuzzleChemistry(root, clubLinks) {
 // Result is an aggregate diagnostic, never a transaction handle or EA item entity.
 export async function inspectFc27PuzzlePlan(root, { setId, challengeId, maxRating = DEFAULT_PUZZLE_MAX_RATING,
   catalog: suppliedCatalog = null, layout: suppliedLayout = null, excludedItemIds = [],
-  excludedDefinitionIds = [] } = {}, onInputs = null) {
+  excludedDefinitionIds = [], expectedClubCount } = {}, onInputs = null) {
   try {
     const context = readFc27Context(root);
     const policy = readFc27PuzzlePolicy(root, maxRating);
@@ -195,6 +195,11 @@ export async function inspectFc27PuzzlePlan(root, { setId, challengeId, maxRatin
     const excludedItems = new Set(excludedItemIds);
     const excludedDefinitions = new Set(excludedDefinitionIds);
     const cached = readFc27CachedClub(root);
+    // Reservation I/O can yield after the preflight. Never solve with a
+    // different sized Club than the one we just checked.
+    if (expectedClubCount !== undefined && cached.items.length !== expectedClubCount) {
+      return blocked('FC27_PUZZLE_INVENTORY_RELOAD_FAILED');
+    }
     // SBC Storage is a separate EA pile and is not included in the Club
     // repository.  Merge its already hydrated cache for planning; this is a
     // read-only local operation.  If Storage is unavailable we retain the Club

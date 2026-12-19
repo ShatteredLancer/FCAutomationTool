@@ -17,6 +17,7 @@
 // @grant        GM_xmlhttpRequest
 // @connect      www.futbin.org
 // @connect      www.fut.gg
+// @connect      rest.futnext.com
 // @connect      fodder.gg
 // @connect      127.0.0.1
 // @run-at       document-end
@@ -519,6 +520,7 @@ safeBoot('puzzle-buy-button', () => mountFc27PuzzleBuyButton({ document: unsafeW
   refreshPrices: (ids, options) => publicPrices.load(ids, options),
   foregroundProgress: foregroundPurchaseProgress,
 }));
+const streamlinedCatalog = createFc27StreamlinedCatalog({ gmRequest: GM_xmlhttpRequest });
 const streamlinedSession = createFc27StreamlinedSession({
   inspect: () => { const page = locateFc27StreamlinedPage(unsafeWindow); if (!page) return null;
     const context = readFc27Context(unsafeWindow); return {
@@ -537,13 +539,13 @@ const streamlinedSession = createFc27StreamlinedSession({
   },
   refreshSquad: check => refreshFc27StreamlinedSquad(unsafeWindow, check),
   readMarketCandidates: createFc27StreamlinedMarket(unsafeWindow, {
-    catalog: createFc27StreamlinedCatalog({ gmRequest: GM_xmlhttpRequest }), prices: publicPrices, diagnosticLog }),
+    catalog: streamlinedCatalog, prices: publicPrices, diagnosticLog }),
   get: GM_getValue, set: GM_setValue, prices: publicPrices, diagnosticLog,
   createCancellation: context => createFc27StreamlinedExecution(unsafeWindow, { context, localOnly: true,
     get: GM_getValue, set: GM_setValue, lockManager: unsafeWindow.navigator.locks }),
   createExecution: (context, plan) => createFc27StreamlinedExecution(unsafeWindow, { context, plan,
     get: GM_getValue, set: GM_setValue, prices: publicPrices, diagnosticLog, lockManager: unsafeWindow.navigator.locks,
-    canWrite: () => __FCAT_LIVE_ENABLED__ }),
+    canWrite: () => __FCAT_LIVE_ENABLED__, candidateCatalog: streamlinedCatalog }),
 });
 const streamlinedPanel = safeBoot('streamlined-panel', () => mountFc27StreamlinedPanel({ document: unsafeWindow.document,
   readTarget: () => locateFc27StreamlinedPage(unsafeWindow), session: streamlinedSession, nativeRenderer: galleryNativeRenderer }));

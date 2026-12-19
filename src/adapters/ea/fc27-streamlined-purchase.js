@@ -1,7 +1,10 @@
 import { createFc27PuzzleBuyAdapter } from './fc27-puzzle-buy.js';
 import { createFc27ClubReadTransport } from './fc27-club-read.js';
-import { locateFc27StreamlinedPage, projectFc27StreamlinedChallenge, projectFc27StreamlinedItem, assertFc27StreamlinedPolicy } from './fc27-streamlined-read.js';
-import { readFc27Context } from './fc27-local-read.js';
+import { locateFc27StreamlinedPage, projectFc27StreamlinedChallenge, projectFc27StreamlinedItem, assertFc27StreamlinedPolicy,
+  createFc27StreamlinedMatcher } from './fc27-streamlined-read.js';
+import { readFc27Context, isFc27PlayerItem } from './fc27-local-read.js';
+import { normalizeStreamlinedItem } from '../../streamlined/contract.js';
+import { filterStreamlinedItems } from '../../streamlined/eligibility.js';
 import { createStreamlinedPlan } from '../../streamlined/plan.js';
 import { createStreamlinedTransaction } from '../../streamlined/transaction.js';
 import { integer, same, fail, streamlinedDeadlineReprojection } from '../../streamlined/contract.js';
@@ -15,12 +18,126 @@ import { canReplaceStreamlinedWaitingRemainder } from '../../streamlined/purchas
 // only through the existing One Click validator supplied by the caller.
 export async function createFc27StreamlinedPurchaseAdapter(root, { plan, persistence, canWrite, searchAttempts = 5, now = () => Date.now(),
   contributionAdapter = null, createBuyer = createFc27PuzzleBuyAdapter, createClubRead = createFc27ClubReadTransport,
-  prices = null, onEvent = () => {} } = {}) {
+  prices = null, candidateCatalog = null, onEvent = () => {} } = {}) {
   if (!plan?.route?.groups?.some(group => group.source === 'market')) fail('PURCHASE_ROUTE_UNVERIFIED');
   const origin = readFc27Context(root), marketItems = approvedStreamlinedPurchaseRoute(plan).groups.flatMap(group => group.source === 'market' ? group.items : []);
   const players = new Map(marketItems.map(item => [item.definitionId, { _rating: item.rating, nationId: item.nationId,
     teamId: item.teamId, leagueId: item.leagueId, preferredPosition: item.preferredPosition }]));
   const references = new Map(marketItems.map(item => [item.definitionId, item.price]));
+  const fallbackPools = new Map(), fallbackUnavailable = new Set(), fallbackAfterReject = new Set();
+  const conceptRequest = criteria => new Promise((resolve, reject) => {
+    const service = root.services?.Item;
+    if (typeof service?.searchConceptItems !== 'function') return reject(Error('FC27_STREAMLINED_FALLBACK_NATIVE_UNAVAILABLE'));
+    let observable, done = false;
+    const finish = (error, value) => {
+      if (done) return; done = true; clearTimeout(timer);
+      try { observable?.unobserve(owner); } catch { /* Diagnostic-only cleanup. */ }
+      error ? reject(error) : resolve(value);
+    };
+    const owner = {};
+    const timer = setTimeout(() => finish(Error('FC27_STREAMLINED_FALLBACK_TIMEOUT')), 16000);
+    try {
+      observable = service.searchConceptItems(criteria);
+      observable.observe(owner, (_sender, reply) => finish(null, reply));
+    } catch { finish(Error('FC27_STREAMLINED_FALLBACK_NATIVE_FAILED')); }
+  });
+  const readFallbackEntities = async (ids, check) => {
+    if (!Array.isArray(ids) || !ids.length || typeof root.UTSearchCriteriaDTO !== 'function'
+        || root.SearchType?.PLAYER === undefined || root.SearchCategory?.ANY === undefined) return new Map();
+    const entities = new Map();
+    for (let start = 0; start < ids.length; start += 100) {
+      check();
+      const batch = ids.slice(start, start + 100), criteria = new root.UTSearchCriteriaDTO();
+      Object.assign(criteria, { type: root.SearchType.PLAYER, category: root.SearchCategory.ANY, defId: batch, count: 250, offset: 0 });
+      const reply = await conceptRequest(criteria); check();
+      if (reply?.success !== true || reply.status !== 200) throw Error('FC27_STREAMLINED_FALLBACK_RESPONSE_INVALID');
+      const rows = (reply.response ?? reply.data)?.items;
+      if (!Array.isArray(rows) || rows.length > 250) throw Error('FC27_STREAMLINED_FALLBACK_RESPONSE_INVALID');
+      for (const entity of rows) {
+        if (!integer(entity?.definitionId, 1) || !batch.includes(entity.definitionId)) continue;
+        if (entities.has(entity.definitionId)) throw Error('FC27_STREAMLINED_FALLBACK_IDENTITY_CONFLICT');
+        entities.set(entity.definitionId, entity);
+      }
+    }
+    return entities;
+  };
+  const fallbackPlatform = () => /^pc:/i.test(origin.platform) ? 'pc' : /^(psn|xbox):/i.test(origin.platform) ? 'ps5' : null;
+  const fallbackPool = async (candidate, check) => {
+    if (!candidateCatalog || typeof candidateCatalog.discoverRating !== 'function' || !prices) {
+      onEvent({ stage: 'rating-fallback-unavailable', rating: candidate.rating, points: candidate.points,
+        reason: !candidateCatalog || typeof candidateCatalog.discoverRating !== 'function' ? 'catalog' : 'prices' });
+      return [];
+    }
+    const key = `${candidate.rating}:${candidate.points}:${candidate.purchaseMaxBuy}:${candidate.pricePolicy?.source ?? candidate.quote?.source ?? ''}`;
+    if (fallbackPools.has(key)) return fallbackPools.get(key);
+    const task = (async () => {
+      const platform = fallbackPlatform(); if (!platform) return [];
+      const discovered = await candidateCatalog.discoverRating({ rating: candidate.rating, platform, check });
+      if (!Array.isArray(discovered) || discovered.length > 500) return [];
+      const ids = [...new Set(discovered.filter(id => integer(Number(id), 1)).map(Number))]
+        .filter(id => id !== candidate.definitionId && !marketItems.some(item => item.definitionId === id));
+      onEvent({ stage: 'rating-fallback-discovery', rating: candidate.rating, points: candidate.points,
+        candidateCount: ids.length, source: 'rating' });
+      if (!ids.length) return [];
+      const entities = await readFallbackEntities(ids, check), eligibleEntities = new Map(), projected = [];
+      for (const [definitionId, entity] of entities) {
+        const hyper = entity._hyperCosmeticDTOs;
+        if (!isFc27PlayerItem(entity) || entity.concept !== true || entity.upgrades !== null
+            || entity._rating !== candidate.rating || entity.sbsScore !== candidate.points
+            || !integer(entity._rareflag, 0, 1) || !Array.isArray(entity.cosmetics) || entity.cosmetics.length
+            || !hyper || typeof hyper !== 'object' || Array.isArray(hyper) || Object.keys(hyper).length) continue;
+        eligibleEntities.set(`market:${definitionId}`, entity);
+        const item = normalizeStreamlinedItem({ source: 'market', definitionId, points: entity.sbsScore,
+          scoreVerified: true, rating: entity._rating, leagueId: entity.leagueId, nationId: entity.nationId,
+          teamId: entity.teamId, preferredPosition: entity.preferredPosition, special: false, evolution: false,
+          cosmetic: false, academyEnrolled: false, protected: false,
+          name: entity.name ?? entity.lastName ?? null });
+        if (item) projected.push(item);
+      }
+      let filtered;
+      try {
+        const eligibility = createFc27StreamlinedMatcher(root, plan.challenge, eligibleEntities);
+        filtered = filterStreamlinedItems(projected, { eligibility, policy: plan.policy });
+      } catch { filtered = { status: 'blocked', items: [] }; }
+      onEvent({ stage: 'rating-fallback-entity-validation', rating: candidate.rating, points: candidate.points,
+        candidateCount: ids.length, validatedCount: filtered.status === 'observed' ? filtered.items.length : 0,
+        skippedCount: filtered.status === 'observed' ? projected.length - filtered.items.length : projected.length });
+      if (filtered.status !== 'observed' || !filtered.items.length) return [];
+      const rows = filtered.items.map(item => { const raw = eligibleEntities.get(`market:${item.definitionId}`); return {
+        definitionId: item.definitionId, rating: item.rating, nationId: raw.nationId, leagueId: raw.leagueId,
+        teamId: raw.teamId, preferredPosition: raw.preferredPosition }; });
+      const snapshot = await prices.load(filtered.items.map(item => item.definitionId), { purpose: 'purchase',
+        policy: candidate.pricePolicy, rows, isCurrent: () => { check(); return true; } });
+      check();
+      const source = candidate.pricePolicy?.source ?? snapshot.policy?.source ?? candidate.quote?.source;
+      const output = [];
+      for (const item of filtered.items) {
+        const quote = snapshot.references?.[item.definitionId]?.quotes?.[source];
+        if (!quote || quote.definitionId !== item.definitionId || quote.source !== source || quote.error
+            || !integer(quote.price, 150, 15000000) || !integer(quote.expiresAt) || quote.expiresAt <= now()) continue;
+        const authority = galleryReferenceQuote({ [source]: quote.price }, snapshot.policy ?? candidate.pricePolicy);
+        const maxBuy = purchasePriceCap({ maxBuy: authority.maxBuy, approvedCap: candidate.purchaseMaxBuy,
+          priceTiers: root.UTCurrencyInputControl?.PRICE_TIERS });
+        if (!integer(maxBuy, 150, candidate.purchaseMaxBuy)) continue;
+        players.set(item.definitionId, { _rating: item.rating, nationId: item.nationId, teamId: item.teamId,
+          leagueId: item.leagueId, preferredPosition: item.preferredPosition });
+        references.set(item.definitionId, quote.price);
+        output.push({ ...item, price: quote.price, purchaseMaxBuy: maxBuy, quote, pricePolicy: snapshot.policy ?? candidate.pricePolicy });
+      }
+      output.sort((a, b) => a.price - b.price || a.definitionId - b.definitionId);
+      onEvent({ stage: 'rating-fallback-quote', rating: candidate.rating, points: candidate.points,
+        candidateCount: filtered.items.length, quotedCount: output.length });
+      return output;
+    })();
+    fallbackPools.set(key, task);
+    try { return await task; } catch (error) {
+      fallbackPools.delete(key);
+      if (/^FC27_STREAMLINED_(?:CONTEXT_CHANGED|CHALLENGE_EXPIRED)/.test(error?.message ?? '')) throw error;
+      onEvent({ stage: 'rating-fallback-discovery', rating: candidate.rating, points: candidate.points,
+        candidateCount: 0, reason: /^FC27_[A-Z0-9_]+$/.test(error?.message) ? error.message : 'FC27_STREAMLINED_FALLBACK_FAILED' });
+      return [];
+    }
+  };
   // A new page can round EA's remaining-seconds Set projection differently.
   // Bind that loaded projection once; never keep rebinding during a run, edit
   // the frozen plan/Journal, or extend its original deadline.
@@ -204,10 +321,57 @@ export async function createFc27StreamlinedPurchaseAdapter(root, { plan, persist
       cap = purchasePriceCap({ maxBuy: authority.maxBuy, approvedCap: cap, priceTiers: root.UTCurrencyInputControl?.PRICE_TIERS });
       if (cap === null) return { unavailable: true, reason: 'FC27_STREAMLINED_PURCHASE_PRICE_UNVERIFIED' };
       references.set(item.definitionId, quote.price);
-      const offer = await buyer.find(item.definitionId, cap);
-      return offer === null ? { unavailable: true, reason: 'FC27_STREAMLINED_PURCHASE_NO_SUPPLY', checkedCap: cap } : offer;
+      // A rejected bid is evidence that this exact version is currently a bad
+      // lane (stale/blocked listings can keep reappearing). Prefer the
+      // validated same-rating pool on the next search, then retain one exact
+      // retry if the pool has no usable supply.
+      const preferFallback = fallbackAfterReject.has(item.definitionId);
+      const offer = preferFallback ? null : await buyer.find(item.definitionId, cap);
+      // Native buyers normally return null for a definitive empty search, but
+      // some reviewed adapters return an explicit unavailable DTO. Treat only
+      // the no-supply form as eligible for same-rating fallback; price,
+      // context, authentication and other contract failures must propagate.
+      const noSupply = offer === null || offer?.unavailable === true
+        && offer.reason === 'FC27_STREAMLINED_PURCHASE_NO_SUPPLY';
+      if (!noSupply) return offer;
+      // FUT.GG's streamlined recipe is an approved starting point, not a
+      // complete list of ordinary cards at the same rating.  Trader first
+      // chooses from the full rating pool, then still performs an exact EA
+      // version search.  Mirror that only after the approved version is
+      // definitively empty, and keep the original cap as the hard ceiling.
+      const pool = await fallbackPool(item, () => assertLiveTarget());
+      for (const alternative of pool) {
+        const alternativeCap = Math.min(cap, alternative.purchaseMaxBuy);
+        if (!integer(alternativeCap, 150, cap)) continue;
+        const unavailableKey = `${alternative.definitionId}:${alternativeCap}`;
+        if (fallbackUnavailable.has(unavailableKey)) continue;
+        const candidateOffer = await buyer.find(alternative.definitionId, alternativeCap);
+        if (candidateOffer === null) {
+          fallbackUnavailable.add(unavailableKey);
+          continue;
+        }
+        if (candidateOffer.unavailable) continue;
+        onEvent({ stage: 'rating-fallback-selected', definitionId: candidateOffer.definitionId,
+          fallbackFrom: item.definitionId, rating: item.rating, points: item.points,
+          price: candidateOffer.price, approvedCap: alternativeCap });
+        return { ...candidateOffer, fallbackFrom: item.definitionId, fallbackAuthorized: true,
+          rating: alternative.rating, points: alternative.points, pricePolicy: alternative.pricePolicy,
+          fallbackItem: { ...alternative, fallbackFrom: item.definitionId, fallbackAuthorized: true } };
+      }
+      if (preferFallback) {
+        const retry = await buyer.find(item.definitionId, cap);
+        if (retry !== null) return retry;
+      }
+      return { unavailable: true, reason: 'FC27_STREAMLINED_PURCHASE_NO_SUPPLY', checkedCap: cap,
+        fallbackChecked: pool.length > 0 };
     },
-    async buy(entry) { assertLiveTarget(); return buyer.buy(entry); }, async locate(entry) { return buyer.locate(entry); },
+    async buy(entry) {
+      assertLiveTarget();
+      const result = await buyer.buy(entry);
+      if (result?.status === 'rejected') fallbackAfterReject.add(entry.definitionId);
+      else if (result?.status === 'bought') fallbackAfterReject.delete(entry.definitionId);
+      return result;
+    }, async locate(entry) { return buyer.locate(entry); },
     async move(entry) { assertLiveTarget(); return buyer.move(entry); }, async afterPlayer() { return buyer.afterPlayer?.(); }, materialize,
     async prepareContribution(material, currentRecord) {
       assertLiveTarget();

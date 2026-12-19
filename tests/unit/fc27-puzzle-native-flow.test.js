@@ -16,6 +16,7 @@ import observation from '../fixtures/fc27-puzzle-plan-observation.json';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as procurement from '../../src/fc27/puzzle-procurement.js';
+import * as puzzlePreview from '../../src/fc27/puzzle-preview.js';
 import { evaluateFc27PuzzleRating } from '../../src/fc27/puzzle-evaluator.js';
 
 const fsuSource = readFileSync(new URL('../../FSU_mod/【FSU】EAFC FUT WEB 增强器-26.09_mod.user.js', import.meta.url), 'utf8');
@@ -145,6 +146,116 @@ function moveFixtureCardToStorage(x, id = 1) {
   x.state.filterClubQueries = true;
   return storage;
 }
+
+// Reproduce the 296/409 cache shape, not the unknown roster or challenge rules.
+function partialPuzzleClub() {
+  const events = [];
+  const x = fixture({ diagnosticLog: { record: event => events.push(event) } });
+  const { base } = x.root.info;
+  const repo = x.root.repositories.Item.club.items;
+  const full = repo._collection;
+  repo._collection = {};
+  for (let id = 100; id < 123; id++) {
+    const card = x.root.factories.Item.createItem({ id, resourceId: id + 1000 });
+    repo._collection[id] = { ...card, _rating: 90 };
+  }
+  base.state = true;
+  base.clubCache = { status: 'ready', expected: 864, verified: 864 };
+  const restore = () => {
+    repo._collection = full;
+    base.state = true;
+    base.clubCache = { status: 'ready', expected: 11, verified: 11 };
+    return true;
+  };
+  const reload = x.root.events.reloadPlayers = vi.fn(async () => restore());
+  return { ...x, events, repo, base, reload, restore };
+}
+
+it('296/409: refreshes a partial Club once before solving, checks the new total and saves only the fresh lineup', async () => {
+  const x = partialPuzzleClub();
+  expect(await x.fill()).toMatchObject({ status: 'filled', submitted: false, selectedCount: 11 });
+  expect(x.reload).toHaveBeenCalledExactlyOnceWith({ reason: 'puzzle-inventory', showLoader: false, forceReset: true });
+  expect(x.events).toContainEqual(expect.objectContaining({ event: 'inventory-reload', status: 'verified',
+    inventoryRawClubCount: 23, requestedCount: 864, inventoryClubCount: 11 }));
+  expect(x.calls.filter(c => c.method === 'PUT')).toHaveLength(1);
+  expect(x.calls.some(c => /defid|transfermarket|skipUserSquadValidation/.test(c.url ?? ''))).toBe(false);
+  expect((await x.fill()).reason).toBe('FC27_PUZZLE_EXISTING_SQUAD_BLOCKED');
+  expect(x.reload).toHaveBeenCalledTimes(1);
+});
+
+it.each(['failed', 'rejected', 'incomplete', 'unavailable', 'timeout'])('blocks incomplete Puzzle reload (%s) before procurement and allows a later retry', async mode => {
+  const x = partialPuzzleClub();
+  if (mode === 'failed') x.reload.mockResolvedValueOnce(false);
+  if (mode === 'rejected') x.reload.mockRejectedValueOnce(Error('private detail'));
+  if (mode === 'incomplete') x.reload.mockResolvedValueOnce(true);
+  if (mode === 'unavailable') x.root.events.reloadPlayers = null;
+  if (mode === 'timeout') x.reload.mockReturnValueOnce(new Promise(() => {}));
+  expect(await x.fill()).toMatchObject({ status: 'blocked', reason: 'FC27_PUZZLE_INVENTORY_RELOAD_FAILED' });
+  expect(x.events).toContainEqual(expect.objectContaining({ event: 'inventory-reload', status: 'blocked' }));
+  expect(x.events.some(e => e.event === 'procurement-result')).toBe(false);
+  expect(x.calls).toEqual([]);
+  expect(x.reload).toHaveBeenCalledTimes(mode === 'unavailable' ? 0 : 1);
+  x.root.events.reloadPlayers = x.reload;
+  expect((await x.fill()).status).toBe('filled');
+});
+
+it.each(['small', 'storage', 'dirty', 'startup', 'failed-validation'])('checks the full Club before filtering (%s)', async mode => {
+  const x = partialPuzzleClub();
+  x.restore();
+  if (mode === 'storage') {
+    moveFixtureCardToStorage(x);
+    Object.assign(x.base.clubCache, { expected: 10, verified: 10 });
+  } else if (mode === 'dirty') {
+    x.state.clubTotal = 11;
+    Object.assign(x.base.clubCache, { expected: 12, verified: 12, localDirty: true });
+  } else if (mode === 'startup') {
+    x.repo._collection = {};
+    x.base.reloadPlayersPromise = new Promise(resolve => setTimeout(() => {
+      x.base.reloadPlayersPromise = null;
+      resolve(x.restore());
+    }, 500));
+  } else if (mode === 'failed-validation') {
+    x.base.state = false;
+    x.base.clubCache.status = 'validation-failed';
+  }
+  expect(await x.fill()).toMatchObject({ status: 'filled', submitted: false });
+  expect(x.reload).toHaveBeenCalledTimes(mode === 'failed-validation' ? 1 : 0);
+  expect(x.calls.filter(c => c.url?.endsWith('/club/stats/club'))).toHaveLength(mode === 'dirty' ? 1 : 0);
+});
+
+it('cancels while FSU is still loading, without resuming the solve on its late result', async () => {
+  const x = partialPuzzleClub();
+  let current = true, finish;
+  x.reload.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const promise = x.session.solveAndFillPuzzle({ setId: x.set.id, challengeId: x.challenge.id }, { isCurrent: () => current });
+  await vi.advanceTimersByTimeAsync(25);
+  expect(x.reload).toHaveBeenCalledTimes(1);
+  current = false;
+  const check = Promise.race([promise, new Promise(resolve => setTimeout(() => resolve('still waiting'), 1000))]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(await check).toMatchObject({ reason: 'FC27_PUZZLE_FILL_TARGET_CHANGED' });
+  finish(x.restore());
+  await vi.runAllTimersAsync();
+  expect(x.calls).toEqual([]);
+});
+
+it.each(['cancel', 'account', 'filled', 'rules'])('abandons the original solve when the target changes during a reload (%s)', async mode => {
+  const x = partialPuzzleClub();
+  let current = true;
+  x.reload.mockImplementationOnce(async () => {
+    if (mode === 'cancel') current = false;
+    if (mode === 'account') x.root.services.User.currentUserId = 0;
+    if (mode === 'filled') x.challenge.squad._players[0]._item = x.root.factories.Item.createItem(x.state.players[0]);
+    if (mode === 'rules') x.challenge.eligibilityRequirements[0].kvPairs._collection[3] = [3];
+    return x.restore();
+  });
+  const promise = x.session.solveAndFillPuzzle({ setId: x.set.id, challengeId: x.challenge.id }, { isCurrent: () => current });
+  await vi.runAllTimersAsync();
+  expect(await promise).toMatchObject({ status: 'blocked' });
+  expect(x.reload).toHaveBeenCalledTimes(1);
+  expect(x.calls).toEqual([]);
+  expect(x.events.some(e => e.event === 'procurement-result')).toBe(false);
+});
 
 it('carries mixed Club/Storage through the production native session, exact reads, save, page and Journal', async () => {
   const x = fixture(); moveFixtureCardToStorage(x);
@@ -531,6 +642,104 @@ async function missingFixture(missing = 1, options = {}) {
   }
   return x;
 }
+
+// 254/348: simulate only the missing initial solution. Use the real repair,
+// joint replacement, pricing, exact-item checks and save on synthetic cards.
+async function jointOwnedFixture({ objective = 'material-value', storage = false, bricks = [], fullPrices = false } = {}) {
+  const events = [];
+  const publicPrices = { load: vi.fn(async ids => ({ policy: { source: 'futbin' },
+    references: Object.fromEntries(ids.map(definitionId => [definitionId, { definitionId, season: '27', platform: 'pc',
+      quotes: Object.fromEntries(['futgg', 'futbin'].map(source => [source, { schema: 2, source, definitionId,
+        season: '27', platform: 'pc', price: definitionId === 901 ? 750 : !fullPrices && definitionId === 102 ? null : 200,
+        fetchedAt: Date.now(), sourceUpdatedAt: null, expiresAt: Date.now() + 300000, error: null }])) }])) })) };
+  const x = fixture({ bricks, publicPrices, diagnosticLog: { record: event => events.push(event) } });
+  if (storage) moveFixtureCardToStorage(x);
+  await x.session.setPuzzlePolicy({ objective });
+  const target = { setId: x.set.id, challengeId: x.challenge.id };
+  const snapshot = readFc27PuzzlePageSnapshot(x.root, target);
+  await inspectFc27PuzzlePlan(x.root, { ...target, layout: snapshot.layout,
+    catalog: { status: 'observed', challenges: [snapshot.challenge] } }, input => {
+    const scope = traditionalJournalScope(input.context);
+    const seed = findFc27PuzzleRepairSeed(input);
+    const route = seed.status === 'ready' ? planFc27PuzzleRepairQueries(input, seed) : planFc27PuzzleShortageQueries(input);
+    for (const query of route.queries) {
+      x.data.set(`fcat-fc27-puzzle-market:${scope}:catalog:${JSON.stringify(query)}`, {
+        schema: 1, kind: 'catalog', query, at: Date.now(), state: 'observed',
+        result: { status: 'observed', season: '27', source: 'ea-defid', query, observedAt: Date.now(),
+          entries: [{ definitionId: 901, rating: 60, rarity: 0, nationId: 27, leagueId: 10, teamId: 1,
+            positions: [5], groups: [], special: false, evolution: false, cosmetic: false }] },
+      });
+    }
+    return { status: 'blocked', reason: 'TEST_SETUP' };
+  });
+  const attempt = async () => {
+    const initial = vi.spyOn(puzzlePreview, 'previewFc27PuzzleSquadCooperatively').mockResolvedValueOnce({
+      status: 'blocked', reason: 'FC27_PUZZLE_SEARCH_LIMIT', selected: [], nodes: 50000 });
+    try { return await x.fill(); } finally { initial.mockRestore(); }
+  };
+  return { ...x, events, attempt };
+}
+
+it.each(['material-value', 'additional-coins'])('254/348: saves the final joint 11-owned winner once (%s)', async objective => {
+  const storage = objective === 'additional-coins';
+  const x = await jointOwnedFixture({ objective, storage });
+  const result = await x.attempt();
+  expect(result.procurementSummary).toMatchObject({ status: 'suggested', ownedCount: 11, purchaseCount: 0,
+    estimatedCost: 0, diagnostics: { route: 'joint', initialEstimatedCost: 750, incumbentProvided: false,
+      requestedObjective: objective, objective: 'additional-coins' } });
+  expect(result).toMatchObject({ status: 'filled', reason: 'FC27_PUZZLE_SAVED_VERIFIED',
+    saved: true, submitted: false, selectedCount: 11 });
+  if (objective === 'material-value') {
+    expect(result.valueReason).toBe('FC27_PUZZLE_VALUE_INCOMPLETE');
+    expect(result.materialValue).toBeNull();
+  }
+  expect(x.events).toContainEqual(expect.objectContaining({ event: 'solve-result', status: 'filled', selectedBronzeCount: 11 }));
+  const record = [...x.data.values()].find(value => value?.kind === 'puzzle-fill');
+  expect(record).toMatchObject({ phase: 'saved', submitted: false });
+  expect(record.itemRefs).toHaveLength(11);
+  expect(x.calls.filter(call => call.kind === 'storage')).toHaveLength(storage ? 1 : 0);
+  for (const ref of record.itemRefs) {
+    expect(x.challenge.squad._players[ref.slot]._item).toMatchObject({ id: ref.id, definitionId: ref.definitionId });
+  }
+  expect(await x.fill()).toMatchObject({ status: 'blocked', reason: 'FC27_PUZZLE_EXISTING_SQUAD_BLOCKED' });
+  expect(x.calls.filter(call => call.method === 'PUT')).toHaveLength(1);
+  expect(x.calls.some(call => ['buy', 'bid', 'move'].includes(call.kind))).toBe(false);
+  expect([...x.data.keys()].some(key => key.startsWith('fcat-fc27-concept-draft:'))).toBe(false);
+});
+
+it('254/348: keeps a complete owned valuation and uses only the playable slots on a joint-only solution', async () => {
+  const x = await jointOwnedFixture({ fullPrices: true, bricks: [2, 5] });
+  const result = await x.attempt();
+  expect(result).toMatchObject({ status: 'filled', selectedCount: 9, materialValue: 1800, inventoryValue: 1800,
+    procurementSummary: { purchaseCount: 0, estimatedCost: 0, diagnostics: { objective: 'material-value' } } });
+  const saved = x.calls.find(call => call.method === 'PUT').body.players;
+  expect(saved.filter(slot => slot.itemData.id > 0)).toHaveLength(9);
+  for (const slot of [2, 5]) expect(saved[slot].itemData.id).toBe(0);
+});
+
+it('254/348: recovers the joint winner after page sync fails without a second write', async () => {
+  const x = await jointOwnedFixture();
+  const push = x.calls.push.bind(x.calls);
+  vi.spyOn(x.calls, 'push').mockImplementation(call => {
+    if (call.method === 'PUT') x.challenge.squad.update = () => {};
+    return push(call);
+  });
+  expect(await x.attempt()).toMatchObject({ status: 'recovery-required', reason: 'FC27_PUZZLE_PAGE_SYNC_UNCONFIRMED' });
+  delete x.challenge.squad.update;
+  expect(await x.fill()).toMatchObject({ status: 'filled', restored: true, submitted: false });
+  expect(x.calls.filter(call => call.method === 'PUT')).toHaveLength(1);
+});
+
+it('254/348: rechecks the final owned cards before save, then permits a fresh click after inventory recovery', async () => {
+  const x = await jointOwnedFixture();
+  const removed = x.state.players.pop();
+  expect(await x.attempt()).toMatchObject({ status: 'blocked', reason: 'FC27_EXACT_ITEMS_CHANGED' });
+  expect(x.calls.some(call => call.method === 'PUT' || ['buy', 'bid', 'move'].includes(call.kind))).toBe(false);
+  expect([...x.data.values()].some(value => value?.phase === 'save-pending')).toBe(false);
+  x.state.players.push(removed);
+  expect(await x.attempt()).toMatchObject({ status: 'filled', saved: true, submitted: false });
+  expect(x.calls.filter(call => call.method === 'PUT')).toHaveLength(1);
+});
 
 it('continues from filtered internal routes into cached procurement on repeated native clicks without writes', async () => {
   const store = new Map();

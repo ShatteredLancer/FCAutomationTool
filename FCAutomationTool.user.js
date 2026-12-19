@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC Automation Tool
 // @namespace    https://github.com/ShatteredLancer/FCAutomationTool
-// @version      27.0.140
+// @version      27.0.141
 // @description  FC27 traditional SBC preparation, confirmed single submission and recovery.
 // @homepageURL  https://github.com/ShatteredLancer/FCAutomationTool
 // @supportURL   https://github.com/ShatteredLancer/FCAutomationTool/issues
@@ -17,6 +17,7 @@
 // @grant        GM_xmlhttpRequest
 // @connect      www.futbin.org
 // @connect      www.fut.gg
+// @connect      rest.futnext.com
 // @connect      fodder.gg
 // @connect      127.0.0.1
 // @run-at       document-end
@@ -30,7 +31,7 @@
   };
   try {
     root = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-    state = { version: "27.0.140", at: Date.now(), status: 'started',
+    state = { version: "27.0.141", at: Date.now(), status: 'started',
       readyState: document.readyState, top: window.top === window,
       grants: { unsafeWindow: typeof unsafeWindow !== 'undefined',
         get: typeof GM_getValue === 'function', set: typeof GM_setValue === 'function',
@@ -1693,12 +1694,17 @@
     const marketAverage = integer3(get("_marketAverage"), 1, 15e6);
     return Object.freeze({ ...snapshot, safetyFingerprint: JSON.stringify(snapshot), marketAverage });
   }
-  function readFc27CachedClub(root) {
-    const context = readFc27Context(root);
+  function cachedClubPlayers(root) {
     const playerType = at(root, ["ItemType", "PLAYER"]);
     if (playerType !== "player") throw new Error("FC27_PLAYER_TYPE_UNVERIFIED");
     const cached = entries(at(root, ["repositories", "Item", "club", "items"]));
-    const items = cached.filter((item2) => ownData(item2, "type") === playerType || isFc27PlayerItem(item2)).map((item2) => snapshotFc27ClubPlayer(item2, root));
+    return { cachedEntries: cached.length, players: cached.filter(isFc27PlayerItem) };
+  }
+  var countFc27CachedClubPlayers = (root) => cachedClubPlayers(root).players.length;
+  function readFc27CachedClub(root) {
+    const context = readFc27Context(root);
+    const { cachedEntries, players } = cachedClubPlayers(root);
+    const items = players.map((item2) => snapshotFc27ClubPlayer(item2, root));
     if (new Set(items.map((item2) => item2.id)).size !== items.length) throw new Error("FC27_CACHED_ITEM_IDENTITY_CONFLICT");
     if (JSON.stringify(readFc27Context(root)) !== JSON.stringify(context)) throw new Error("FC27_CONTEXT_CHANGED");
     return Object.freeze({
@@ -1708,7 +1714,7 @@
       status: "partial",
       complete: false,
       liveExecutionEnabled: false,
-      cachedEntries: cached.length,
+      cachedEntries,
       items: Object.freeze(items)
     });
   }
@@ -6999,7 +7005,8 @@
     catalog: suppliedCatalog = null,
     layout: suppliedLayout = null,
     excludedItemIds = [],
-    excludedDefinitionIds = []
+    excludedDefinitionIds = [],
+    expectedClubCount
   } = {}, onInputs = null) {
     try {
       const context = readFc27Context(root);
@@ -7032,6 +7039,9 @@
       const excludedItems = new Set(excludedItemIds);
       const excludedDefinitions = new Set(excludedDefinitionIds);
       const cached = readFc27CachedClub(root);
+      if (expectedClubCount !== void 0 && cached.items.length !== expectedClubCount) {
+        return blocked3("FC27_PUZZLE_INVENTORY_RELOAD_FAILED");
+      }
       const storage = readFc27CachedPile(root, "storage");
       const merged = [...cached.items, ...storage.items].filter((item2) => !excludedItems.has(item2.id) && !excludedDefinitions.has(item2.definitionId));
       if (new Set(merged.map((item2) => item2.id)).size !== merged.length) return blocked3("FC27_INVENTORY_IDENTITY_CONFLICT");
@@ -7413,6 +7423,83 @@
       liveExecutionEnabled: false,
       pending: (report.pending ?? []).filter((reason) => reason !== "EXACT_ITEM_VALIDATION" || report.plan?.exactValidation?.status !== "verified")
     };
+  }
+
+  // src/adapters/ea/fc27-puzzle-inventory.js
+  var validPuzzleClubCount = (n) => Number.isSafeInteger(n) && n >= 0 && n <= 2e4;
+  var failPuzzleInventory = () => {
+    throw Error("FC27_PUZZLE_INVENTORY_RELOAD_FAILED");
+  };
+  async function waitForLoad(promise, check) {
+    const deadline = Date.now() + 9e4;
+    let timer;
+    try {
+      return await Promise.race([promise, new Promise((_, reject) => {
+        timer = setInterval(() => {
+          try {
+            check();
+            if (Date.now() >= deadline) failPuzzleInventory();
+          } catch (error2) {
+            reject(error2);
+          }
+        }, 250);
+      })]);
+    } finally {
+      clearInterval(timer);
+    }
+  }
+  async function ensureFc27PuzzleInventory(root, { check, progress, evidence }) {
+    const base = root.info?.base, events = root.events;
+    if (base?.initialized !== true || base.year !== 27 && base.year !== "27") return;
+    const current2 = () => {
+      check();
+      if (root.info?.base !== base || root.events !== events) failPuzzleInventory();
+    };
+    try {
+      current2();
+      if (base.reloadPlayersPromise) {
+        progress({ stage: "planning", phase: "inventory-wait" });
+        await waitForLoad(base.reloadPlayersPromise, current2);
+        current2();
+      }
+      const cache = base.clubCache;
+      const expected = cache?.expected;
+      const incomplete = ["validation-failed", "validating"].includes(cache?.status);
+      if (!incomplete && !validPuzzleClubCount(expected) && typeof events?.reloadPlayers !== "function") return;
+      const count3 = countFc27CachedClubPlayers(root);
+      if (!incomplete && count3 === expected) return count3;
+      evidence.inventoryRawClubCount = count3;
+      if (validPuzzleClubCount(expected)) evidence.requestedCount = expected;
+      if (!incomplete && cache?.localDirty === true) {
+        evidence.phase = "inventory-check";
+        progress({ stage: "planning", phase: evidence.phase });
+        const reader = await createFc27ClubReadTransport(root);
+        current2();
+        const live = await reader.readCount();
+        current2();
+        if (countFc27CachedClubPlayers(root) === live) {
+          evidence.inventoryClubCount = live;
+          evidence.status = "verified";
+          return live;
+        }
+      }
+      evidence.phase = "inventory-reload";
+      progress({ stage: "planning", phase: evidence.phase, inventoryClubCount: count3, requestedCount: evidence.requestedCount });
+      current2();
+      if (typeof events?.reloadPlayers !== "function" || base.reloadPlayersPromise) failPuzzleInventory();
+      const ok = await waitForLoad(events.reloadPlayers({ reason: "puzzle-inventory", forceReset: true, showLoader: false }), current2);
+      current2();
+      const after = base.clubCache;
+      evidence.inventoryClubCount = countFc27CachedClubPlayers(root);
+      if (ok !== true || base.state !== true || after?.status !== "ready" || !validPuzzleClubCount(after.expected) || after.expected !== evidence.inventoryClubCount) failPuzzleInventory();
+      evidence.status = "verified";
+      return after.expected;
+    } catch (error2) {
+      evidence.status = "blocked";
+      check();
+      if (/^FC27_CLUB_HTTP_\d{3}$/.test(error2?.message)) throw error2;
+      failPuzzleInventory();
+    }
   }
 
   // src/fc27/puzzle-fill-journal.js
@@ -13102,7 +13189,10 @@
     onSearchFailure = () => {
     },
     spreadCeiling = false,
-    priceTiers = null
+    priceTiers = null,
+    filter = null,
+    onFiltered = () => {
+    }
   }) {
     if (!Number.isSafeInteger(attempts) || attempts <= 0) return [];
     const attemptLimit = attempts;
@@ -13120,9 +13210,18 @@
         break;
       }
       onResults();
-      const page = reply.data.items;
-      items = items.concat(page);
-      queried.add(price3);
+      const page = Array.isArray(reply.data?.items) ? reply.data.items : [];
+      const accepted = typeof filter === "function" ? page.filter(filter) : page;
+      if (accepted.length !== page.length) {
+        onFiltered({ count: accepted.length, skippedCount: page.length - accepted.length });
+      }
+      items = items.concat(accepted);
+      const allRejected = page.length > 0 && accepted.length === 0 && typeof filter === "function";
+      if (!allRejected) queried.add(price3);
+      if (allRejected) {
+        if (attempts > 0) await wait(0.2, 0.5);
+        continue;
+      }
       if (!page.length) {
         price3 = spreadActive ? nextSpreadPrice(boundedInitial, ceiling, attemptLimit, queried.size, price3, priceTiers, above) : above(price3);
       } else if (page.length === 21) {
@@ -13481,17 +13580,21 @@
               count: reply.data?.items?.length ?? 0
             });
             if (reply.success && (!Array.isArray(reply.data?.items) || reply.data.items.some((card) => card.definitionId !== definitionId))) fail24("FC27_BUY_QUOTE_UNVERIFIED");
-            if (reply.success && skipRejectedListings) {
-              const items2 = reply.data.items.filter((card) => !rejectedListings.has(offerKey(definitionId, card.id, String(card.getAuctionData()?.tradeId))));
-              if (items2.length !== reply.data.items.length) diagnostic("offer-filter", {
-                definitionId,
-                count: items2.length,
-                skippedCount: reply.data.items.length - items2.length
-              });
-              return { ...reply, data: { ...reply.data, items: items2 } };
-            }
             return reply;
-          }
+          },
+          filter: (card) => {
+            const auction2 = card?.getAuctionData?.();
+            if (!auction2) return true;
+            if (skipRejectedListings && rejectedListings.has(offerKey(definitionId, card.id, String(auction2.tradeId)))) return false;
+            if (typeof excludeOffer === "function" && excludeOffer(Object.freeze({
+              definitionId,
+              itemId: card.id,
+              tradeId: String(auction2.tradeId),
+              price: auction2.buyNowPrice
+            }), currentRecord) === true) return false;
+            return true;
+          },
+          onFiltered: ({ count: count3, skippedCount }) => diagnostic("offer-filter", { definitionId, count: count3, skippedCount })
         });
         const priced3 = found.filter((card) => Number.isSafeInteger(card.getAuctionData()?.buyNowPrice) && card.getAuctionData().buyNowPrice >= 150 && card.getAuctionData().buyNowPrice <= maxBuy && matchesApprovedMaterial(card));
         const items = typeof excludeOffer === "function" ? priced3.filter((card) => {
@@ -15473,17 +15576,35 @@
       }
     };
     const preparePuzzle = async ({ setId, challengeId } = {}, assertTarget = () => true, progress = () => {
-    }, nativeOnly = false) => {
+    }, nativeOnly = false, inventoryEvidence = {}) => {
       invalidate();
       assertTarget();
+      let expectedClubCount;
       const available = await persistence.exclusive(scope2, async () => {
         const record = await persistence.journal.read(scope2);
         if (record && !isTerminalTraditionalJournal(record)) throw new Error("FC27_RECOVERY_REQUIRED");
         if ((await puzzlePersistence.journal.read(scope2, { setId, challengeId }))?.phase === "save-pending") throw new Error("FC27_PUZZLE_FILL_RECOVERY_REQUIRED");
         if (Number.isSafeInteger(challengeId) && await readFc27ConceptPending(gmGetValue, scope2, { setId, challengeId }) !== null) throw new Error("FC27_CONCEPT_RECOVERY_REQUIRED");
+        if (nativeOnly) {
+          const target = { setId, challengeId };
+          const before = readFc27PuzzlePageSnapshot(root, target);
+          if (before?.challenge.status === "IN_PROGRESS" && before.layout.squadEmpty === true) {
+            const check = () => {
+              assertTarget();
+              unchanged();
+              const latest = readFc27PuzzlePageSnapshot(root, target);
+              if (!latest || latest.challenge.status !== "IN_PROGRESS") throw Error("FC27_PUZZLE_FILL_TARGET_CHANGED");
+              if (!latest.layout.squadEmpty) throw Error("FC27_PUZZLE_EXISTING_SQUAD_BLOCKED");
+              if (JSON.stringify(latest.challenge.requirements) !== JSON.stringify(before.challenge.requirements) || JSON.stringify(latest.layout) !== JSON.stringify(before.layout)) throw Error("FC27_PUZZLE_FILL_INPUTS_CHANGED");
+            };
+            expectedClubCount = await ensureFc27PuzzleInventory(root, { check, progress, evidence: inventoryEvidence });
+          }
+        }
         return true;
       });
       if (available !== true) return blocked9("FC27_EXCLUSIVE_ACCESS_UNAVAILABLE");
+      assertTarget();
+      unchanged();
       const pageSnapshot = nativeOnly ? readFc27PuzzlePageSnapshot(root, { setId, challengeId }) : null;
       if (nativeOnly && !pageSnapshot) return blocked9("FC27_PUZZLE_FILL_TARGET_CHANGED");
       if (nativeOnly && pageSnapshot.challenge.status === "IN_PROGRESS" && pageSnapshot.layout.squadEmpty !== true) {
@@ -15526,7 +15647,8 @@
         catalog,
         layout: pageSnapshot?.layout,
         excludedItemIds,
-        excludedDefinitionIds
+        excludedDefinitionIds,
+        expectedClubCount
       };
       const report = nativeOnly ? await inspectFc27PuzzlePlan(root, puzzleOptions, async (inputs) => {
         let preview = await previewFc27PuzzleSquadCooperatively({
@@ -15590,33 +15712,26 @@
             cacheHits: purchaseSuggestion.cacheHits,
             diagnostics: { ...purchaseSuggestion.diagnostics }
           };
+          const best = purchaseSuggestion.plans?.[0];
+          try {
+            if (best) Object.assign(privateData.procurementSummary, {
+              purchaseCount: best.purchaseCount,
+              ownedCount: best.selectedOwned?.length,
+              estimatedCost: best.estimatedCost,
+              materialValue: best.materialValue ?? null,
+              inventoryValue: best.inventoryValue ?? null,
+              valueReason: best.valueReason
+            });
+          } catch {
+          }
+          const valueScope = {
+            valueCoverageComplete: purchaseSuggestion.diagnostics?.scopeTruncated !== true,
+            ...purchaseSuggestion.diagnostics?.scopeTruncated === true ? {
+              unpricedOwnedCount: purchaseSuggestion.diagnostics?.unknownCount ?? null,
+              valueReason: "FC27_PUZZLE_VALUE_SCOPE_TRUNCATED"
+            } : {}
+          };
           if (compareOwnedCost) {
-            const best = purchaseSuggestion.plans?.[0];
-            try {
-              privateData.procurementSummary = {
-                status: purchaseSuggestion.status,
-                reason: purchaseSuggestion.reason,
-                requests: purchaseSuggestion.requests,
-                cacheHits: purchaseSuggestion.cacheHits,
-                diagnostics: { ...purchaseSuggestion.diagnostics },
-                ...best ? {
-                  purchaseCount: best.purchaseCount,
-                  ownedCount: best.selectedOwned?.length,
-                  estimatedCost: best.estimatedCost,
-                  materialValue: best.materialValue ?? null,
-                  inventoryValue: best.inventoryValue ?? null,
-                  valueReason: best.valueReason
-                } : {}
-              };
-            } catch {
-            }
-            const valueScope = {
-              valueCoverageComplete: purchaseSuggestion.diagnostics?.scopeTruncated !== true,
-              ...purchaseSuggestion.diagnostics?.scopeTruncated === true ? {
-                unpricedOwnedCount: purchaseSuggestion.diagnostics?.unknownCount ?? null,
-                valueReason: "FC27_PUZZLE_VALUE_SCOPE_TRUNCATED"
-              } : {}
-            };
             const baseline = purchaseSuggestion.ownedBaseline ?? {
               materialValue: preview.materialValue,
               priceSource: preview.priceSource,
@@ -15653,67 +15768,62 @@
               privateData.preview = preview;
               return preview;
             }
-            if (best.purchaseCount === 0) {
-              preview = {
-                ...preview,
-                selected: best.selectedOwned,
-                teamFacts: best.teamFacts,
-                materialValue: best.materialValue,
-                inventoryValue: best.inventoryValue,
-                ...valueScope,
-                priceSource: baseline.priceSource,
-                valueExpiresAt: best.valueExpiresAt ?? purchaseSuggestion.valueExpiresAt ?? null
-              };
-              privateData.preview = preview;
-              return preview;
+          }
+          if (purchaseSuggestion.status === "suggested" && best?.purchaseCount === 0) {
+            const required2 = inputs.challenge.slotCount - inputs.challenge.brickIndices.length;
+            if (!Array.isArray(best.purchases) || best.purchases.length !== 0 || !Array.isArray(best.selectedOwned) || best.selectedOwned.length !== required2) {
+              return blocked9("FC27_PUZZLE_FILL_PLAN_UNVERIFIED");
             }
+            privateData.preview = {
+              ...preview,
+              status: "preview",
+              reason: "READ_ONLY_PLAN",
+              liveExecutionEnabled: false,
+              setId: inputs.challenge.setId,
+              challengeId: inputs.challenge.id,
+              required: required2,
+              deficits: [],
+              selected: best.selectedOwned,
+              selectedQualityCounts: selectedQualityCounts(best.selectedOwned),
+              teamFacts: best.teamFacts,
+              materialValue: best.materialValue ?? null,
+              inventoryValue: best.inventoryValue ?? null,
+              ...valueScope,
+              valueReason: best.valueReason ?? valueScope.valueReason,
+              priceSource: purchaseSuggestion.diagnostics?.priceSource,
+              valueExpiresAt: best.valueExpiresAt ?? purchaseSuggestion.valueExpiresAt ?? null
+            };
+            return privateData.preview;
           }
           for (const plan of purchaseSuggestion.plans ?? []) for (const item2 of plan.purchases) {
             const name2 = readFc27MarketPlayerName(root, item2.definitionId);
             if (name2) item2.displayName = name2;
           }
-          if (purchaseSuggestion.status === "suggested" && purchaseSuggestion.plans?.length) {
+          if (purchaseSuggestion.status === "suggested" && best) {
             try {
-              const plan = purchaseSuggestion.plans[0];
-              privateData.procurementSummary = {
-                status: purchaseSuggestion.status,
-                reason: purchaseSuggestion.reason,
-                requests: purchaseSuggestion.requests,
-                cacheHits: purchaseSuggestion.cacheHits,
-                diagnostics: { ...purchaseSuggestion.diagnostics },
-                purchaseCount: plan.purchaseCount,
-                ownedCount: plan.selectedOwned.length,
-                estimatedCost: plan.estimatedCost,
-                teamRating: totw ? plan.teamFacts?.teamRating : void 0,
-                materialValue: plan.materialValue ?? null,
-                inventoryValue: plan.inventoryValue ?? null,
-                valueReason: plan.valueReason,
-                cards: plan.purchases.slice(0, 11).map((item2) => ({
-                  definitionId: item2.definitionId,
-                  rating: item2.rating,
-                  referencePrice: item2.estimatedUnitPrice ?? item2.observedBuyNow,
-                  source: item2.priceSource ?? "ea-visible-buy-now"
-                }))
-              };
+              if (totw) privateData.procurementSummary.teamRating = best.teamFacts?.teamRating;
+              privateData.procurementSummary.cards = best.purchases.slice(0, 11).map((item2) => ({
+                definitionId: item2.definitionId,
+                rating: item2.rating,
+                referencePrice: item2.estimatedUnitPrice ?? item2.observedBuyNow,
+                source: item2.priceSource ?? "ea-visible-buy-now"
+              }));
             } catch {
             }
             assertTarget();
             progress("validating");
             armed = true;
             try {
-              const result = await conceptSession(assertTarget, purchaseSettings).save(inputs, purchaseSuggestion.plans[0]);
+              const result = await conceptSession(assertTarget, purchaseSettings).save(inputs, best);
               privateData.conceptResult = totw && result.status === "concept-filled" ? {
                 ...result,
                 needsTotwPurchase: !keepOwnedTotw,
                 keptOwnedTotw: keepOwnedTotw,
-                teamRating: purchaseSuggestion.plans[0].teamFacts?.teamRating
+                teamRating: best.teamFacts?.teamRating
               } : result;
               if (result?.status === "concept-filled") {
                 try {
-                  await rememberPuzzleReservations(
-                    { setId, challengeId: candidates[0].id },
-                    purchaseSuggestion.plans[0].selectedOwned ?? []
-                  );
+                  await rememberPuzzleReservations({ setId, challengeId: candidates[0].id }, best.selectedOwned ?? []);
                 } catch {
                 }
               }
@@ -16274,7 +16384,8 @@
           }
           if (result?.status === "reset") result = null;
           if (!result) {
-            const preview = await preparePuzzle(target, assertTarget, progress, true);
+            log.inventoryCheck = {};
+            const preview = await preparePuzzle(target, assertTarget, progress, true, log.inventoryCheck);
             log.preview = preview;
             log.catalogSource = preview.catalogSource ?? "unknown";
             if (preview.fillReady !== true) result = preview.status === "preview" ? blocked9("FC27_PUZZLE_FILL_PLAN_UNVERIFIED") : preview;
@@ -16327,6 +16438,13 @@
         await persistLog();
         try {
           const searchEvidence = log.preview ?? {};
+          if (log.inventoryCheck?.status) await diagnosticLog2?.record?.({
+            area: "puzzle",
+            event: log.inventoryCheck.phase ?? "inventory-wait",
+            setId: target.setId,
+            challengeId: target.challengeId,
+            ...log.inventoryCheck
+          });
           const search = searchEvidence.plan?.search ?? searchEvidence.search ?? {};
           const qualityCounts2 = searchEvidence.plan?.qualityCounts ?? searchEvidence.qualityCounts ?? {};
           const qualityDefinitionCounts = searchEvidence.plan?.qualityDefinitionCounts ?? searchEvidence.qualityDefinitionCounts ?? {};
@@ -16345,6 +16463,7 @@
             mismatch: result?.mismatch,
             safeCandidates: result?.plan?.safeCandidates ?? result?.safeCandidates ?? searchEvidence.safeCandidates,
             inventoryCount: searchEvidence.inventory?.cachedPlayers,
+            inventoryStorageCount: searchEvidence.inventory?.cachedStoragePlayers,
             filteredInventoryCount: searchEvidence.plan?.excluded ?? searchEvidence.excluded,
             squadEmpty: searchEvidence.layout?.squadEmpty,
             bronzeCandidates: qualityCounts2.bronze,
@@ -32867,6 +32986,12 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   var formatFc27PuzzleProgress = (progress) => {
     if (typeof progress === "string") return stageText[progress] ?? "\u6B63\u5728\u5904\u7406\u2026";
     if (!progress || typeof progress !== "object") return "\u6B63\u5728\u5904\u7406\u2026";
+    if (progress.phase === "inventory-wait") return "\u6B63\u5728\u7B49\u5F85 FSU \u52A0\u8F7D\u5E93\u5B58\u2026";
+    if (progress.phase === "inventory-check") return "\u6B63\u5728\u6838\u5BF9 Club \u7403\u5458\u603B\u6570\u2026";
+    if (progress.phase === "inventory-reload") {
+      const counts = Number.isSafeInteger(progress.requestedCount) ? `\uFF08Club \u7F13\u5B58 ${progressCount(progress.inventoryClubCount)} \u5F20\uFF0C\u4E4B\u524D\u8BB0\u5F55 ${progressCount(progress.requestedCount)} \u5F20\uFF09` : "";
+      return `\u6B63\u5728\u91CD\u8F7D Club \u548C SBC Storage${counts}\u2026`;
+    }
     const procurementPhases = {
       "repair-seed": "\u6B63\u5728\u5BFB\u627E\u8865\u5361\u8D77\u70B9\u2026",
       "query-planning": "\u6B63\u5728\u89C4\u5212\u5361\u6C60\u67E5\u8BE2\u2026",
@@ -32921,6 +33046,9 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     return [`\u5F53\u524D FSU \u9009\u6750\u9650\u5236\uFF1A${restrictions.join("\uFF1B")}\u3002`, ...conflicts].join("\n");
   }
   var resultText = (result) => {
+    if (result?.reason === "FC27_PUZZLE_INVENTORY_RELOAD_FAILED") {
+      return "\u672A\u80FD\u786E\u8BA4 Club \u5E93\u5B58\u5B8C\u6574\uFF0C\u672A\u8865\u5361\u6216\u4FDD\u5B58\u9635\u5BB9\u3002\u8BF7\u5728 FSU \u9996\u9875\u70B9\u51FB Reload Data\uFF08\u91CD\u8F7D\u6570\u636E\uFF09\uFF0C\u52A0\u8F7D\u6210\u529F\u540E\u518D\u70B9\u300CFCAT \u89E3\u9898\u586B\u5145\u300D\u3002";
+    }
     if (result?.reason === "FC27_BUY_RECOVERY_REQUIRED") return "\u8D2D\u4E70\u7ED3\u679C\u5C1A\u5F85\u6838\u5BF9\uFF0C\u8BF7\u4F7F\u7528\u672C\u9875\u6279\u91CF\u8D2D\u4E70\u6309\u94AE\u6062\u590D\uFF0C\u4E0D\u4F1A\u91CD\u65B0\u8D2D\u4E70\u5DF2\u6210\u4EA4\u7684\u5361\u3002";
     if (result?.reason === "FC27_BUY_DRAFT_ACTIVE") return "\u6B64\u9635\u5BB9\u5DF2\u6709\u786E\u8BA4\u8D2D\u4E70\u7684\u5361\uFF1B\u53EF\u7EE7\u7EED\u6279\u91CF\u8D2D\u4E70\u5269\u4F59\u6982\u5FF5\u5361\uFF0C\u6216\u5728\u539F\u751F\u9875\u9762\u63D0\u4EA4\u5DF2\u5B8C\u6210\u7684\u9635\u5BB9\u3002";
     if (result?.status === "concept-filled") {
@@ -32936,7 +33064,16 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       return `\u8865\u5361\u5EFA\u8BAE\uFF1A${cards}\u3002\u5171 ${plan.purchaseCount} \u5F20\uFF0C\u9884\u8BA1\u65B0\u589E\u8D2D\u5361\u652F\u51FA ${plan.estimatedCost} \u91D1\u5E01\uFF08\u4E0D\u542B\u73B0\u6709\u5361\u5E02\u503C\uFF0C\u4E0D\u4FDD\u8BC1\u5168\u5E02\u573A\u6700\u4F4E\u4EF7\uFF09\uFF1B\u8865\u5361\u65B9\u6848\u5316\u5B66 ${plan.teamFacts.chemistry}\uFF0C\u672C\u5730\u590D\u6838\u6EE1\u8DB3\u5168\u90E8\u6761\u4EF6\u3002\u5C1A\u672A\u8D2D\u4E70\uFF0C\u9700\u6279\u51C6\u8D2D\u4E70\u53CA\u4F7F\u7528\u8FD9\u4E9B\u5361\u540E\u91CD\u65B0\u9A8C\u9635\u3002`;
     }
     if (result?.status === "filled" && result.restored === true) return "\u5DF2\u6062\u590D\u4E4B\u524D\u4FDD\u5B58\u7684\u9635\u5BB9\uFF0C\u672A\u91CD\u590D\u4FDD\u5B58\u6216\u63D0\u4EA4 SBC\u3002";
-    if (result?.status === "filled" && result.saved === true) return `\u9635\u5BB9\u5DF2\u4FDD\u5B58\uFF0C\u672A\u63D0\u4EA4 SBC\u3002${Number.isSafeInteger(result.materialValue) ? `\u6574\u5957\u5E93\u5B58\u6750\u6599\u4F30\u503C ${result.materialValue} \u91D1\u5E01\uFF1B\u65B0\u589E\u8D2D\u5361\u652F\u51FA 0\uFF1B\u5DF2\u8FDB\u884C\u6709\u754C\u6210\u672C\u4F18\u5316\u3002${result.valueCoverageComplete === false ? valueScopeText(result) : "\u4E0D\u4FDD\u8BC1\u5168\u5E02\u573A\u6700\u4F4E\u4EF7\u3002"}` : result.valueReason ? "\u6750\u6599\u4F30\u503C\u4E0D\u5B8C\u6574\uFF0C\u672C\u6B21\u4FDD\u7559\u539F\u5408\u89C4\u65B9\u6848\uFF0C\u672A\u6309\u96F6\u4F30\u503C\u9009\u6750\u3002" : ""}`;
+    if (result?.status === "filled" && result.saved === true) {
+      const saved = "\u9635\u5BB9\u5DF2\u4FDD\u5B58\uFF0C\u672A\u63D0\u4EA4 SBC\u3002";
+      if (Number.isSafeInteger(result.materialValue)) {
+        return `${saved}\u6574\u5957\u5E93\u5B58\u6750\u6599\u4F30\u503C ${result.materialValue} \u91D1\u5E01\uFF1B\u65B0\u589E\u8D2D\u5361\u652F\u51FA 0\uFF1B\u5DF2\u8FDB\u884C\u6709\u754C\u6210\u672C\u4F18\u5316\u3002${result.valueCoverageComplete === false ? valueScopeText(result) : "\u4E0D\u4FDD\u8BC1\u5168\u5E02\u573A\u6700\u4F4E\u4EF7\u3002"}`;
+      }
+      if (result.procurementSummary?.purchaseCount === 0 && result.procurementSummary.diagnostics?.incumbentProvided === false) {
+        return `${saved}\u5168\u90E8\u4F7F\u7528\u5E93\u5B58\u5361\uFF0C\u65B0\u589E\u8D2D\u5361\u652F\u51FA 0 \u91D1\u5E01\u3002`;
+      }
+      return saved + (result.valueReason ? "\u6750\u6599\u4F30\u503C\u4E0D\u5B8C\u6574\uFF0C\u672C\u6B21\u4FDD\u7559\u539F\u5408\u89C4\u65B9\u6848\uFF0C\u672A\u6309\u96F6\u4F30\u503C\u9009\u6750\u3002" : "");
+    }
     if (result?.httpStatus === 429 || result?.reason === "FC27_CLUB_HTTP_429") return "EA \u8BF7\u6C42\u9650\u6D41\uFF0C\u672C\u6B21\u5DF2\u505C\u6B62\uFF0C\u6CA1\u6709\u81EA\u52A8\u91CD\u8BD5\u3002";
     if (result?.reason === "FC27_CATALOG_READ_UNCONFIRMED" || result?.reason === "FC27_CATALOG_CACHE_UNVERIFIED") {
       return "SBC \u9700\u6C42\u8BB0\u5F55\u4E0D\u53EF\u7528\uFF0C\u8BF7\u8FDB\u5165\u76EE\u6807\u5B50\u9635\u540E\u4F7F\u7528\u89E3\u9898\u586B\u5145\u3002";
@@ -44526,15 +44663,17 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     return route.groups.map((group) => plan.route.groups.find((selected) => selected.key === group.key)?.quantity ?? 0);
   }
   function streamlinedDemandRoute(record) {
-    if (!record.demand) return record.route;
     const missing = new Set(record.entries.filter((entry) => entry.state === "missing").map((entry) => entry.itemId));
-    return { ...record.route, groups: record.route.groups.map((group, index) => ({
+    const fallbacks = new Map((record.fallbackItems ?? []).map((row) => [row.groupIndex, row.item]));
+    const groups = record.route.groups.map((group, index) => ({
       ...group,
-      quantity: record.demand[index],
+      ...record.demand ? { quantity: record.demand[index] } : {},
+      ...fallbacks.has(index) ? { items: [...group.items, fallbacks.get(index)] } : {},
       ...missing.size && group.source === "inventory" ? {
         items: group.items.slice(0, group.quantity).filter((item2) => !missing.has(item2.id))
       } : {}
-    })) };
+    }));
+    return { ...record.route, groups };
   }
   async function replanStreamlinedPurchaseDemand(record, { heldDefinitions = [], blockedDefinitions = [], now, stopped } = {}) {
     const scope2 = record.plan.execution?.purchaseScope;
@@ -45007,11 +45146,20 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       const misses = new Set(record.supplyMisses);
       if (!Array.isArray(record.supplyMissEvidence) || record.supplyMissEvidence.length > misses.size || new Set(record.supplyMissEvidence.map((row) => row?.definitionId)).size !== record.supplyMissEvidence.length || record.supplyMissEvidence.some((row) => !misses.has(row?.definitionId) || !integer7(row.cap, 150, 15e6) || !integer7(row.until))) fail11("PURCHASE_JOURNAL_INVALID");
     }
+    const fallbackItems = record.fallbackItems ?? [];
+    if (!Array.isArray(fallbackItems) || fallbackItems.length > 2e3) fail11("PURCHASE_JOURNAL_INVALID");
+    const fallbackDefinitions = /* @__PURE__ */ new Set();
+    for (const row of fallbackItems) {
+      const group = record.route.groups[row?.groupIndex], item2 = row?.item;
+      if (!group || group.source !== "market" || !integer7(row.groupIndex, 0, record.route.groups.length - 1) || !item2 || item2.source !== "market" || item2.id !== null || !integer7(item2.definitionId, 1) || fallbackDefinitions.has(item2.definitionId) || group.items.some((base) => base.definitionId === item2.definitionId) || !integer7(item2.points, 1) || item2.points !== group.item.points || !integer7(item2.rating, 1, 99) || !integer7(item2.price, 150, 15e6) || !integer7(item2.purchaseMaxBuy, item2.price, 15e6) || item2.fallbackAuthorized !== true || !integer7(item2.fallbackFrom, 1) || !group.items.some((base) => base.definitionId === item2.fallbackFrom && base.points === item2.points && base.rating === item2.rating) || !["futgg", "futbin"].includes(item2.quote?.source) || item2.quote.definitionId !== item2.definitionId || item2.quote.price !== item2.price || item2.quote.error || !integer7(item2.quote.fetchedAt) || !integer7(item2.quote.expiresAt, item2.quote.fetchedAt + 1)) fail11("PURCHASE_JOURNAL_INVALID");
+      fallbackDefinitions.add(item2.definitionId);
+    }
     const keys2 = /* @__PURE__ */ new Set(), items = /* @__PURE__ */ new Set();
     let spent = 0;
     for (const entry of record.entries) {
       const group = record.route.groups[entry.groupIndex];
-      if (!group || typeof entry.key !== "string" || keys2.has(entry.key) || !["ready", "waiting", "buy-pending", "bought", "move-pending", "club", "rejected", "consumed", "missing"].includes(entry.state) || !integer7(entry.definitionId, 1) || !group.items.some((i) => i.definitionId === entry.definitionId) || !integer7(entry.groupIndex, 0, record.route.groups.length - 1) || entry.source !== group.source) fail11("PURCHASE_JOURNAL_INVALID");
+      const fallback = fallbackItems.find((row) => row.groupIndex === entry.groupIndex && row.item?.definitionId === entry.definitionId)?.item;
+      if (!group || typeof entry.key !== "string" || keys2.has(entry.key) || !["ready", "waiting", "buy-pending", "bought", "move-pending", "club", "rejected", "consumed", "missing"].includes(entry.state) || !integer7(entry.definitionId, 1) || !group.items.some((i) => i.definitionId === entry.definitionId) && !fallback || !integer7(entry.groupIndex, 0, record.route.groups.length - 1) || entry.source !== group.source) fail11("PURCHASE_JOURNAL_INVALID");
       keys2.add(entry.key);
       if (entry.state === "missing" && (record.schema !== 2 || entry.source !== "inventory")) fail11("PURCHASE_JOURNAL_INVALID");
       if (entry.source === "inventory") {
@@ -45021,7 +45169,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         continue;
       }
       if (["buy-pending", "bought", "move-pending", "club", "consumed", "rejected"].includes(entry.state)) {
-        if (!integer7(entry.itemId, 1) || !integer7(entry.cap, 150, group.items.find((item2) => item2.definitionId === entry.definitionId).purchaseMaxBuy) || !integer7(entry.price, 150, entry.cap) || typeof entry.tradeId !== "string" || !/^[1-9]\d{0,19}$/.test(entry.tradeId) || items.has(entry.itemId)) fail11("PURCHASE_JOURNAL_INVALID");
+        const allowed = group.items.find((item2) => item2.definitionId === entry.definitionId) ?? fallback;
+        if (!allowed || !integer7(entry.itemId, 1) || !integer7(entry.cap, 150, allowed.purchaseMaxBuy) || !integer7(entry.price, 150, entry.cap) || typeof entry.tradeId !== "string" || !/^[1-9]\d{0,19}$/.test(entry.tradeId) || items.has(entry.itemId)) fail11("PURCHASE_JOURNAL_INVALID");
         items.add(entry.itemId);
         if (["bought", "move-pending", "club", "consumed"].includes(entry.state)) spent += entry.price;
       } else if (entry.cap !== null && !integer7(entry.cap, 150, 15e6)) fail11("PURCHASE_JOURNAL_INVALID");
@@ -51862,7 +52011,7 @@ ${detail.join(" \xB7 ")}`;
 
   // src/adapters/browser/fc27-streamlined-catalog.js
   function createFc27StreamlinedCatalog({ gmRequest, now = () => Date.now() }) {
-    const cache = /* @__PURE__ */ new Map(), pending3 = /* @__PURE__ */ new Map();
+    const cache = /* @__PURE__ */ new Map(), pending3 = /* @__PURE__ */ new Map(), ratingCache = /* @__PURE__ */ new Map(), ratingPending = /* @__PURE__ */ new Map();
     const read = (path) => {
       const old = cache.get(path);
       if (old && now() - old.at < 3e5) return Promise.resolve(old.value);
@@ -51896,7 +52045,47 @@ ${detail.join(" \xB7 ")}`;
       pending3.set(path, promise);
       return promise;
     };
-    return Object.freeze({ async load({ challenge, context, policy, check = () => {
+    const discoverRating = async ({ rating, platform = "pc", check = () => {
+    } } = {}) => {
+      if (!integer7(rating, 1, 99) || !["pc", "ps5"].includes(platform)) fail11("CATALOG_FALLBACK_INPUT_INVALID");
+      check();
+      const key2 = `${rating}:${platform}`;
+      const cached = ratingCache.get(key2);
+      if (cached && cached.expiresAt > now()) return [...cached.ids];
+      if (ratingPending.has(key2)) return [...await ratingPending.get(key2)];
+      const promise = new Promise((resolve2, reject) => {
+        const error2 = (code2) => reject(Error(`FC27_STREAMLINED_FALLBACK_${code2}`));
+        if (typeof gmRequest !== "function") return error2("UNAVAILABLE");
+        const url = `https://rest.futnext.com/players/filter?rating=${rating}&platform=${platform === "pc" ? "pc" : "console"}`;
+        gmRequest({
+          method: "GET",
+          url,
+          anonymous: true,
+          timeout: 15e3,
+          onload: (response) => {
+            if (response.finalUrl && response.finalUrl !== url) return error2("REDIRECT");
+            if (response.status !== 200 || typeof response.responseText !== "string" || response.responseText.length > 2e5) return error2("RESPONSE_INVALID");
+            try {
+              const parsed = JSON.parse(response.responseText), values8 = parsed?.ids ?? parsed?.data?.ids;
+              if (!Array.isArray(values8) || values8.length > 500 || !values8.every((value) => integer7(Number(value), 1))) return error2("RESPONSE_INVALID");
+              const ids3 = [...new Set(values8.map(Number))];
+              if (!ids3.length) return error2("EMPTY");
+              ratingCache.set(key2, { ids: ids3, expiresAt: now() + 3e5 });
+              resolve2(ids3);
+            } catch {
+              error2("RESPONSE_INVALID");
+            }
+          },
+          onerror: () => error2("NETWORK"),
+          ontimeout: () => error2("TIMEOUT")
+        });
+      }).finally(() => ratingPending.delete(key2));
+      ratingPending.set(key2, promise);
+      const ids2 = await promise;
+      check();
+      return [...ids2];
+    };
+    return Object.freeze({ discoverRating, async load({ challenge, context, policy, check = () => {
     }, onProgress = () => {
     } }) {
       if (context?.season !== "27" || !integer7(challenge?.setId, 1) || !integer7(challenge.id, 1)) fail11("CATALOG_INPUT_INVALID");
@@ -54490,6 +54679,7 @@ ${detail.join(" \xB7 ")}`;
     createBuyer = createFc27PuzzleBuyAdapter,
     createClubRead = createFc27ClubReadTransport,
     prices = null,
+    candidateCatalog = null,
     onEvent = () => {
     }
   } = {}) {
@@ -54503,6 +54693,186 @@ ${detail.join(" \xB7 ")}`;
       preferredPosition: item2.preferredPosition
     }]));
     const references = new Map(marketItems.map((item2) => [item2.definitionId, item2.price]));
+    const fallbackPools = /* @__PURE__ */ new Map(), fallbackUnavailable = /* @__PURE__ */ new Set(), fallbackAfterReject = /* @__PURE__ */ new Set();
+    const conceptRequest = (criteria) => new Promise((resolve2, reject) => {
+      const service = root.services?.Item;
+      if (typeof service?.searchConceptItems !== "function") return reject(Error("FC27_STREAMLINED_FALLBACK_NATIVE_UNAVAILABLE"));
+      let observable, done = false;
+      const finish = (error2, value) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        try {
+          observable?.unobserve(owner);
+        } catch {
+        }
+        error2 ? reject(error2) : resolve2(value);
+      };
+      const owner = {};
+      const timer = setTimeout(() => finish(Error("FC27_STREAMLINED_FALLBACK_TIMEOUT")), 16e3);
+      try {
+        observable = service.searchConceptItems(criteria);
+        observable.observe(owner, (_sender, reply) => finish(null, reply));
+      } catch {
+        finish(Error("FC27_STREAMLINED_FALLBACK_NATIVE_FAILED"));
+      }
+    });
+    const readFallbackEntities = async (ids2, check) => {
+      if (!Array.isArray(ids2) || !ids2.length || typeof root.UTSearchCriteriaDTO !== "function" || root.SearchType?.PLAYER === void 0 || root.SearchCategory?.ANY === void 0) return /* @__PURE__ */ new Map();
+      const entities = /* @__PURE__ */ new Map();
+      for (let start = 0; start < ids2.length; start += 100) {
+        check();
+        const batch = ids2.slice(start, start + 100), criteria = new root.UTSearchCriteriaDTO();
+        Object.assign(criteria, { type: root.SearchType.PLAYER, category: root.SearchCategory.ANY, defId: batch, count: 250, offset: 0 });
+        const reply = await conceptRequest(criteria);
+        check();
+        if (reply?.success !== true || reply.status !== 200) throw Error("FC27_STREAMLINED_FALLBACK_RESPONSE_INVALID");
+        const rows = (reply.response ?? reply.data)?.items;
+        if (!Array.isArray(rows) || rows.length > 250) throw Error("FC27_STREAMLINED_FALLBACK_RESPONSE_INVALID");
+        for (const entity of rows) {
+          if (!integer7(entity?.definitionId, 1) || !batch.includes(entity.definitionId)) continue;
+          if (entities.has(entity.definitionId)) throw Error("FC27_STREAMLINED_FALLBACK_IDENTITY_CONFLICT");
+          entities.set(entity.definitionId, entity);
+        }
+      }
+      return entities;
+    };
+    const fallbackPlatform = () => /^pc:/i.test(origin.platform) ? "pc" : /^(psn|xbox):/i.test(origin.platform) ? "ps5" : null;
+    const fallbackPool = async (candidate, check) => {
+      if (!candidateCatalog || typeof candidateCatalog.discoverRating !== "function" || !prices) {
+        onEvent({
+          stage: "rating-fallback-unavailable",
+          rating: candidate.rating,
+          points: candidate.points,
+          reason: !candidateCatalog || typeof candidateCatalog.discoverRating !== "function" ? "catalog" : "prices"
+        });
+        return [];
+      }
+      const key2 = `${candidate.rating}:${candidate.points}:${candidate.purchaseMaxBuy}:${candidate.pricePolicy?.source ?? candidate.quote?.source ?? ""}`;
+      if (fallbackPools.has(key2)) return fallbackPools.get(key2);
+      const task = (async () => {
+        const platform = fallbackPlatform();
+        if (!platform) return [];
+        const discovered = await candidateCatalog.discoverRating({ rating: candidate.rating, platform, check });
+        if (!Array.isArray(discovered) || discovered.length > 500) return [];
+        const ids2 = [...new Set(discovered.filter((id16) => integer7(Number(id16), 1)).map(Number))].filter((id16) => id16 !== candidate.definitionId && !marketItems.some((item2) => item2.definitionId === id16));
+        onEvent({
+          stage: "rating-fallback-discovery",
+          rating: candidate.rating,
+          points: candidate.points,
+          candidateCount: ids2.length,
+          source: "rating"
+        });
+        if (!ids2.length) return [];
+        const entities = await readFallbackEntities(ids2, check), eligibleEntities = /* @__PURE__ */ new Map(), projected2 = [];
+        for (const [definitionId, entity] of entities) {
+          const hyper = entity._hyperCosmeticDTOs;
+          if (!isFc27PlayerItem(entity) || entity.concept !== true || entity.upgrades !== null || entity._rating !== candidate.rating || entity.sbsScore !== candidate.points || !integer7(entity._rareflag, 0, 1) || !Array.isArray(entity.cosmetics) || entity.cosmetics.length || !hyper || typeof hyper !== "object" || Array.isArray(hyper) || Object.keys(hyper).length) continue;
+          eligibleEntities.set(`market:${definitionId}`, entity);
+          const item2 = normalizeStreamlinedItem({
+            source: "market",
+            definitionId,
+            points: entity.sbsScore,
+            scoreVerified: true,
+            rating: entity._rating,
+            leagueId: entity.leagueId,
+            nationId: entity.nationId,
+            teamId: entity.teamId,
+            preferredPosition: entity.preferredPosition,
+            special: false,
+            evolution: false,
+            cosmetic: false,
+            academyEnrolled: false,
+            protected: false,
+            name: entity.name ?? entity.lastName ?? null
+          });
+          if (item2) projected2.push(item2);
+        }
+        let filtered;
+        try {
+          const eligibility = createFc27StreamlinedMatcher(root, plan.challenge, eligibleEntities);
+          filtered = filterStreamlinedItems(projected2, { eligibility, policy: plan.policy });
+        } catch {
+          filtered = { status: "blocked", items: [] };
+        }
+        onEvent({
+          stage: "rating-fallback-entity-validation",
+          rating: candidate.rating,
+          points: candidate.points,
+          candidateCount: ids2.length,
+          validatedCount: filtered.status === "observed" ? filtered.items.length : 0,
+          skippedCount: filtered.status === "observed" ? projected2.length - filtered.items.length : projected2.length
+        });
+        if (filtered.status !== "observed" || !filtered.items.length) return [];
+        const rows = filtered.items.map((item2) => {
+          const raw = eligibleEntities.get(`market:${item2.definitionId}`);
+          return {
+            definitionId: item2.definitionId,
+            rating: item2.rating,
+            nationId: raw.nationId,
+            leagueId: raw.leagueId,
+            teamId: raw.teamId,
+            preferredPosition: raw.preferredPosition
+          };
+        });
+        const snapshot = await prices.load(filtered.items.map((item2) => item2.definitionId), {
+          purpose: "purchase",
+          policy: candidate.pricePolicy,
+          rows,
+          isCurrent: () => {
+            check();
+            return true;
+          }
+        });
+        check();
+        const source = candidate.pricePolicy?.source ?? snapshot.policy?.source ?? candidate.quote?.source;
+        const output = [];
+        for (const item2 of filtered.items) {
+          const quote2 = snapshot.references?.[item2.definitionId]?.quotes?.[source];
+          if (!quote2 || quote2.definitionId !== item2.definitionId || quote2.source !== source || quote2.error || !integer7(quote2.price, 150, 15e6) || !integer7(quote2.expiresAt) || quote2.expiresAt <= now()) continue;
+          const authority = galleryReferenceQuote({ [source]: quote2.price }, snapshot.policy ?? candidate.pricePolicy);
+          const maxBuy = purchasePriceCap({
+            maxBuy: authority.maxBuy,
+            approvedCap: candidate.purchaseMaxBuy,
+            priceTiers: root.UTCurrencyInputControl?.PRICE_TIERS
+          });
+          if (!integer7(maxBuy, 150, candidate.purchaseMaxBuy)) continue;
+          players.set(item2.definitionId, {
+            _rating: item2.rating,
+            nationId: item2.nationId,
+            teamId: item2.teamId,
+            leagueId: item2.leagueId,
+            preferredPosition: item2.preferredPosition
+          });
+          references.set(item2.definitionId, quote2.price);
+          output.push({ ...item2, price: quote2.price, purchaseMaxBuy: maxBuy, quote: quote2, pricePolicy: snapshot.policy ?? candidate.pricePolicy });
+        }
+        output.sort((a, b) => a.price - b.price || a.definitionId - b.definitionId);
+        onEvent({
+          stage: "rating-fallback-quote",
+          rating: candidate.rating,
+          points: candidate.points,
+          candidateCount: filtered.items.length,
+          quotedCount: output.length
+        });
+        return output;
+      })();
+      fallbackPools.set(key2, task);
+      try {
+        return await task;
+      } catch (error2) {
+        fallbackPools.delete(key2);
+        if (/^FC27_STREAMLINED_(?:CONTEXT_CHANGED|CHALLENGE_EXPIRED)/.test(error2?.message ?? "")) throw error2;
+        onEvent({
+          stage: "rating-fallback-discovery",
+          rating: candidate.rating,
+          points: candidate.points,
+          candidateCount: 0,
+          reason: /^FC27_[A-Z0-9_]+$/.test(error2?.message) ? error2.message : "FC27_STREAMLINED_FALLBACK_FAILED"
+        });
+        return [];
+      }
+    };
     const initialPage = locateFc27StreamlinedPage(root);
     const loadedEndTime = initialPage ? projectFc27StreamlinedChallenge(initialPage, origin).endTime : null;
     const frozenEndTime = plan.challenge.endTime;
@@ -54729,12 +55099,58 @@ ${detail.join(" \xB7 ")}`;
         cap = purchasePriceCap({ maxBuy: authority.maxBuy, approvedCap: cap, priceTiers: root.UTCurrencyInputControl?.PRICE_TIERS });
         if (cap === null) return { unavailable: true, reason: "FC27_STREAMLINED_PURCHASE_PRICE_UNVERIFIED" };
         references.set(item2.definitionId, quote2.price);
-        const offer = await buyer.find(item2.definitionId, cap);
-        return offer === null ? { unavailable: true, reason: "FC27_STREAMLINED_PURCHASE_NO_SUPPLY", checkedCap: cap } : offer;
+        const preferFallback = fallbackAfterReject.has(item2.definitionId);
+        const offer = preferFallback ? null : await buyer.find(item2.definitionId, cap);
+        const noSupply = offer === null || offer?.unavailable === true && offer.reason === "FC27_STREAMLINED_PURCHASE_NO_SUPPLY";
+        if (!noSupply) return offer;
+        const pool = await fallbackPool(item2, () => assertLiveTarget());
+        for (const alternative of pool) {
+          const alternativeCap = Math.min(cap, alternative.purchaseMaxBuy);
+          if (!integer7(alternativeCap, 150, cap)) continue;
+          const unavailableKey = `${alternative.definitionId}:${alternativeCap}`;
+          if (fallbackUnavailable.has(unavailableKey)) continue;
+          const candidateOffer = await buyer.find(alternative.definitionId, alternativeCap);
+          if (candidateOffer === null) {
+            fallbackUnavailable.add(unavailableKey);
+            continue;
+          }
+          if (candidateOffer.unavailable) continue;
+          onEvent({
+            stage: "rating-fallback-selected",
+            definitionId: candidateOffer.definitionId,
+            fallbackFrom: item2.definitionId,
+            rating: item2.rating,
+            points: item2.points,
+            price: candidateOffer.price,
+            approvedCap: alternativeCap
+          });
+          return {
+            ...candidateOffer,
+            fallbackFrom: item2.definitionId,
+            fallbackAuthorized: true,
+            rating: alternative.rating,
+            points: alternative.points,
+            pricePolicy: alternative.pricePolicy,
+            fallbackItem: { ...alternative, fallbackFrom: item2.definitionId, fallbackAuthorized: true }
+          };
+        }
+        if (preferFallback) {
+          const retry = await buyer.find(item2.definitionId, cap);
+          if (retry !== null) return retry;
+        }
+        return {
+          unavailable: true,
+          reason: "FC27_STREAMLINED_PURCHASE_NO_SUPPLY",
+          checkedCap: cap,
+          fallbackChecked: pool.length > 0
+        };
       },
       async buy(entry) {
         assertLiveTarget();
-        return buyer.buy(entry);
+        const result = await buyer.buy(entry);
+        if (result?.status === "rejected") fallbackAfterReject.add(entry.definitionId);
+        else if (result?.status === "bought") fallbackAfterReject.delete(entry.definitionId);
+        return result;
       },
       async locate(entry) {
         return buyer.locate(entry);
@@ -55050,6 +55466,7 @@ ${detail.join(" \xB7 ")}`;
             submittedScore: plan.challenge.submittedScore,
             consumedIds: [],
             fulfilled: route.groups.map(() => 0),
+            fallbackItems: [],
             contribution: null,
             completed: false,
             entries: inventoryEntries
@@ -55240,7 +55657,8 @@ ${detail.join(" \xB7 ")}`;
                 break;
               }
               const previous = record.entries.find((e) => e.itemId === offer.itemId || e.tradeId === offer.tradeId);
-              const mismatch2 = offer.definitionId !== candidate.definitionId ? "definition" : !integer7(offer.price, 150, cap) ? "price" : !integer7(offer.itemId, 1) ? "item" : typeof offer.tradeId !== "string" || !/^[1-9]\d{0,19}$/.test(offer.tradeId) ? "trade" : previous && (previous.definitionId !== offer.definitionId || previous.itemId !== offer.itemId || previous.tradeId !== offer.tradeId || !["rejected", "consumed"].includes(previous.state)) ? "record-identity" : null;
+              const fallback = offer.fallbackAuthorized === true && offer.fallbackFrom === candidate.definitionId && offer.definitionId !== candidate.definitionId && offer.rating === candidate.rating && offer.points === candidate.points;
+              const mismatch2 = offer.definitionId !== candidate.definitionId && !fallback ? "definition" : !integer7(offer.price, 150, cap) ? "price" : !integer7(offer.itemId, 1) ? "item" : typeof offer.tradeId !== "string" || !/^[1-9]\d{0,19}$/.test(offer.tradeId) ? "trade" : previous && (previous.definitionId !== offer.definitionId || previous.itemId !== offer.itemId || previous.tradeId !== offer.tradeId || !["rejected", "consumed"].includes(previous.state)) ? "record-identity" : null;
               if (mismatch2) {
                 const error2 = new Error("FC27_STREAMLINED_PURCHASE_OFFER_CHANGED");
                 error2.offerMismatch = mismatch2;
@@ -55254,8 +55672,21 @@ ${detail.join(" \xB7 ")}`;
                 });
                 continue;
               }
+              if (fallback) {
+                const fallbackItem = offer.fallbackItem;
+                if (!fallbackItem || fallbackItem.source !== "market" || fallbackItem.definitionId !== offer.definitionId || fallbackItem.points !== candidate.points || fallbackItem.purchaseMaxBuy < offer.price || fallbackItem.fallbackFrom !== candidate.definitionId) {
+                  const error2 = new Error("FC27_STREAMLINED_PURCHASE_OFFER_CHANGED");
+                  error2.offerMismatch = "fallback";
+                  throw error2;
+                }
+                record.fallbackItems ??= [];
+                if (!record.fallbackItems.some((row) => row.groupIndex === slot.groupIndex && row.item?.definitionId === fallbackItem.definitionId)) {
+                  record.fallbackItems.push({ groupIndex: slot.groupIndex, item: structuredClone(fallbackItem) });
+                }
+              }
               const index = record.entries.length;
               record.entries.push({ ...offer, source: "market", key: `${record.operationId}:${index}`, groupIndex: slot.groupIndex, cap, state: "buy-pending" });
+              attempted.add(offer.definitionId);
               await save();
               report("buying");
               if (stopped || now() >= approval.expiresAt) {
@@ -55443,6 +55874,7 @@ ${detail.join(" \xB7 ")}`;
     createMaintenance = createFc27StreamlinedPageMaintenance,
     createProvider = createFc27StreamlinedProvider,
     createPurchaseAdapter = createFc27StreamlinedPurchaseAdapter,
+    candidateCatalog = null,
     localOnly = false
   } = {}) {
     if (!localOnly) {
@@ -55644,6 +56076,7 @@ ${detail.join(" \xB7 ")}`;
         set,
         now,
         prices,
+        candidateCatalog,
         contributionAdapter: contribution,
         onEvent: (row) => {
           try {
@@ -55991,7 +56424,7 @@ ${detail.join(" \xB7 ")}`;
     lockManager: unsafeWindow.navigator.locks,
     liveEnabled: true
   };
-  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.140" });
+  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.141" });
   var bootFailures = [];
   var safeBoot = (label, action, fallback = null) => {
     try {
@@ -56462,8 +56895,8 @@ ${detail.join(" \xB7 ")}`;
   var acceptancePanel = safeBoot("acceptance-panel", () => mountFc27AcceptancePanel({
     document: unsafeWindow.document,
     hostId: "fcat-fc27-production",
-    title: `FC Automation Tool ${"27.0.140"}`,
-    version: "27.0.140",
+    title: `FC Automation Tool ${"27.0.141"}`,
+    version: "27.0.141",
     liveEnabled: dependencies.liveEnabled,
     galleryCatalog,
     galleryAccountScope: galleryProgress.scope,
@@ -56569,6 +57002,7 @@ ${detail.join(" \xB7 ")}`;
     refreshPrices: (ids2, options) => publicPrices.load(ids2, options),
     foregroundProgress: foregroundPurchaseProgress
   }));
+  var streamlinedCatalog = createFc27StreamlinedCatalog({ gmRequest: GM_xmlhttpRequest });
   var streamlinedSession = createFc27StreamlinedSession({
     inspect: () => {
       const page = locateFc27StreamlinedPage(unsafeWindow);
@@ -56591,7 +57025,7 @@ ${detail.join(" \xB7 ")}`;
     },
     refreshSquad: (check) => refreshFc27StreamlinedSquad(unsafeWindow, check),
     readMarketCandidates: createFc27StreamlinedMarket(unsafeWindow, {
-      catalog: createFc27StreamlinedCatalog({ gmRequest: GM_xmlhttpRequest }),
+      catalog: streamlinedCatalog,
       prices: publicPrices,
       diagnosticLog
     }),
@@ -56614,7 +57048,8 @@ ${detail.join(" \xB7 ")}`;
       prices: publicPrices,
       diagnosticLog,
       lockManager: unsafeWindow.navigator.locks,
-      canWrite: () => true
+      canWrite: () => true,
+      candidateCatalog: streamlinedCatalog
     })
   });
   var streamlinedPanel = safeBoot("streamlined-panel", () => mountFc27StreamlinedPanel({

@@ -196,12 +196,32 @@ export function validateStreamlinedPurchase(record, context) {
         || record.supplyMissEvidence.some(row => !misses.has(row?.definitionId)
           || !integer(row.cap, 150, 15000000) || !integer(row.until))) fail('PURCHASE_JOURNAL_INVALID');
   }
+  const fallbackItems = record.fallbackItems ?? [];
+  if (!Array.isArray(fallbackItems) || fallbackItems.length > 2000) fail('PURCHASE_JOURNAL_INVALID');
+  const fallbackDefinitions = new Set();
+  for (const row of fallbackItems) {
+    const group = record.route.groups[row?.groupIndex], item = row?.item;
+    if (!group || group.source !== 'market' || !integer(row.groupIndex, 0, record.route.groups.length - 1)
+        || !item || item.source !== 'market' || item.id !== null || !integer(item.definitionId, 1)
+        || fallbackDefinitions.has(item.definitionId) || group.items.some(base => base.definitionId === item.definitionId)
+        || !integer(item.points, 1) || item.points !== group.item.points || !integer(item.rating, 1, 99)
+        || !integer(item.price, 150, 15000000) || !integer(item.purchaseMaxBuy, item.price, 15000000)
+        || item.fallbackAuthorized !== true || !integer(item.fallbackFrom, 1)
+        || !group.items.some(base => base.definitionId === item.fallbackFrom && base.points === item.points
+          && base.rating === item.rating)
+        || !['futgg', 'futbin'].includes(item.quote?.source) || item.quote.definitionId !== item.definitionId
+        || item.quote.price !== item.price || item.quote.error || !integer(item.quote.fetchedAt)
+        || !integer(item.quote.expiresAt, item.quote.fetchedAt + 1)) fail('PURCHASE_JOURNAL_INVALID');
+    fallbackDefinitions.add(item.definitionId);
+  }
   const keys = new Set(), items = new Set(); let spent = 0;
   for (const entry of record.entries) {
     const group = record.route.groups[entry.groupIndex];
+    const fallback = fallbackItems.find(row => row.groupIndex === entry.groupIndex
+      && row.item?.definitionId === entry.definitionId)?.item;
     if (!group || typeof entry.key !== 'string' || keys.has(entry.key)
         || !['ready', 'waiting', 'buy-pending', 'bought', 'move-pending', 'club', 'rejected', 'consumed', 'missing'].includes(entry.state)
-        || !integer(entry.definitionId, 1) || !group.items.some(i => i.definitionId === entry.definitionId)
+        || !integer(entry.definitionId, 1) || !group.items.some(i => i.definitionId === entry.definitionId) && !fallback
         || !integer(entry.groupIndex, 0, record.route.groups.length - 1)
         || entry.source !== group.source) fail('PURCHASE_JOURNAL_INVALID');
     keys.add(entry.key);
@@ -215,7 +235,8 @@ export function validateStreamlinedPurchase(record, context) {
       items.add(entry.itemId); continue;
     }
     if (['buy-pending', 'bought', 'move-pending', 'club', 'consumed', 'rejected'].includes(entry.state)) {
-      if (!integer(entry.itemId, 1) || !integer(entry.cap, 150, group.items.find(item => item.definitionId === entry.definitionId).purchaseMaxBuy)
+      const allowed = group.items.find(item => item.definitionId === entry.definitionId) ?? fallback;
+      if (!allowed || !integer(entry.itemId, 1) || !integer(entry.cap, 150, allowed.purchaseMaxBuy)
           || !integer(entry.price, 150, entry.cap) || typeof entry.tradeId !== 'string'
           || !/^[1-9]\d{0,19}$/.test(entry.tradeId) || items.has(entry.itemId)) fail('PURCHASE_JOURNAL_INVALID');
       items.add(entry.itemId);

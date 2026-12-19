@@ -7,9 +7,10 @@ import { createFc27TransactionPersistence } from './fc27-transaction-persistence
 import { createTraditionalTransaction } from '../../fc27/traditional-transaction.js';
 import { traditionalJournalScope, isTerminalTraditionalJournal, assessTraditionalRecovery } from '../../fc27/traditional-journal.js';
 import { inspectFc27VerifiedPuzzlePlan } from '../ea/fc27-puzzle-verify.js';
+import { ensureFc27PuzzleInventory } from '../ea/fc27-puzzle-inventory.js';
 import { inspectFc27PuzzlePlan, readFc27PuzzleClubLinks, readFc27PuzzleChemistry } from '../ea/fc27-puzzle-read.js';
 import { readFc27PuzzlePage, readFc27PuzzlePageSnapshot, readFc27CurrentPuzzleChallenge } from '../ea/fc27-puzzle-page.js';
-import { previewFc27PuzzleSquadCooperatively } from '../../fc27/puzzle-preview.js';
+import { previewFc27PuzzleSquadCooperatively, selectedQualityCounts as countSelectedQualities } from '../../fc27/puzzle-preview.js';
 import { DEFAULT_PUZZLE_MAX_RATING } from '../../fc27/puzzle-material-policy.js';
 import { isFc27TotwRatingOnly, parseFc27SbcRequirements, requiresFc27SingleTotw } from '../../fc27/sbc-requirements.js';
 import { readFc27PuzzlePolicy } from '../ea/fc27-fsu-read.js';
@@ -335,17 +336,34 @@ export function createFc27AcceptanceSession({ root, gmGetValue, gmSetValue, gmLi
       return null;
     } finally { adapter.cancel(); }
   };
-  const preparePuzzle = async ({ setId, challengeId } = {}, assertTarget = () => true, progress = () => {}, nativeOnly = false) => {
+  const preparePuzzle = async ({ setId, challengeId } = {}, assertTarget = () => true, progress = () => {}, nativeOnly = false, inventoryEvidence = {}) => {
       invalidate();
       assertTarget();
+      let expectedClubCount;
       const available = await persistence.exclusive(scope, async () => {
         const record = await persistence.journal.read(scope);
         if (record && !isTerminalTraditionalJournal(record)) throw new Error('FC27_RECOVERY_REQUIRED');
         if ((await puzzlePersistence.journal.read(scope, { setId, challengeId }))?.phase === 'save-pending') throw new Error('FC27_PUZZLE_FILL_RECOVERY_REQUIRED');
         if (Number.isSafeInteger(challengeId) && await readFc27ConceptPending(gmGetValue, scope, { setId, challengeId }) !== null) throw new Error('FC27_CONCEPT_RECOVERY_REQUIRED');
+        if (nativeOnly) {
+          const target = { setId, challengeId };
+          const before = readFc27PuzzlePageSnapshot(root, target);
+          if (before?.challenge.status === 'IN_PROGRESS' && before.layout.squadEmpty === true) {
+            const check = () => {
+              assertTarget(); unchanged();
+              const latest = readFc27PuzzlePageSnapshot(root, target);
+              if (!latest || latest.challenge.status !== 'IN_PROGRESS') throw Error('FC27_PUZZLE_FILL_TARGET_CHANGED');
+              if (!latest.layout.squadEmpty) throw Error('FC27_PUZZLE_EXISTING_SQUAD_BLOCKED');
+              if (JSON.stringify(latest.challenge.requirements) !== JSON.stringify(before.challenge.requirements)
+                  || JSON.stringify(latest.layout) !== JSON.stringify(before.layout)) throw Error('FC27_PUZZLE_FILL_INPUTS_CHANGED');
+            };
+            expectedClubCount = await ensureFc27PuzzleInventory(root, { check, progress, evidence: inventoryEvidence });
+          }
+        }
         return true;
       });
       if (available !== true) return blocked('FC27_EXCLUSIVE_ACCESS_UNAVAILABLE');
+      assertTarget(); unchanged();
       // The native SBC detail panel already owns the exact Challenge and its
       // current squad. Reuse that local projection for the one-click action;
       // a second Set catalog GET is both redundant and prone to EA 429.
@@ -392,7 +410,7 @@ export function createFc27AcceptanceSession({ root, gmGetValue, gmSetValue, gmLi
       const excludedItemIds = pageSnapshot?.layout?.squadEmpty === true ? [...reservations.itemIds] : [];
       const excludedDefinitionIds = pageSnapshot?.layout?.squadEmpty === true ? [...reservations.definitionIds] : [];
       const puzzleOptions = { setId, challengeId: candidates[0].id, maxRating: requestedMaxRating,
-        catalog, layout: pageSnapshot?.layout, excludedItemIds, excludedDefinitionIds };
+        catalog, layout: pageSnapshot?.layout, excludedItemIds, excludedDefinitionIds, expectedClubCount };
       const report = nativeOnly ? await inspectFc27PuzzlePlan(root, puzzleOptions, async inputs => {
         let preview = await previewFc27PuzzleSquadCooperatively({ ...inputs,
           onProgress: value => progress({ ...value, stage: 'planning' }) }, { assertCurrent: () => { assertTarget(); unchanged(); } });
@@ -443,25 +461,20 @@ export function createFc27AcceptanceSession({ root, gmGetValue, gmSetValue, gmLi
           privateData.procurementSummary = { status: purchaseSuggestion.status, reason: purchaseSuggestion.reason,
             requests: purchaseSuggestion.requests, cacheHits: purchaseSuggestion.cacheHits,
             diagnostics: { ...purchaseSuggestion.diagnostics } };
+          const best = purchaseSuggestion.plans?.[0];
+          try {
+            if (best) Object.assign(privateData.procurementSummary, {
+              purchaseCount: best.purchaseCount, ownedCount: best.selectedOwned?.length,
+              estimatedCost: best.estimatedCost, materialValue: best.materialValue ?? null,
+              inventoryValue: best.inventoryValue ?? null, valueReason: best.valueReason });
+          } catch { /* Optional diagnostics cannot change the selected squad. */ }
+          const valueScope = {
+            valueCoverageComplete: purchaseSuggestion.diagnostics?.scopeTruncated !== true,
+            ...(purchaseSuggestion.diagnostics?.scopeTruncated === true
+              ? { unpricedOwnedCount: purchaseSuggestion.diagnostics?.unknownCount ?? null,
+                valueReason: 'FC27_PUZZLE_VALUE_SCOPE_TRUNCATED' } : {}),
+          };
           if (compareOwnedCost) {
-            const best = purchaseSuggestion.plans?.[0];
-            // A retained owned baseline still needs the comparison outcome.
-            // Keep only the existing aggregate diagnostic contract, never the
-            // rejected private plan or an implicit purchase authorization.
-            try {
-              privateData.procurementSummary = { status: purchaseSuggestion.status, reason: purchaseSuggestion.reason,
-                requests: purchaseSuggestion.requests, cacheHits: purchaseSuggestion.cacheHits,
-                diagnostics: { ...purchaseSuggestion.diagnostics },
-                ...(best ? { purchaseCount: best.purchaseCount, ownedCount: best.selectedOwned?.length,
-                  estimatedCost: best.estimatedCost, materialValue: best.materialValue ?? null,
-                  inventoryValue: best.inventoryValue ?? null, valueReason: best.valueReason } : {}) };
-            } catch { /* Optional diagnostics cannot change the selected squad. */ }
-            const valueScope = {
-              valueCoverageComplete: purchaseSuggestion.diagnostics?.scopeTruncated !== true,
-              ...(purchaseSuggestion.diagnostics?.scopeTruncated === true
-                ? { unpricedOwnedCount: purchaseSuggestion.diagnostics?.unknownCount ?? null,
-                  valueReason: 'FC27_PUZZLE_VALUE_SCOPE_TRUNCATED' } : {}),
-            };
             const baseline = purchaseSuggestion.ownedBaseline ?? {
               materialValue: preview.materialValue, priceSource: preview.priceSource, valueExpiresAt: preview.valueExpiresAt,
             };
@@ -504,45 +517,48 @@ export function createFc27AcceptanceSession({ root, gmGetValue, gmSetValue, gmLi
               privateData.preview = preview;
               return preview;
             }
-            if (best.purchaseCount === 0) {
-              preview = { ...preview, selected: best.selectedOwned, teamFacts: best.teamFacts,
-                materialValue: best.materialValue, inventoryValue: best.inventoryValue,
-                ...valueScope, priceSource: baseline.priceSource,
-                valueExpiresAt: best.valueExpiresAt ?? purchaseSuggestion.valueExpiresAt ?? null };
-              privateData.preview = preview;
-              return preview;
+          }
+          // Joint refinement can replace the last concept even when the initial
+          // inventory search failed. Rebuild the preview for the ordinary fill
+          // transaction; it must verify every slot and fresh item before saving.
+          if (purchaseSuggestion.status === 'suggested' && best?.purchaseCount === 0) {
+            const required = inputs.challenge.slotCount - inputs.challenge.brickIndices.length;
+            if (!Array.isArray(best.purchases) || best.purchases.length !== 0
+                || !Array.isArray(best.selectedOwned) || best.selectedOwned.length !== required) {
+              return blocked('FC27_PUZZLE_FILL_PLAN_UNVERIFIED');
             }
+            privateData.preview = { ...preview, status: 'preview', reason: 'READ_ONLY_PLAN', liveExecutionEnabled: false,
+              setId: inputs.challenge.setId, challengeId: inputs.challenge.id, required, deficits: [],
+              selected: best.selectedOwned, selectedQualityCounts: countSelectedQualities(best.selectedOwned),
+              teamFacts: best.teamFacts, materialValue: best.materialValue ?? null, inventoryValue: best.inventoryValue ?? null,
+              ...valueScope, valueReason: best.valueReason ?? valueScope.valueReason,
+              priceSource: purchaseSuggestion.diagnostics?.priceSource,
+              valueExpiresAt: best.valueExpiresAt ?? purchaseSuggestion.valueExpiresAt ?? null };
+            return privateData.preview;
           }
           for (const plan of purchaseSuggestion.plans ?? []) for (const item of plan.purchases) {
             const name = readFc27MarketPlayerName(root, item.definitionId);
             if (name) item.displayName = name;
           }
-          if (purchaseSuggestion.status === 'suggested' && purchaseSuggestion.plans?.length) {
+          if (purchaseSuggestion.status === 'suggested' && best) {
             // Preserve bounded public/aggregate evidence across concept save;
             // the transaction result intentionally omits the private plan.
             try {
-              const plan = purchaseSuggestion.plans[0];
-              privateData.procurementSummary = { status: purchaseSuggestion.status, reason: purchaseSuggestion.reason,
-                requests: purchaseSuggestion.requests, cacheHits: purchaseSuggestion.cacheHits,
-                diagnostics: { ...purchaseSuggestion.diagnostics }, purchaseCount: plan.purchaseCount,
-                ownedCount: plan.selectedOwned.length, estimatedCost: plan.estimatedCost,
-                teamRating: totw ? plan.teamFacts?.teamRating : undefined,
-                materialValue: plan.materialValue ?? null, inventoryValue: plan.inventoryValue ?? null,
-                valueReason: plan.valueReason,
-                cards: plan.purchases.slice(0, 11).map(item => ({ definitionId: item.definitionId, rating: item.rating,
-                  referencePrice: item.estimatedUnitPrice ?? item.observedBuyNow, source: item.priceSource ?? 'ea-visible-buy-now' })) };
+              if (totw) privateData.procurementSummary.teamRating = best.teamFacts?.teamRating;
+              privateData.procurementSummary.cards = best.purchases.slice(0, 11).map(item => ({
+                definitionId: item.definitionId, rating: item.rating, referencePrice: item.estimatedUnitPrice ?? item.observedBuyNow,
+                source: item.priceSource ?? 'ea-visible-buy-now' }));
             } catch { /* Optional diagnostics cannot block a fill. */ }
             assertTarget(); progress('validating');
             armed = true;
             try {
-              const result = await conceptSession(assertTarget, purchaseSettings).save(inputs, purchaseSuggestion.plans[0]);
+              const result = await conceptSession(assertTarget, purchaseSettings).save(inputs, best);
               privateData.conceptResult = totw && result.status === 'concept-filled'
                 ? { ...result, needsTotwPurchase: !keepOwnedTotw, keptOwnedTotw: keepOwnedTotw,
-                  teamRating: purchaseSuggestion.plans[0].teamFacts?.teamRating } : result;
+                  teamRating: best.teamFacts?.teamRating } : result;
               if (result?.status === 'concept-filled') {
                 try {
-                  await rememberPuzzleReservations({ setId, challengeId: candidates[0].id },
-                    purchaseSuggestion.plans[0].selectedOwned ?? []);
+                  await rememberPuzzleReservations({ setId, challengeId: candidates[0].id }, best.selectedOwned ?? []);
                 } catch { /* Reservation is advisory and cannot change a confirmed save. */ }
               }
               return { ...preview, purchaseSuggestion, status: result.status, reason: result.reason };
@@ -980,7 +996,8 @@ export function createFc27AcceptanceSession({ root, gmGetValue, gmSetValue, gmLi
         // evidence, not its permission to restore; pending saves still recover.
         if (result?.status === 'reset') result = null;
         if (!result) {
-          const preview = await preparePuzzle(target, assertTarget, progress, true);
+          log.inventoryCheck = {};
+          const preview = await preparePuzzle(target, assertTarget, progress, true, log.inventoryCheck);
           log.preview = preview;
           log.catalogSource = preview.catalogSource ?? 'unknown';
           if (preview.fillReady !== true) result = preview.status === 'preview'
@@ -1017,6 +1034,9 @@ export function createFc27AcceptanceSession({ root, gmGetValue, gmSetValue, gmLi
       // copy the private journal, raw inventory, account scope or credentials.
       try {
         const searchEvidence = log.preview ?? {};
+        if (log.inventoryCheck?.status) await diagnosticLog?.record?.({ area: 'puzzle',
+          event: log.inventoryCheck.phase ?? 'inventory-wait', setId: target.setId, challengeId: target.challengeId,
+          ...log.inventoryCheck });
         // The EA inspection report nests the detached solver result under
         // `plan`; reading the outer report dropped every search-phase count.
         const search = searchEvidence.plan?.search ?? searchEvidence.search ?? {};
@@ -1031,6 +1051,7 @@ export function createFc27AcceptanceSession({ root, gmGetValue, gmSetValue, gmLi
           mismatch: result?.mismatch,
           safeCandidates: result?.plan?.safeCandidates ?? result?.safeCandidates ?? searchEvidence.safeCandidates,
           inventoryCount: searchEvidence.inventory?.cachedPlayers,
+          inventoryStorageCount: searchEvidence.inventory?.cachedStoragePlayers,
           filteredInventoryCount: searchEvidence.plan?.excluded ?? searchEvidence.excluded,
           squadEmpty: searchEvidence.layout?.squadEmpty,
           bronzeCandidates: qualityCounts.bronze, silverCandidates: qualityCounts.silver,

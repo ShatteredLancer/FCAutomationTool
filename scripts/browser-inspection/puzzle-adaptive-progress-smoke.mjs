@@ -7,6 +7,7 @@ export async function exercisePuzzleAdaptiveProgress(context) {
   const bundle = await build({ absWorkingDir: root, stdin: { resolveDir: root, contents: `
     export { puzzleBudgetFixture } from './tests/helpers/fc27-puzzle-budget-fixture.js';
     export { mountFc27PuzzleNativeButton } from './src/adapters/browser/fc27-puzzle-native-button.js';
+    export { ensureFc27PuzzleInventory } from './src/adapters/ea/fc27-puzzle-inventory.js';
     export { createFc27PuzzleSearchBudget } from './src/fc27/puzzle-preview.js';
     export { suggestFc27PuzzleJointPurchasesCooperatively } from './src/fc27/puzzle-procurement.js';
   ` }, bundle: true, write: false, format: 'iife', globalName: 'BudgetFixture', target: 'chrome120' });
@@ -106,6 +107,35 @@ export async function exercisePuzzleAdaptiveProgress(context) {
       { current: false, saves: 0 });
     assert.equal(await page.locator('#fcat-fc27-puzzle-cancel').count(), 0);
     assert.equal(await page.locator('#fcat-fc27-puzzle-native').count(), 0);
+    // A delayed FSU load must not disable cancellation or revive the solve.
+    await page.evaluate(() => {
+      const anchor = globalThis.document.getElementById('anchor');
+      const state = globalThis.clubCheck = { calls: 0, plans: 0 };
+      const root = { ItemType: { PLAYER: 'player' }, info: { base: { year: 27, initialized: true,
+        state: true, clubCache: { status: 'ready', expected: 864 } } },
+        repositories: { Item: { club: { items: Array.from({ length: 23 }, () => ({ type: 'player' })) } } },
+        events: { reloadPlayers: () => ++state.calls === 1 ? new Promise(resolve => { state.finish = resolve; }) : false } };
+      const api = globalThis.BudgetFixture;
+      api.mountFc27PuzzleNativeButton({ document: globalThis.document, readTarget: () => ({ setId: 296, challengeId: 409, anchor }),
+        onFill: async (_target, { isCurrent, onProgress }) => {
+          try {
+            await api.ensureFc27PuzzleInventory(root, { progress: onProgress, evidence: {},
+              check: () => { if (!isCurrent()) throw Error('cancelled'); } });
+            state.plans++;
+          } catch (error) { return { status: 'blocked', reason: error.message }; }
+        } });
+    });
+    const fill = page.locator('#fcat-fc27-puzzle-native');
+    const status = page.locator('#fcat-fc27-puzzle-status');
+    await fill.click();
+    assert.match(await status.innerText(), /重载.*23.*864/);
+    await page.locator('#fcat-fc27-puzzle-cancel').click();
+    await status.filter({ hasText: '已取消计算' }).waitFor({ timeout: 3000 });
+    await page.evaluate(() => globalThis.clubCheck.finish(true));
+    await fill.click();
+    await status.filter({ hasText: 'Reload Data' }).waitFor({ timeout: 3000 });
+    assert.deepEqual(await page.evaluate(() => [globalThis.clubCheck.calls, globalThis.clubCheck.plans]), [2, 0]);
+    assert.equal(requests, 0);
     console.log(`Puzzle adaptive browser passed: cancelled at ${evidence.nodes} nodes after stage 100k; ${evidence.frames} frames, ${evidence.ticks} timer ticks; zero saves/requests; validation sealed.`);
   } finally { await page.close(); }
 }

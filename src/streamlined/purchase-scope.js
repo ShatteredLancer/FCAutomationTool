@@ -48,14 +48,16 @@ export function initialStreamlinedPurchaseDemand(plan, route) {
 }
 
 export function streamlinedDemandRoute(record) {
-  if (!record.demand) return record.route;
   const missing = new Set(record.entries.filter(entry => entry.state === 'missing').map(entry => entry.itemId));
-  return { ...record.route, groups: record.route.groups.map((group, index) => ({
-    ...group, quantity: record.demand[index],
+  const fallbacks = new Map((record.fallbackItems ?? []).map(row => [row.groupIndex, row.item]));
+  const groups = record.route.groups.map((group, index) => ({
+    ...group, ...(record.demand ? { quantity: record.demand[index] } : {}),
+    ...(fallbacks.has(index) ? { items: [...group.items, fallbacks.get(index)] } : {}),
     ...(missing.size && group.source === 'inventory' ? {
       items: group.items.slice(0, group.quantity).filter(item => !missing.has(item.id)),
     } : {}),
-  })) };
+  }));
+  return { ...record.route, groups };
 }
 
 // Reuse the existing economic solver rather than replacing ad's objective with

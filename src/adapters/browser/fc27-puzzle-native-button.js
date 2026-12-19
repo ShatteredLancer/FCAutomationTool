@@ -3,6 +3,13 @@ const progressCount = value => Number.isSafeInteger(value) && value >= 0 ? value
 export const formatFc27PuzzleProgress = progress => {
   if (typeof progress === 'string') return stageText[progress] ?? '正在处理…';
   if (!progress || typeof progress !== 'object') return '正在处理…';
+  if (progress.phase === 'inventory-wait') return '正在等待 FSU 加载库存…';
+  if (progress.phase === 'inventory-check') return '正在核对 Club 球员总数…';
+  if (progress.phase === 'inventory-reload') {
+    const counts = Number.isSafeInteger(progress.requestedCount)
+      ? `（Club 缓存 ${progressCount(progress.inventoryClubCount)} 张，之前记录 ${progressCount(progress.requestedCount)} 张）` : '';
+    return `正在重载 Club 和 SBC Storage${counts}…`;
+  }
   const procurementPhases = { 'repair-seed': '正在寻找补卡起点…', 'query-planning': '正在规划卡池查询…',
     'owned-value-read': '正在估算库存材料价值…', 'owned-value-search': '正在尝试低价库存替换…',
     'catalog-hints': '正在比较其他低价卡群，历史资料仅用于选择查询方向…',
@@ -55,6 +62,9 @@ function materialPolicyText(result) {
   return [`当前 FSU 选材限制：${restrictions.join('；')}。`, ...conflicts].join('\n');
 }
 const resultText = result => {
+  if (result?.reason === 'FC27_PUZZLE_INVENTORY_RELOAD_FAILED') {
+    return '未能确认 Club 库存完整，未补卡或保存阵容。请在 FSU 首页点击 Reload Data（重载数据），加载成功后再点「FCAT 解题填充」。';
+  }
   if (result?.reason === 'FC27_BUY_RECOVERY_REQUIRED') return '购买结果尚待核对，请使用本页批量购买按钮恢复，不会重新购买已成交的卡。';
   if (result?.reason === 'FC27_BUY_DRAFT_ACTIVE') return '此阵容已有确认购买的卡；可继续批量购买剩余概念卡，或在原生页面提交已完成的阵容。';
   if (result?.status === 'concept-filled') {
@@ -72,7 +82,16 @@ const resultText = result => {
     return `补卡建议：${cards}。共 ${plan.purchaseCount} 张，预计新增购卡支出 ${plan.estimatedCost} 金币（不含现有卡市值，不保证全市场最低价）；补卡方案化学 ${plan.teamFacts.chemistry}，本地复核满足全部条件。尚未购买，需批准购买及使用这些卡后重新验阵。`;
   }
   if (result?.status === 'filled' && result.restored === true) return '已恢复之前保存的阵容，未重复保存或提交 SBC。';
-  if (result?.status === 'filled' && result.saved === true) return `阵容已保存，未提交 SBC。${Number.isSafeInteger(result.materialValue) ? `整套库存材料估值 ${result.materialValue} 金币；新增购卡支出 0；已进行有界成本优化。${result.valueCoverageComplete === false ? valueScopeText(result) : '不保证全市场最低价。'}` : result.valueReason ? '材料估值不完整，本次保留原合规方案，未按零估值选材。' : ''}`;
+  if (result?.status === 'filled' && result.saved === true) {
+    const saved = '阵容已保存，未提交 SBC。';
+    if (Number.isSafeInteger(result.materialValue)) {
+      return `${saved}整套库存材料估值 ${result.materialValue} 金币；新增购卡支出 0；已进行有界成本优化。${result.valueCoverageComplete === false ? valueScopeText(result) : '不保证全市场最低价。'}`;
+    }
+    if (result.procurementSummary?.purchaseCount === 0 && result.procurementSummary.diagnostics?.incumbentProvided === false) {
+      return `${saved}全部使用库存卡，新增购卡支出 0 金币。`;
+    }
+    return saved + (result.valueReason ? '材料估值不完整，本次保留原合规方案，未按零估值选材。' : '');
+  }
   if (result?.httpStatus === 429 || result?.reason === 'FC27_CLUB_HTTP_429') return 'EA 请求限流，本次已停止，没有自动重试。';
   if (result?.reason === 'FC27_CATALOG_READ_UNCONFIRMED' || result?.reason === 'FC27_CATALOG_CACHE_UNVERIFIED') {
     return 'SBC 需求记录不可用，请进入目标子阵后使用解题填充。';

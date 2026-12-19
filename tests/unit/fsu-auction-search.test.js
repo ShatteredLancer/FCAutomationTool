@@ -25,6 +25,15 @@ it('does not retry a rate limit, exceed the ceiling or use an unbounded number o
   expect(search).toHaveBeenCalledTimes(1);
 });
 
+it('retries the same price when every returned auction is filtered as stale', async () => {
+  const stale = item(1, 200), fresh = item(2, 200);
+  const search = vi.fn(async () => search.mock.calls.length === 1 ? [stale] : [fresh]);
+  const filtered = await readFsuStyleAuctionPrices({ ...options(search), attempts: 2,
+    filter: card => card !== stale });
+  expect(filtered).toEqual([fresh]);
+  expect(search.mock.calls.flat()).toEqual([200, 200]);
+});
+
 it.each([[650,[350,400,500,550,650]], [800,[350,450,550,650,800]]])('spreads empty searches over the approved %i interval without adding requests', async (ceiling, expected) => {
   const search = vi.fn(async () => []);
   const wait = vi.fn();

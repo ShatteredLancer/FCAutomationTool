@@ -200,6 +200,65 @@ it('does not send a market search with an expired reference', async () => {
   expect(buyer.find).not.toHaveBeenCalled();
 });
 
+it('falls back to a validated ordinary same-rating version when the approved version is empty', async () => {
+  const { f, candidate } = await setup();
+  candidate.pricePolicy = { source: 'futgg', premiumMode: 'fixed', premium: 0, purchaseAttempts: 3,
+    futbinEnabled: false, futbinRefresh: 'cache', readSources: 'futgg', quoteValidityMinutes: 5, listingSource: 'futgg' };
+  f.root.UTCurrencyInputControl = { PRICE_TIERS: [{ min: 0, inc: 50 }] };
+  f.root.SearchType = { PLAYER: 'player' }; f.root.SearchCategory = { ANY: 'any' };
+  f.root.UTSearchCriteriaDTO = class {};
+  const fallbackEntity = { definitionId: 999, type: 'player', concept: true, upgrades: null, _rating: candidate.rating,
+    sbsScore: candidate.points, _rareflag: 0, cosmetics: [], _hyperCosmeticDTOs: {}, leagueId: candidate.leagueId,
+    nationId: candidate.nationId, teamId: candidate.teamId, preferredPosition: candidate.preferredPosition,
+    isPlayer: () => true };
+  f.root.services.Item = { searchConceptItems: () => ({ observe(_owner, callback) {
+    callback(this, { success: true, status: 200, response: { items: [fallbackEntity] } });
+  }, unobserve() {} }) };
+  const buyer = { verifySquad: vi.fn(), find: vi.fn(async definitionId => definitionId === candidate.definitionId ? null
+    : { definitionId, itemId: 7001, tradeId: '8001', price: 200 }) };
+  const prices = { load: vi.fn(async ids => ({ policy: candidate.pricePolicy, references: Object.fromEntries(ids.map(id => [id, {
+    quotes: { futgg: { definitionId: id, source: 'futgg', price: 200, fetchedAt: 1000, expiresAt: 10000 } },
+  }])) })) };
+  const adapter = await createFc27StreamlinedPurchaseAdapter(f.root, { plan: { ...f.plan,
+    route: { groups: [{ source: 'market', quantity: 1, item: candidate, items: [candidate] }] } },
+    persistence: {}, canWrite: () => false, now: () => 1000, createBuyer: async () => buyer, prices,
+    candidateCatalog: { discoverRating: vi.fn(async () => [candidate.definitionId, 999]) } });
+  const offer = await adapter.find(candidate, 250);
+  expect(offer).toMatchObject({ definitionId: 999, fallbackFrom: candidate.definitionId, fallbackAuthorized: true });
+  expect(buyer.find).toHaveBeenNthCalledWith(1, candidate.definitionId, 200);
+  expect(buyer.find).toHaveBeenNthCalledWith(2, 999, 200);
+});
+
+it('enters the same-rating fallback when the native buyer reports an explicit no-supply result', async () => {
+  const { f, candidate } = await setup();
+  candidate.pricePolicy = { source: 'futgg', premiumMode: 'fixed', premium: 0, purchaseAttempts: 3,
+    futbinEnabled: false, futbinRefresh: 'cache', readSources: 'futgg', quoteValidityMinutes: 5, listingSource: 'futgg' };
+  f.root.UTCurrencyInputControl = { PRICE_TIERS: [{ min: 0, inc: 50 }] };
+  f.root.SearchType = { PLAYER: 'player' }; f.root.SearchCategory = { ANY: 'any' };
+  f.root.UTSearchCriteriaDTO = class {};
+  const fallbackEntity = { definitionId: 1000, type: 'player', concept: true, upgrades: null, _rating: candidate.rating,
+    sbsScore: candidate.points, _rareflag: 0, cosmetics: [], _hyperCosmeticDTOs: {}, leagueId: candidate.leagueId,
+    nationId: candidate.nationId, teamId: candidate.teamId, preferredPosition: candidate.preferredPosition,
+    isPlayer: () => true };
+  f.root.services.Item = { searchConceptItems: () => ({ observe(_owner, callback) {
+    callback(this, { success: true, status: 200, response: { items: [fallbackEntity] } });
+  }, unobserve() {} }) };
+  const buyer = { verifySquad: vi.fn(), find: vi.fn(async definitionId => definitionId === candidate.definitionId
+    ? { unavailable: true, reason: 'FC27_STREAMLINED_PURCHASE_NO_SUPPLY' }
+    : { definitionId, itemId: 7002, tradeId: '8002', price: 200 }) };
+  const prices = { load: vi.fn(async ids => ({ policy: candidate.pricePolicy, references: Object.fromEntries(ids.map(id => [id, {
+    quotes: { futgg: { definitionId: id, source: 'futgg', price: 200, fetchedAt: 1000, expiresAt: 10000 } },
+  }])) })) };
+  const adapter = await createFc27StreamlinedPurchaseAdapter(f.root, { plan: { ...f.plan,
+    route: { groups: [{ source: 'market', quantity: 1, item: candidate, items: [candidate] }] } },
+    persistence: {}, canWrite: () => false, now: () => 1000, createBuyer: async () => buyer, prices,
+    candidateCatalog: { discoverRating: vi.fn(async () => [candidate.definitionId, 1000]) } });
+  const offer = await adapter.find(candidate, 250);
+  expect(offer).toMatchObject({ definitionId: 1000, fallbackFrom: candidate.definitionId, fallbackAuthorized: true });
+  expect(buyer.find).toHaveBeenNthCalledWith(1, candidate.definitionId, 200);
+  expect(buyer.find).toHaveBeenNthCalledWith(2, 1000, 200);
+});
+
 it('opts into excluding only same-version settled auctions while retaining unresolved and contradictory identities', async () => {
   const createBuyer = vi.fn(async () => ({ verifySquad: vi.fn(), find: vi.fn() }));
   await setup({ createBuyer });

@@ -46,7 +46,9 @@ export function executionRuntime() {
         retry: this.doRetry, reauth: this.doReauth });
       if (state.timeout) return;
       let response;
-      if (this.url.endsWith('/club')) response = ok({ itemData: state.clubPages?.[this.requestBody?.start] ?? (state.filterClubQueries && this.requestBody?.defId
+      if (this.url.endsWith('/club/stats/club') && state.clubTotal !== undefined)
+        response = ok({ stat: [{ type: 'players', typeValue: state.clubTotal }] });
+      else if (this.url.endsWith('/club')) response = ok({ itemData: state.clubPages?.[this.requestBody?.start] ?? (state.filterClubQueries && this.requestBody?.defId
         ? state.clubQueryMode === 'bulk-extra'
           ? state.players
           : state.players.filter(item => this.requestBody.defId.split(',').map(Number).includes(item.resourceId)) : state.players) });

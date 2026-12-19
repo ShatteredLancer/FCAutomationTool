@@ -44,7 +44,8 @@ function nextSpreadPrice(initial, ceiling, attempts, nextIndex, current, priceTi
 }
 
 export async function readFsuStyleAuctionPrices({ search, above, below, initial, ceiling = Infinity, attempts = 5,
-  wait = async () => {}, onResults = () => {}, onSearchFailure = () => {}, spreadCeiling = false, priceTiers = null }) {
+  wait = async () => {}, onResults = () => {}, onSearchFailure = () => {}, spreadCeiling = false, priceTiers = null,
+  filter = null, onFiltered = () => {} }) {
   if (!Number.isSafeInteger(attempts) || attempts <= 0) return [];
   const attemptLimit = attempts;
   const boundedInitial = Math.min(initial, ceiling);
@@ -58,9 +59,23 @@ export async function readFsuStyleAuctionPrices({ search, above, below, initial,
     const reply = Array.isArray(response) ? { success: true, data: { items: response } } : response;
     if (!reply.success) { onSearchFailure(reply); break; }
     onResults();
-    const page = reply.data.items;
-    items = items.concat(page);
-    queried.add(price);
+    const page = Array.isArray(reply.data?.items) ? reply.data.items : [];
+    const accepted = typeof filter === 'function' ? page.filter(filter) : page;
+    if (accepted.length !== page.length) {
+      onFiltered({ count: accepted.length, skippedCount: page.length - accepted.length });
+    }
+    items = items.concat(accepted);
+    // A page containing only already-consumed/rejected auctions is not proof
+    // that the price has no supply.  EA can return the same stale auction after
+    // the local Journal has settled it.  Keep the price eligible for another
+    // bounded search so the caller can see a fresh auction (or enter its
+    // same-rating fallback) instead of pausing immediately.
+    const allRejected = page.length > 0 && accepted.length === 0 && typeof filter === 'function';
+    if (!allRejected) queried.add(price);
+    if (allRejected) {
+      if (attempts > 0) await wait(0.2, 0.5);
+      continue;
+    }
     if (!page.length) {
       price = spreadActive
         ? nextSpreadPrice(boundedInitial, ceiling, attemptLimit, queried.size, price, priceTiers, above)

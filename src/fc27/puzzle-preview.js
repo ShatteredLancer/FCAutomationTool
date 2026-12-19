@@ -101,7 +101,7 @@ const objectiveValueOf = (plan, objective = 'additional-coins') => objective ===
   ? Number.isFinite(plan?.materialValue) ? plan.materialValue : Infinity
   : Number.isFinite(plan?.estimatedCost) ? plan.estimatedCost : Infinity;
 const qualityOf = rating => rating < 65 ? 'bronze' : rating < 75 ? 'silver' : 'gold';
-const selectedQualityCounts = items => items.reduce((counts, item) => {
+export const selectedQualityCounts = items => items.reduce((counts, item) => {
   const level = Number.isSafeInteger(item?.rating) && item.rating >= 1 && item.rating <= 99
     ? qualityOf(item.rating) : 'unknown';
   counts[level] = (counts[level] ?? 0) + 1;
