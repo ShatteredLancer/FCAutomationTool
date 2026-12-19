@@ -310,10 +310,12 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
       } else if (!hit) { await refresh('unassigned'); await refresh('transfer'); }
       const cap = capabilities();
       if ((task?.schedule || task && !marketTaskAutoLists(task)) && ['search','buy','bid','move'].includes(action.kind) && cap.freeSlots < 1) fail('TRANSFER_FULL');
-      if (task?.settings?.clubMissingOnly === true && ['buy','bid','search'].includes(action.kind)) {
-        const ownerships = await inspectClubOwnerships([action.definitionId]);
-        const ownership = ownerships[action.definitionId] || { club: 0 };
-        if (ownership?.club > 0) return { ready: true, skip: true, skipReason: 'MARKET_CLUB_VERSION_OWNED' };
+      if (['buy','bid','search'].includes(action.kind)) {
+        if (task?.settings?.clubMissingOnly === true) {
+          const ownerships = await inspectClubOwnerships([action.definitionId]);
+          const ownership = ownerships[action.definitionId] || { club: 0 };
+          if (ownership?.club > 0) return { ready: true, skip: true, skipReason: 'MARKET_CLUB_VERSION_OWNED' };
+        }
         const count = repository.numItemsInCache(6), max = root.MAX_NEW_ITEMS;
         if (!Number.isSafeInteger(count) || !Number.isSafeInteger(max) || count < 0 || count >= max || cap.freeSlots < 1) fail('FUNDS_OR_CAPACITY');
         if (action.kind === 'buy' && trade.inspectPurchase(refFor(action)).status === 'loaded') fail('ITEM_OCCUPIED');

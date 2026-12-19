@@ -5,6 +5,11 @@ All notable user-facing changes are documented here. This project follows
 
 ## [Unreleased]
 
+## [27.0.139] - 2026-12-19
+
+- 积分 SBC 生成方案前核对转会卡在 Club 的同版本，跳过冲突卡，保留原积分、已购记录和剩余预算。
+- 交易台恢复未分配区和已有购买实体的前置检查，不再受「只买 Club 缺失版本」开关影响。只剩一格时只买一张，按原流程处理已确认的卡后暂停。
+
 ## [27.0.136] - 2026-12-06
 
 - Gallery 为葡超、土超、墨超和 Barclaysmen 显示 EA 官方图标。新集合按目录条件、EA 数据和已同步卡池识别图标，图片暂缺时显示集合简称。

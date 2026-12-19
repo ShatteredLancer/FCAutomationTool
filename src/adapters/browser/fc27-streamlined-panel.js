@@ -141,6 +141,7 @@ export function streamlinedExecutionMessage(reason, recovery = null, protection 
     FC27_STREAMLINED_IDENTITY_CONFLICT: '库存中有重复的卡片物品编号或无法识别的卡片。请在 FSU 使用 Reload Data 后重新生成方案。',
     FC27_STREAMLINED_INVENTORY_RELOAD_FAILED: 'FSU 库存重载未成功。请在 FSU 点击 Reload Data，等待加载完成后重新生成方案。',
     FC27_STREAMLINED_TRANSFER_READ_UNVERIFIED: '转会列表未读成功，未按空库存计算。请先打开 EA 的转会列表确认能加载，再重新生成。',
+    FC27_STREAMLINED_TRANSFER_CLUB_READ_UNVERIFIED: '未能核对转会卡在 Club 是否有同版本，本次未生成方案。请重试，或取消勾选「转会列表」后重新生成。',
     FC27_STREAMLINED_EXTERNAL_SELECTION_CHANGED: '所选卡、Club 前置卡或材料设置已变化，请刷新列表后重新选择；未移动或贡献。',
     FC27_STREAMLINED_EXTERNAL_SELECTION_INVALID: '请选择当前列表中可用的外部卡。',
     FC27_STREAMLINED_EXTERNAL_SELECTION_LEGACY: '旧预览会多消耗同版本的卡。请结束旧贡献余批（如有），再回到 Transfer / Unassigned 重新选卡。',
@@ -507,7 +508,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
         if (!transfer) return;
         const used = result.items?.filter(item => item.source === 'inventory' && item.pile === 'transfer').length ?? 0;
         add(output, 'small', transfer.selected
-          ? `转会列表：读取 ${number(transfer.readCount)} 张 · 合规 ${number(transfer.eligibleCount)} 张 · 本方案采用 ${number(used)} 张。仍在拍卖中或已售的卡不计入。`
+          ? `转会列表：读取 ${number(transfer.readCount)} 张 · 合规 ${number(transfer.eligibleCount)} 张 · 本方案采用 ${number(used)} 张。${transfer.clubConflicts ? `已跳过 ${number(transfer.clubConflicts)} 张 Club 已有同版本的转会卡。` : ''}仍在拍卖中或已售的卡不计入。`
           : '转会列表未纳入：如要计算自己的待售/流拍库存，请勾选「转会列表」后重新生成。仍在拍卖中或已售的卡不计入。');
       };
       const renderSupply = output => {
@@ -751,7 +752,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
         const details = add(output, 'details');
         add(details, 'summary', `库存筛选排除 ${number(stock.readCount - stock.eligibleCount)} 张`);
         const labels = {
-          'points-unknown': '积分未验证', rating: '超出库存评分范围或评分未知',
+          'points-unknown': '积分未验证', rating: '超出库存评分范围或评分未知', 'transfer-club-conflict': '转会卡在 Club 已有同版本',
           'fsu-gold-range': '不在 FSU 金卡评分范围',
           special: '特殊卡或卡种未确认', evolution: '进化卡或进化状态未确认', cosmetic: '装饰卡或状态未确认',
           academy: '学院卡或状态未确认', protected: '受保护的卡', league: '排除的联赛或联赛未知',
@@ -802,7 +803,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
           return;
         }
         const stage = p.phase === 'market-quotes' && p.refresh ? '刷新过期补卡报价'
-          : { quotes: '库存报价', 'replan-club': '重读 Club 库存', 'transfer-inventory': '读取转会列表', catalog: '候选分组', 'market-validation': '核对候选积分', 'market-quotes': '补卡报价' }[p.phase];
+          : { quotes: '库存报价', 'replan-club': '重读 Club 库存', 'transfer-inventory': '读取转会列表', 'transfer-club-check': '核对转会卡的 Club 同版本', catalog: '候选分组', 'market-validation': '核对候选积分', 'market-quotes': '补卡报价' }[p.phase];
         bar.max = stage ? p.total || 1 : p.maxNodes || 1;
         bar.value = stage ? p.completed : p.nodes;
         node('status').textContent = stage ? `${stage} ${number(p.completed)} / ${number(p.total)}${p.source ? ` · ${String(p.source).toUpperCase()}` : ''}${Number.isFinite(p.elapsedMs) ? ` · 已等待 ${Math.floor(p.elapsedMs / 1000)} 秒` : ''}`

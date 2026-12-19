@@ -15,7 +15,8 @@ import { readStreamlinedExternalRows, planStreamlinedExternalSelection } from '.
 // Execution is optional and only entered through the separate contribution action.
 // Public quotes are read only on Solve,
 // deduplicated by version, using the account's single purchase price source.
-export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad = null, refreshTransfer, reloadInventory, readClubForReplan, readMarketCandidates = null, get, set, prices, diagnosticLog = null,
+export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad = null, refreshTransfer, readTransferClubConflicts,
+  reloadInventory, readClubForReplan, readMarketCandidates = null, get, set, prices, diagnosticLog = null,
   now = () => Date.now(), schedule, createExecution = null, createCancellation = null } = {}) {
   const settings = createStreamlinedSettings({ get, set });
   let busy = false, stopRequested = false, preview = null, activeExecution = null, routePreview = null, planningRun = 0;
@@ -435,7 +436,6 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         unchanged(origin); input.assertCurrent();
         if (input.inventory.length !== rawInput.inventory.length) log({ event: 'inventory-exclusion', phase: 'history-reserved',
           count: rawInput.inventory.length - input.inventory.length });
-        const quoteDeadlineAt = now() + STREAMLINED_QUOTE_BUDGET_MS;
         const check = () => { unchanged(origin); input.assertCurrent(); if (stopRequested || run !== planningRun) fail('CANCELLED'); };
         // Wait locally: shared quote requests remain owned by the price service.
         // A stopped/closed preview must not wait for hundreds of queued reads.
@@ -462,8 +462,38 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
               durationMs: Math.max(0, now() - started), count: last.completed, requestedCount: last.total });
           }
         };
-        const filtered = filterStreamlinedItems(input.inventory, input);
+        let filtered = filterStreamlinedItems(input.inventory, input);
         if (filtered.status !== 'observed') return filtered;
+        const transferIds = new Set(transferSelected ? filtered.items.filter(item => item.pile === 'transfer').map(item => item.definitionId) : []);
+        let transferClubConflicts = new Set(), conflictCount = 0;
+        if (transferIds.size) {
+          const report = (completed, total) => progress({ phase: 'transfer-club-check', completed, total });
+          report(0, transferIds.size);
+          try {
+            check();
+            const held = await readTransferClubConflicts?.([...transferIds], check, report);
+            check();
+            if (!Array.isArray(held) || held.length > transferIds.size || held.some(id => !transferIds.has(id))
+                || new Set(held).size !== held.length) fail('TRANSFER_CLUB_READ_UNVERIFIED');
+            transferClubConflicts = new Set(held);
+          } catch (error) {
+            check();
+            log({ event: 'planning-read', phase: 'transfer-club-check', source: 'transfer', status: 'failed',
+              requestedCount: transferIds.size, localReason: safeReason(error) });
+            fail('TRANSFER_CLUB_READ_UNVERIFIED');
+          }
+          const conflicts = filtered.items.filter(item => item.pile === 'transfer' && transferClubConflicts.has(item.definitionId));
+          conflictCount = conflicts.length;
+          if (conflictCount) {
+            const keys = new Set(conflicts.map(item => item.key));
+            filtered = { ...filtered, items: filtered.items.filter(item => !keys.has(item.key)),
+              excluded: { ...filtered.excluded, 'transfer-club-conflict': conflictCount },
+              excludedRows: [...(filtered.excludedRows ?? []), ...conflicts.map(({ key }) => ({ key, reason: 'transfer-club-conflict' }))] };
+          }
+          log({ event: 'planning-read', phase: 'transfer-club-check', source: 'transfer', status: 'completed',
+            requestedCount: transferIds.size, count: transferClubConflicts.size });
+        }
+        const quoteDeadlineAt = now() + STREAMLINED_QUOTE_BUDGET_MS;
         // Explain exclusions without retaining physical or account identities.
         const inventoryByKey = new Map(input.inventory.map(item => [item.key, item]));
         const exclusionBuckets = new Map();
@@ -481,7 +511,8 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         if (config.mode !== 'market') {
           inventorySelection.transfer = { selected: transferSelected,
             readCount: transferSelected ? input.inventoryStats?.byPile?.transfer ?? 0 : 0,
-            eligibleCount: transferSelected ? filtered.items.filter(item => item.pile === 'transfer').length : 0 };
+            eligibleCount: transferSelected ? filtered.items.filter(item => item.pile === 'transfer').length : 0,
+            ...(conflictCount ? { clubConflicts: conflictCount } : {}) };
           log({ event: 'planning-read', phase: 'transfer-inventory', source: 'transfer', status: transferSelected ? 'completed' : 'skipped',
             count: inventorySelection.transfer.readCount, eligibleInventoryCount: inventorySelection.transfer.eligibleCount });
         }
@@ -574,6 +605,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
           return unavailable;
         }
         check(); const quoteAt = now();
+        market = market.filter(item => !transferClubConflicts.has(item.definitionId));
         const pricedCount = market.length;
         if (replanBudget !== null) market = market.filter(item => (item.purchaseMaxBuy ?? item.price) <= replanBudget);
         const marketBudgetLimited = marketRequested && (replanBudget === 0 || pricedCount > 0 && !market.length);
@@ -591,7 +623,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         const quoteCoverage = { inventory: inventoryCoverage, market: marketCoverage,
           limited: !!quoteReadError || !inventoryFirst && !!prices && config.mode !== 'market' && inventoryCoverage.valid < inventoryCoverage.requested
             || !!marketCoverage && marketCoverage.valid < marketCoverage.requested };
-        const inventory = input.inventory.map(item => {
+        const inventory = input.inventory.filter(item => item.pile !== 'transfer' || !transferClubConflicts.has(item.definitionId)).map(item => {
           const q = references[item.definitionId]?.quotes?.[quoteSource];
           const valid = validStreamlinedQuote(q, quoteSource, item.definitionId, quoteAt);
           return { ...item, price: valid ? q.price : null, quote: valid ? q : null };

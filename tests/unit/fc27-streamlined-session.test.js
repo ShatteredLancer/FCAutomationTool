@@ -17,6 +17,26 @@ it('reads the parent Set overview separately without binding it into executable 
   expect(inspect).toHaveBeenCalled();
 });
 
+it('does not reintroduce a confirmed Transfer conflict through a market alternative', async () => {
+  const c = challenge({ scoreRequirement: 100 });
+  const transfer = safeItem({ id: 901, definitionId: 90, points: 100, pile: 'transfer', executionPile: 'club' });
+  const market = [[90, 500], [91, 900]].map(([definitionId, price]) => ({
+    ...safeItem({ source: 'market', definitionId, points: 100, price,
+      quote: { source: 'futgg', definitionId, price, fetchedAt: 1, expiresAt: 1000 } }),
+    purchaseMaxBuy: price,
+  }));
+  const session = createFc27StreamlinedSession({ now: () => 100, get: async () => null, set: vi.fn(),
+    inspect: () => ({ context: c.context, challenge: c }),
+    readInputs: () => ({ context: c.context, challenge: c, policy, eligibility, inventory: [transfer], assertCurrent() {} }),
+    readTransferClubConflicts: async () => [90],
+    readMarketCandidates: async () => ({ market, pricePolicy: { source: 'futgg' } }) });
+  const result = await session.plan({ mode: 'inventory-market', sources: ['transfer'], objective: 'lowest-coins' });
+  expect(result, result.reason).toMatchObject({ status: 'ready', items: [{ definitionId: 91 }], purchaseCost: 900,
+    inventorySelection: { transfer: { eligibleCount: 0, clubConflicts: 1 } } });
+  expect(result.routes.flatMap(route => route.groups.flatMap(group => group.items.map(item => item.definitionId)))).not.toContain(90);
+  expect(result.plan.execution.purchaseScope.groups.flatMap(group => group.items.map(item => item.definitionId))).not.toContain(90);
+});
+
 it('bounds a real shared inventory quote read to 90 seconds and reports valid coverage once, not contradictory success/failure', async () => {
   vi.useFakeTimers();
   try {

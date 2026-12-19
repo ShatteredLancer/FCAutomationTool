@@ -189,6 +189,16 @@ it.each(['spendCap','taskCap','unassigned'])('drains confirmed batch purchases b
   expect(f.runtime.inspect().tasks[0].reason).toBe(limit === 'spendCap' ? 'MARKET_SPEND_CAP' : limit === 'taskCap' ? 'MARKET_HOLDING_CAP' : 'MARKET_FUNDS_OR_CAPACITY');
   expect((await f.coordinator.inspect()).ledger.intents.every(i => i.phase === 'confirmed')).toBe(true);
 });
+it.each([false, true])('buys only one card with one Unassigned slot free (Club filter=%s)', async clubMissingOnly => {
+  const f = await batchFixture('list', { clubMissingOnly });
+  f.makeCard(301, 902, 'unassigned');
+  f.root.MAX_NEW_ITEMS = 2;
+  await f.runtime.run({ approved: true, snapshot: f.snapshot, taskIds: ['sell'] });
+  expect(f.calls.filter(call => ['bid', 'move', 'list'].includes(call[0])).map(call => call.slice(0, 2)))
+    .toEqual([['bid', 101], ['move', 101], ['list', 101]]);
+  expect(f.unassigned.map(card => card.id)).toEqual([301]);
+  expect(f.runtime.inspect().tasks[0]).toMatchObject({ state: 'paused', reason: 'MARKET_FUNDS_OR_CAPACITY' });
+});
 it('continues the remaining batch after an explicit lost auction without rebidding or replacing it', async () => {
   const f = await batchFixture('hold'); let failed = false, stopped = false;
   f.hooks.persist = (_key, value) => {

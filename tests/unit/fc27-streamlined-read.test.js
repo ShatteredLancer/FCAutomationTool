@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { executionRuntime } from '../helpers/fc27-execution-runtime.js';
 import { locateFc27StreamlinedPage, projectFc27StreamlinedSetOverview, readFc27StreamlinedInputs, reloadFc27StreamlinedInventory, inspectFc27Streamlined, createFc27StreamlinedMatcher,
   readFc27StreamlinedProtection, assertFc27StreamlinedPolicy } from '../../src/adapters/ea/fc27-streamlined-read.js';
-import { refreshFc27StreamlinedTransfer } from '../../src/adapters/ea/fc27-streamlined-transfer-read.js';
+import { readFc27StreamlinedTransferClubConflicts, refreshFc27StreamlinedTransfer } from '../../src/adapters/ea/fc27-streamlined-transfer-read.js';
 import { challenge as fixtureChallenge } from '../helpers/streamlined.js';
 import { inspectStreamlined } from '../../scripts/browser-inspection/streamlined-inspection.mjs';
 import { runInNewContext } from 'node:vm';
@@ -146,23 +146,49 @@ it('refreshes selected Transfer before planning, includes expired unsold stock, 
     return { success: true, status: 200 };
   });
   root.services.Item = { requestTransferItems: request };
+  const readPage = vi.fn(async () => []);
+  const readTransferClubConflicts = (ids, check) => readFc27StreamlinedTransferClubConflicts(root, ids, check,
+    { createTransport: async () => ({ readPage }) });
   const session = createFc27StreamlinedSession({
     inspect: () => { const { context, challenge } = readFc27StreamlinedInputs(root); return { context, challenge }; },
     readInputs: settings => readFc27StreamlinedInputs(root, settings),
-    refreshTransfer: check => refreshFc27StreamlinedTransfer(root, check),
+    refreshTransfer: check => refreshFc27StreamlinedTransfer(root, check), readTransferClubConflicts,
     get: async () => null, set: async () => { throw Error('Unexpected write'); },
   });
   expect(await session.plan({ mode: 'inventory', sources: ['club'] })).toMatchObject({
     inventorySelection: { transfer: { selected: false, readCount: 0, eligibleCount: 0 } } });
   expect(request).not.toHaveBeenCalled();
+  expect(readPage).not.toHaveBeenCalled();
   const selected = await session.plan({ mode: 'inventory', sources: ['transfer'] });
   expect(selected).toMatchObject({ status: 'partial', inventorySelection: { transfer: { selected: true, readCount: 3, eligibleCount: 1 } },
     progress: { added: 205 }, plan: { items: [{ id: 901, pile: 'transfer', executionPile: 'club' }] } });
+  expect(readPage).toHaveBeenCalledExactlyOnceWith({ start: 0, count: 250, definitionIds: [1901] });
   request.mockResolvedValueOnce({ success: false, status: 500 });
   expect(await session.plan({ mode: 'inventory', sources: ['transfer'] })).toMatchObject({
     status: 'blocked', reason: 'FC27_STREAMLINED_TRANSFER_READ_UNVERIFIED', liveExecutionEnabled: false });
   expect(request).toHaveBeenCalledTimes(2);
+  readPage.mockRejectedValueOnce(Error('FC27_CLUB_HTTP_521'));
+  expect(await session.plan({ mode: 'inventory', sources: ['transfer'] })).toMatchObject({
+    status: 'blocked', reason: 'FC27_STREAMLINED_TRANSFER_CLUB_READ_UNVERIFIED', liveExecutionEnabled: false });
+  readPage.mockResolvedValueOnce([{ id: 902, definitionId: 1901, pile: 'club', locked: true }]);
+  expect(await session.plan({ mode: 'inventory', sources: ['transfer'] })).toMatchObject({
+    inventorySelection: { transfer: { readCount: 3, eligibleCount: 0, clubConflicts: 1 } }, plan: null });
+  expect(await session.plan({ mode: 'inventory', sources: ['transfer'] })).toMatchObject({
+    status: 'partial', plan: { items: [{ id: 901, pile: 'transfer' }] } });
   expect(calls).toEqual([]);
+});
+
+it('checks exact Transfer versions and completes a full page before ruling out a Club copy', async () => {
+  const unrelated = Array.from({ length: 250 }, (_, i) => ({ id: i + 1, definitionId: 99, pile: 'club' }));
+  const readPage = vi.fn().mockResolvedValueOnce(unrelated).mockResolvedValueOnce([{ id: 301, definitionId: 1901, pile: 'club' }])
+    .mockResolvedValueOnce([{ id: 302, definitionId: 99, pile: 'club' }]);
+  const createTransport = async () => ({ readPage });
+  await expect(readFc27StreamlinedTransferClubConflicts({}, [1901, 1902], () => {}, { createTransport })).resolves.toEqual([1901]);
+  expect(readPage.mock.calls.flat()).toEqual([ { start: 0, count: 250, definitionIds: [1901] },
+    { start: 250, count: 250, definitionIds: [1901] }, { start: 0, count: 250, definitionIds: [1902] } ]);
+  readPage.mockResolvedValueOnce(unrelated).mockResolvedValueOnce([unrelated[0]]);
+  await expect(readFc27StreamlinedTransferClubConflicts({}, [1901], () => {}, { createTransport }))
+    .rejects.toThrow('TRANSFER_CLUB_READ_UNVERIFIED');
 });
 
 it.each(['active', 'closed', 'unknown', 'bid', 'owner', 'enum', 'state'])

@@ -13,18 +13,22 @@ import { createStreamlinedPurchaseJournal, streamlinedPurchaseAudit, streamlined
   streamlinedPurchaseReservedIds } from '../../src/streamlined/purchase-journal.js';
 import { decodeStoredValue } from '../../src/runtime/compact-storage.js';
 import { createFc27StreamlinedPageMaintenance } from '../../src/adapters/ea/fc27-streamlined-page.js';
+import { readFc27StreamlinedTransferClubConflicts } from '../../src/adapters/ea/fc27-streamlined-transfer-read.js';
 import { createStreamlinedJournal } from '../../src/streamlined/journal.js';
 import { runStreamlinedRoutes, expandStreamlinedRoute } from '../../src/streamlined/routes.js';
 import { createStreamlinedPurchaseScope, approvedStreamlinedPurchaseRoute, initialStreamlinedPurchaseDemand } from '../../src/streamlined/purchase-scope.js';
 import { createStreamlinedPlan } from '../../src/streamlined/plan.js';
 import rarity11502 from '../fixtures/fc27-item-rarity-11502.json';
+import expiredTransfer from '../fixtures/fc27-streamlined-expired-transfer-2026-10-24.json';
 
 afterEach(() => vi.useRealTimers());
 
-async function fixture({ fault = null, innerState = 'rejected', reloadDelta = null, useNativeRarity = false, incident233 = false, budgetReplay = false, incident360 = false } = {}) {
+async function fixture({ fault = null, innerState = 'rejected', reloadDelta = null, useNativeRarity = false, incident233 = false,
+  budgetReplay = false, incident360 = false, replay298 = false } = {}) {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-08T03:01:00Z'));
-  const targetScore = incident233 ? 85000 : incident360 ? 60000 : 16000, submittedScore = incident233 ? 0 : 10550;
-  const setId = incident233 ? 233 : incident360 ? 265 : 31, challengeId = incident233 ? 316 : incident360 ? 360 : 61;
+  const targetScore = replay298 ? 100000 : incident233 ? 85000 : incident360 ? 60000 : 16000, submittedScore = incident233 ? 0 : 10550;
+  const setId = replay298 ? 298 : incident233 ? 233 : incident360 ? 265 : 31;
+  const challengeId = replay298 ? 413 : incident233 ? 316 : incident360 ? 360 : 61;
   const now = () => Date.now(), f = streamlinedRuntime({ targetScore,
     endTime: reloadDelta === null ? 0 : Math.floor(now() / 1000) + 3600 });
   Object.assign(f.challenge, { id: challengeId, setId }); Object.assign(f.set, { id: setId });
@@ -559,6 +563,71 @@ it.each([
   expect(await finishNativeIo(reload.purchase(plan, purchase))).toMatchObject({ status: 'completed', record: { spent, consumedIds: ids } });
   expect(f.report()).toMatchObject({ buys: 0, moves: 0, contributedIds: ids });
   expect(f.allAttempts).toEqual([ids]);
+});
+
+it('298/413 replaces conflicting Transfer material after recovery without a second purchase or contribution', async () => {
+  const f = await fixture({ incident233: true, replay298: true }), root = f.f.root, now = Date.now();
+  const challenge = { ...f.plan.challenge, submittedScore: 72420, remainingScore: 27580 };
+  const acquired = [{ id: 601, resourceId: 210035, score: 2100, rating: 85, price: 1700 },
+    { id: 602, resourceId: 259287, score: 5500, rating: 87, price: 4700 }];
+  const market = acquired.map(({ resourceId: definitionId, score, price, rating }) => ({
+    ...safeItem({ source: 'market', definitionId, price, points: score, rating,
+      quote: { definitionId, source: 'futbin', price, fetchedAt: now, expiresAt: now + 3600000 } }),
+    purchaseMaxBuy: price, pricePolicy: { source: 'futbin' },
+  }));
+  const prior = await f.outer.read(f.context);
+  const input = { challenge, policy: f.plan.policy, eligibility, market, mode: 'market', quoteSource: 'futbin', quoteAt: now };
+  const { routes: [selected] } = await runStreamlinedRoutes(input);
+  const plan = createStreamlinedPlan({ context: f.context, challenge, policy: input.policy,
+    result: { ...expandStreamlinedRoute(selected, challenge), route: selected },
+    execution: { purchaseAttempts: 3, partialWaitMs: 0, purchaseScope: createStreamlinedPurchaseScope(input) } });
+  const route = approvedStreamlinedPurchaseRoute(plan);
+  const entries = acquired.map(({ id, resourceId: definitionId, price }) => ({ key: `already-bought:${id}`, itemId: id, definitionId, price,
+    source: 'market', groupIndex: route.groups.findIndex(group => group.items.some(item => item.definitionId === definitionId)),
+    cap: price, tradeId: String(7000 + id), state: 'club' }));
+  const saved = await f.outer.write({ ...prior, fingerprint: plan.fingerprint, plan, challenge, route, entries,
+    spent: 6400, budget: 10810, submittedScore: 72420, contribution: null, inventoryReplanRequired: true,
+    demand: initialStreamlinedPurchaseDemand(plan, route), fulfilled: route.groups.map(() => 0) });
+  f.f.challenge.submittedScore = f.f.replies.rows[0].submittedScore = 72420;
+  f.f.set.totalSubmittedScore = f.f.replies.set.totalSubmittedScore = 72420;
+  const club = [...acquired,
+    { id: 603, resourceId: 242001, score: 5500, rating: 87 }, { id: 604, resourceId: 242002, score: 8300, rating: 88 },
+    { id: 605, resourceId: 242003, score: 5500, rating: 87 }, { id: 606, resourceId: 242004, score: 830, rating: 84 },
+    { id: 401, resourceId: 245830, score: 8300, rating: 88 }, { id: 402, resourceId: 240714, score: 2100, rating: 85 }];
+  f.f.state.players = club;
+  f.f.state.playerFactsById = Object.fromEntries(club.map(card => [card.id, { sbsScore: card.score, _rating: card.rating }]));
+  root.repositories.Item.club.items._collection = Object.fromEntries(club.map(raw => [raw.id, root.factories.Item.createItem(raw)]));
+  Object.assign(root.AuctionTradeStateEnum, expiredTransfer.enums);
+  root.repositories.Item.getTransferItems = () => club.slice(-2).map(card => ({
+    ...root.factories.Item.createItem(card), ...structuredClone(expiredTransfer.item),
+    id: card.id + 100, definitionId: card.resourceId, resourceId: card.resourceId, utasPile: 5,
+    sbsScore: card.score, _rating: card.rating, tradable: true,
+  }));
+  const readTransferClubConflicts = vi.fn((ids, check, onProgress) =>
+    readFc27StreamlinedTransferClubConflicts(root, ids, check, { onProgress }));
+  const open = () => createFc27StreamlinedSession({ get: f.get, set: f.set, createExecution: f.execution,
+    readClubForReplan: async () => club.map(raw => root.factories.Item.createItem(raw)), readTransferClubConflicts,
+    inspect: () => ({ context: f.context, challenge: readFc27StreamlinedInputs(root).challenge }),
+    readInputs: (config, freshClub) => readFc27StreamlinedInputs(root, config, freshClub) });
+  const original = open();
+  expect(await finishNativeIo(original.recover())).toMatchObject({ status: 'replan-required', record: { submittedScore: 72420, spent: 6400 } });
+  expect(await finishNativeIo(original.archiveHistory())).toMatchObject({ status: 'archived' });
+  const session = open();
+  const revised = await finishNativeIo(session.plan({ mode: 'inventory-market', sources: ['club', 'transfer'] }));
+  expect(revised, revised.reason).toMatchObject({ status: 'ready', remainingBudget: 4410, purchaseCost: 0,
+    inventorySelection: { transfer: { readCount: 2, eligibleCount: 0, clubConflicts: 2 } },
+    plan: { challenge: { id: 413, setId: 298, submittedScore: 72420 }, execution: { priorPurchaseSpent: 6400, replanBudget: 4410 } } });
+  expect(readTransferClubConflicts).toHaveBeenCalledExactlyOnceWith([245830, 240714], expect.any(Function), expect.any(Function));
+  const ids = revised.plan.items.map(item => item.id);
+  expect([...ids].sort()).toEqual([601, 602, 603, 604, 605, 606]);
+  expect(f.allAttempts).toEqual([]); expect(f.buys).toEqual([]); expect(f.moves).toEqual([]);
+  const approve = { fingerprint: revised.plan.fingerprint, batchIndices: [0], allowPartial: true, budget: 4410 };
+  expect(await finishNativeIo(session.contribute(approve))).toMatchObject({ status: 'completed' });
+  await finishNativeIo(open().recover());
+  expect(f.allAttempts).toEqual([ids]); expect(f.contributions).toEqual([ids]);
+  expect(f.buys).toEqual([]); expect(f.moves).toEqual([]);
+  expect((await f.outer.readRetired(f.context))[0].record.spent).toBe(saved.spent);
+  expect(f.f.state.players.map(card => card.id)).toEqual([401, 402]);
 });
 
 it('ends a checked plan for this SBC, releases its two Club purchases and fences the old approval across reload', async () => {

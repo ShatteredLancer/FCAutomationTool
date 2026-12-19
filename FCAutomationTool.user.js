@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC Automation Tool
 // @namespace    https://github.com/ShatteredLancer/FCAutomationTool
-// @version      27.0.138
+// @version      27.0.139
 // @description  FC27 traditional SBC preparation, confirmed single submission and recovery.
 // @homepageURL  https://github.com/ShatteredLancer/FCAutomationTool
 // @supportURL   https://github.com/ShatteredLancer/FCAutomationTool/issues
@@ -30,7 +30,7 @@
   };
   try {
     root = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-    state = { version: "27.0.138", at: Date.now(), status: 'started',
+    state = { version: "27.0.139", at: Date.now(), status: 'started',
       readyState: document.readyState, top: window.top === window,
       grants: { unsafeWindow: typeof unsafeWindow !== 'undefined',
         get: typeof GM_getValue === 'function', set: typeof GM_setValue === 'function',
@@ -43418,10 +43418,12 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         }
         const cap = capabilities();
         if ((task?.schedule || task && !marketTaskAutoLists(task)) && ["search", "buy", "bid", "move"].includes(action.kind) && cap.freeSlots < 1) fail40("TRANSFER_FULL");
-        if (task?.settings?.clubMissingOnly === true && ["buy", "bid", "search"].includes(action.kind)) {
-          const ownerships = await inspectClubOwnerships([action.definitionId]);
-          const ownership = ownerships[action.definitionId] || { club: 0 };
-          if (ownership?.club > 0) return { ready: true, skip: true, skipReason: "MARKET_CLUB_VERSION_OWNED" };
+        if (["buy", "bid", "search"].includes(action.kind)) {
+          if (task?.settings?.clubMissingOnly === true) {
+            const ownerships = await inspectClubOwnerships([action.definitionId]);
+            const ownership = ownerships[action.definitionId] || { club: 0 };
+            if (ownership?.club > 0) return { ready: true, skip: true, skipReason: "MARKET_CLUB_VERSION_OWNED" };
+          }
           const count3 = repository.numItemsInCache(6), max = root.MAX_NEW_ITEMS;
           if (!Number.isSafeInteger(count3) || !Number.isSafeInteger(max) || count3 < 0 || count3 >= max || cap.freeSlots < 1) fail40("FUNDS_OR_CAPACITY");
           if (action.kind === "buy" && trade.inspectPurchase(refFor(action)).status === "loaded") fail40("ITEM_OCCUPIED");
@@ -49200,6 +49202,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       FC27_STREAMLINED_IDENTITY_CONFLICT: "\u5E93\u5B58\u4E2D\u6709\u91CD\u590D\u7684\u5361\u7247\u7269\u54C1\u7F16\u53F7\u6216\u65E0\u6CD5\u8BC6\u522B\u7684\u5361\u7247\u3002\u8BF7\u5728 FSU \u4F7F\u7528 Reload Data \u540E\u91CD\u65B0\u751F\u6210\u65B9\u6848\u3002",
       FC27_STREAMLINED_INVENTORY_RELOAD_FAILED: "FSU \u5E93\u5B58\u91CD\u8F7D\u672A\u6210\u529F\u3002\u8BF7\u5728 FSU \u70B9\u51FB Reload Data\uFF0C\u7B49\u5F85\u52A0\u8F7D\u5B8C\u6210\u540E\u91CD\u65B0\u751F\u6210\u65B9\u6848\u3002",
       FC27_STREAMLINED_TRANSFER_READ_UNVERIFIED: "\u8F6C\u4F1A\u5217\u8868\u672A\u8BFB\u6210\u529F\uFF0C\u672A\u6309\u7A7A\u5E93\u5B58\u8BA1\u7B97\u3002\u8BF7\u5148\u6253\u5F00 EA \u7684\u8F6C\u4F1A\u5217\u8868\u786E\u8BA4\u80FD\u52A0\u8F7D\uFF0C\u518D\u91CD\u65B0\u751F\u6210\u3002",
+      FC27_STREAMLINED_TRANSFER_CLUB_READ_UNVERIFIED: "\u672A\u80FD\u6838\u5BF9\u8F6C\u4F1A\u5361\u5728 Club \u662F\u5426\u6709\u540C\u7248\u672C\uFF0C\u672C\u6B21\u672A\u751F\u6210\u65B9\u6848\u3002\u8BF7\u91CD\u8BD5\uFF0C\u6216\u53D6\u6D88\u52FE\u9009\u300C\u8F6C\u4F1A\u5217\u8868\u300D\u540E\u91CD\u65B0\u751F\u6210\u3002",
       FC27_STREAMLINED_EXTERNAL_SELECTION_CHANGED: "\u6240\u9009\u5361\u3001Club \u524D\u7F6E\u5361\u6216\u6750\u6599\u8BBE\u7F6E\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u5217\u8868\u540E\u91CD\u65B0\u9009\u62E9\uFF1B\u672A\u79FB\u52A8\u6216\u8D21\u732E\u3002",
       FC27_STREAMLINED_EXTERNAL_SELECTION_INVALID: "\u8BF7\u9009\u62E9\u5F53\u524D\u5217\u8868\u4E2D\u53EF\u7528\u7684\u5916\u90E8\u5361\u3002",
       FC27_STREAMLINED_EXTERNAL_SELECTION_LEGACY: "\u65E7\u9884\u89C8\u4F1A\u591A\u6D88\u8017\u540C\u7248\u672C\u7684\u5361\u3002\u8BF7\u7ED3\u675F\u65E7\u8D21\u732E\u4F59\u6279\uFF08\u5982\u6709\uFF09\uFF0C\u518D\u56DE\u5230 Transfer / Unassigned \u91CD\u65B0\u9009\u5361\u3002",
@@ -49765,7 +49768,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         const transfer = result.inventorySelection?.transfer;
         if (!transfer) return;
         const used = result.items?.filter((item2) => item2.source === "inventory" && item2.pile === "transfer").length ?? 0;
-        add3(output2, "small", transfer.selected ? `\u8F6C\u4F1A\u5217\u8868\uFF1A\u8BFB\u53D6 ${number4(transfer.readCount)} \u5F20 \xB7 \u5408\u89C4 ${number4(transfer.eligibleCount)} \u5F20 \xB7 \u672C\u65B9\u6848\u91C7\u7528 ${number4(used)} \u5F20\u3002\u4ECD\u5728\u62CD\u5356\u4E2D\u6216\u5DF2\u552E\u7684\u5361\u4E0D\u8BA1\u5165\u3002` : "\u8F6C\u4F1A\u5217\u8868\u672A\u7EB3\u5165\uFF1A\u5982\u8981\u8BA1\u7B97\u81EA\u5DF1\u7684\u5F85\u552E/\u6D41\u62CD\u5E93\u5B58\uFF0C\u8BF7\u52FE\u9009\u300C\u8F6C\u4F1A\u5217\u8868\u300D\u540E\u91CD\u65B0\u751F\u6210\u3002\u4ECD\u5728\u62CD\u5356\u4E2D\u6216\u5DF2\u552E\u7684\u5361\u4E0D\u8BA1\u5165\u3002");
+        add3(output2, "small", transfer.selected ? `\u8F6C\u4F1A\u5217\u8868\uFF1A\u8BFB\u53D6 ${number4(transfer.readCount)} \u5F20 \xB7 \u5408\u89C4 ${number4(transfer.eligibleCount)} \u5F20 \xB7 \u672C\u65B9\u6848\u91C7\u7528 ${number4(used)} \u5F20\u3002${transfer.clubConflicts ? `\u5DF2\u8DF3\u8FC7 ${number4(transfer.clubConflicts)} \u5F20 Club \u5DF2\u6709\u540C\u7248\u672C\u7684\u8F6C\u4F1A\u5361\u3002` : ""}\u4ECD\u5728\u62CD\u5356\u4E2D\u6216\u5DF2\u552E\u7684\u5361\u4E0D\u8BA1\u5165\u3002` : "\u8F6C\u4F1A\u5217\u8868\u672A\u7EB3\u5165\uFF1A\u5982\u8981\u8BA1\u7B97\u81EA\u5DF1\u7684\u5F85\u552E/\u6D41\u62CD\u5E93\u5B58\uFF0C\u8BF7\u52FE\u9009\u300C\u8F6C\u4F1A\u5217\u8868\u300D\u540E\u91CD\u65B0\u751F\u6210\u3002\u4ECD\u5728\u62CD\u5356\u4E2D\u6216\u5DF2\u552E\u7684\u5361\u4E0D\u8BA1\u5165\u3002");
       };
       const renderSupply = (output2) => {
         if (result.excludedNoSupply > 0) add3(
@@ -50051,6 +50054,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         const labels2 = {
           "points-unknown": "\u79EF\u5206\u672A\u9A8C\u8BC1",
           rating: "\u8D85\u51FA\u5E93\u5B58\u8BC4\u5206\u8303\u56F4\u6216\u8BC4\u5206\u672A\u77E5",
+          "transfer-club-conflict": "\u8F6C\u4F1A\u5361\u5728 Club \u5DF2\u6709\u540C\u7248\u672C",
           "fsu-gold-range": "\u4E0D\u5728 FSU \u91D1\u5361\u8BC4\u5206\u8303\u56F4",
           special: "\u7279\u6B8A\u5361\u6216\u5361\u79CD\u672A\u786E\u8BA4",
           evolution: "\u8FDB\u5316\u5361\u6216\u8FDB\u5316\u72B6\u6001\u672A\u786E\u8BA4",
@@ -50113,7 +50117,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
             node("status").textContent = "\u53D1\u73B0\u5E93\u5B58\u5361\u7247\u6807\u8BC6\u51B2\u7A81\uFF0C\u6B63\u5728\u901A\u8FC7 FSU \u91CD\u65B0\u52A0\u8F7D Club \u548C SBC \u4ED3\u5E93\u2026";
             return;
           }
-          const stage = p.phase === "market-quotes" && p.refresh ? "\u5237\u65B0\u8FC7\u671F\u8865\u5361\u62A5\u4EF7" : { quotes: "\u5E93\u5B58\u62A5\u4EF7", "replan-club": "\u91CD\u8BFB Club \u5E93\u5B58", "transfer-inventory": "\u8BFB\u53D6\u8F6C\u4F1A\u5217\u8868", catalog: "\u5019\u9009\u5206\u7EC4", "market-validation": "\u6838\u5BF9\u5019\u9009\u79EF\u5206", "market-quotes": "\u8865\u5361\u62A5\u4EF7" }[p.phase];
+          const stage = p.phase === "market-quotes" && p.refresh ? "\u5237\u65B0\u8FC7\u671F\u8865\u5361\u62A5\u4EF7" : { quotes: "\u5E93\u5B58\u62A5\u4EF7", "replan-club": "\u91CD\u8BFB Club \u5E93\u5B58", "transfer-inventory": "\u8BFB\u53D6\u8F6C\u4F1A\u5217\u8868", "transfer-club-check": "\u6838\u5BF9\u8F6C\u4F1A\u5361\u7684 Club \u540C\u7248\u672C", catalog: "\u5019\u9009\u5206\u7EC4", "market-validation": "\u6838\u5BF9\u5019\u9009\u79EF\u5206", "market-quotes": "\u8865\u5361\u62A5\u4EF7" }[p.phase];
           bar.max = stage ? p.total || 1 : p.maxNodes || 1;
           bar.value = stage ? p.completed : p.nodes;
           node("status").textContent = stage ? `${stage} ${number4(p.completed)} / ${number4(p.total)}${p.source ? ` \xB7 ${String(p.source).toUpperCase()}` : ""}${Number.isFinite(p.elapsedMs) ? ` \xB7 \u5DF2\u7B49\u5F85 ${Math.floor(p.elapsedMs / 1e3)} \u79D2` : ""}` : `\u641C\u7D22\u8282\u70B9 ${number4(p.nodes)} / ${number4(p.maxNodes)} \xB7 \u5019\u9009 ${number4(p.candidates)} \xB7 ${number4(p.elapsedMs)} ms`;
@@ -50413,6 +50417,7 @@ ${detail.join(" \xB7 ")}`;
     readInputs,
     refreshSquad = null,
     refreshTransfer,
+    readTransferClubConflicts,
     reloadInventory,
     readClubForReplan,
     readMarketCandidates = null,
@@ -50969,7 +50974,6 @@ ${detail.join(" \xB7 ")}`;
             phase: "history-reserved",
             count: rawInput.inventory.length - input.inventory.length
           });
-          const quoteDeadlineAt = now() + STREAMLINED_QUOTE_BUDGET_MS;
           const check = () => {
             unchanged(origin);
             input.assertCurrent();
@@ -51019,8 +51023,52 @@ ${detail.join(" \xB7 ")}`;
               });
             }
           };
-          const filtered = filterStreamlinedItems(input.inventory, input);
+          let filtered = filterStreamlinedItems(input.inventory, input);
           if (filtered.status !== "observed") return filtered;
+          const transferIds = new Set(transferSelected ? filtered.items.filter((item2) => item2.pile === "transfer").map((item2) => item2.definitionId) : []);
+          let transferClubConflicts = /* @__PURE__ */ new Set(), conflictCount = 0;
+          if (transferIds.size) {
+            const report = (completed, total) => progress({ phase: "transfer-club-check", completed, total });
+            report(0, transferIds.size);
+            try {
+              check();
+              const held = await readTransferClubConflicts?.([...transferIds], check, report);
+              check();
+              if (!Array.isArray(held) || held.length > transferIds.size || held.some((id16) => !transferIds.has(id16)) || new Set(held).size !== held.length) fail11("TRANSFER_CLUB_READ_UNVERIFIED");
+              transferClubConflicts = new Set(held);
+            } catch (error2) {
+              check();
+              log({
+                event: "planning-read",
+                phase: "transfer-club-check",
+                source: "transfer",
+                status: "failed",
+                requestedCount: transferIds.size,
+                localReason: safeReason11(error2)
+              });
+              fail11("TRANSFER_CLUB_READ_UNVERIFIED");
+            }
+            const conflicts = filtered.items.filter((item2) => item2.pile === "transfer" && transferClubConflicts.has(item2.definitionId));
+            conflictCount = conflicts.length;
+            if (conflictCount) {
+              const keys2 = new Set(conflicts.map((item2) => item2.key));
+              filtered = {
+                ...filtered,
+                items: filtered.items.filter((item2) => !keys2.has(item2.key)),
+                excluded: { ...filtered.excluded, "transfer-club-conflict": conflictCount },
+                excludedRows: [...filtered.excludedRows ?? [], ...conflicts.map(({ key: key2 }) => ({ key: key2, reason: "transfer-club-conflict" }))]
+              };
+            }
+            log({
+              event: "planning-read",
+              phase: "transfer-club-check",
+              source: "transfer",
+              status: "completed",
+              requestedCount: transferIds.size,
+              count: transferClubConflicts.size
+            });
+          }
+          const quoteDeadlineAt = now() + STREAMLINED_QUOTE_BUDGET_MS;
           const inventoryByKey = new Map(input.inventory.map((item2) => [item2.key, item2]));
           const exclusionBuckets = /* @__PURE__ */ new Map();
           for (const row of filtered.excludedRows ?? []) {
@@ -51042,7 +51090,8 @@ ${detail.join(" \xB7 ")}`;
             inventorySelection.transfer = {
               selected: transferSelected,
               readCount: transferSelected ? input.inventoryStats?.byPile?.transfer ?? 0 : 0,
-              eligibleCount: transferSelected ? filtered.items.filter((item2) => item2.pile === "transfer").length : 0
+              eligibleCount: transferSelected ? filtered.items.filter((item2) => item2.pile === "transfer").length : 0,
+              ...conflictCount ? { clubConflicts: conflictCount } : {}
             };
             log({
               event: "planning-read",
@@ -51186,6 +51235,7 @@ ${detail.join(" \xB7 ")}`;
           }
           check();
           const quoteAt = now();
+          market = market.filter((item2) => !transferClubConflicts.has(item2.definitionId));
           const pricedCount = market.length;
           if (replanBudget !== null) market = market.filter((item2) => (item2.purchaseMaxBuy ?? item2.price) <= replanBudget);
           const marketBudgetLimited = marketRequested && (replanBudget === 0 || pricedCount > 0 && !market.length);
@@ -51204,7 +51254,7 @@ ${detail.join(" \xB7 ")}`;
             market: marketCoverage,
             limited: !!quoteReadError || !inventoryFirst && !!prices && config2.mode !== "market" && inventoryCoverage.valid < inventoryCoverage.requested || !!marketCoverage && marketCoverage.valid < marketCoverage.requested
           };
-          const inventory = input.inventory.map((item2) => {
+          const inventory = input.inventory.filter((item2) => item2.pile !== "transfer" || !transferClubConflicts.has(item2.definitionId)).map((item2) => {
             const q = references[item2.definitionId]?.quotes?.[quoteSource];
             const valid3 = validStreamlinedQuote(q, quoteSource, item2.definitionId, quoteAt);
             return { ...item2, price: valid3 ? q.price : null, quote: valid3 ? q : null };
@@ -55875,6 +55925,38 @@ ${detail.join(" \xB7 ")}`;
     check();
     if (reply?.success !== true) fail11("TRANSFER_READ_UNVERIFIED");
   }
+  async function readFc27StreamlinedTransferClubConflicts(root, ids2, check, { createTransport = createFc27ClubReadTransport, onProgress = () => {
+  } } = {}) {
+    check();
+    if (!Array.isArray(ids2) || ids2.length > 2e4 || ids2.some((id16) => !integer7(id16, 1)) || new Set(ids2).size !== ids2.length) {
+      fail11("TRANSFER_CLUB_READ_UNVERIFIED");
+    }
+    if (!ids2.length) return [];
+    const transport = await createTransport(root, { nativeReauth: true }), conflicts = [];
+    for (const [index, definitionId] of ids2.entries()) {
+      const seen = /* @__PURE__ */ new Set();
+      for (let start = 0; ; start += 250) {
+        check();
+        if (start >= 2e4) fail11("TRANSFER_CLUB_READ_UNVERIFIED");
+        const rows = await transport.readPage({ start, count: 250, definitionIds: [definitionId] });
+        check();
+        if (!Array.isArray(rows) || rows.length > 250) fail11("TRANSFER_CLUB_READ_UNVERIFIED");
+        for (const row of rows) {
+          if (!integer7(row?.id, 1) || !integer7(row.definitionId, 1) || row.pile !== "club" || seen.has(row.id)) {
+            fail11("TRANSFER_CLUB_READ_UNVERIFIED");
+          }
+          seen.add(row.id);
+        }
+        if (rows.some((row) => row.definitionId === definitionId)) {
+          conflicts.push(definitionId);
+          break;
+        }
+        if (rows.length < 250) break;
+      }
+      onProgress(index + 1, ids2.length);
+    }
+    return conflicts;
+  }
 
   // src/fc27/production-entry.js
   var dependencies = {
@@ -55886,7 +55968,7 @@ ${detail.join(" \xB7 ")}`;
     lockManager: unsafeWindow.navigator.locks,
     liveEnabled: true
   };
-  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.138" });
+  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.139" });
   var bootFailures = [];
   var safeBoot = (label, action, fallback = null) => {
     try {
@@ -56357,8 +56439,8 @@ ${detail.join(" \xB7 ")}`;
   var acceptancePanel = safeBoot("acceptance-panel", () => mountFc27AcceptancePanel({
     document: unsafeWindow.document,
     hostId: "fcat-fc27-production",
-    title: `FC Automation Tool ${"27.0.138"}`,
-    version: "27.0.138",
+    title: `FC Automation Tool ${"27.0.139"}`,
+    version: "27.0.139",
     liveEnabled: dependencies.liveEnabled,
     galleryCatalog,
     galleryAccountScope: galleryProgress.scope,
@@ -56477,6 +56559,7 @@ ${detail.join(" \xB7 ")}`;
     },
     readInputs: (settings, club) => readFc27StreamlinedInputs(unsafeWindow, settings, club),
     refreshTransfer: (check) => refreshFc27StreamlinedTransfer(unsafeWindow, check),
+    readTransferClubConflicts: (ids2, check, onProgress) => readFc27StreamlinedTransferClubConflicts(unsafeWindow, ids2, check, { onProgress }),
     reloadInventory: (check) => reloadFc27StreamlinedInventory(unsafeWindow, check),
     readClubForReplan: async (assertCurrent, onProgress) => {
       const inventory = createFc27GalleryListingInventory(unsafeWindow, { assertCurrent });
