@@ -18,7 +18,7 @@ export async function exerciseStreamlined(context) {
       export { createGalleryReferencePrices } from './src/gallery/reference-prices.js';
       export { readFutbinBatchPrices } from './src/fc27/futbin-batch-prices.js';
       export { readFc27Context } from './src/adapters/ea/fc27-local-read.js';
-      export { createStreamlinedPurchaseJournal } from './src/streamlined/purchase-journal.js';
+      export { createStreamlinedPurchaseJournal, streamlinedPurchaseKey } from './src/streamlined/purchase-journal.js';
       export { createStreamlinedJournal } from './src/streamlined/journal.js';
       export { approvedStreamlinedPurchaseRoute, initialStreamlinedPurchaseDemand } from './src/streamlined/purchase-scope.js';
       export { challenge, safeItem, policy, eligibility, seedTransferContribution } from './tests/helpers/streamlined.js';
@@ -325,6 +325,7 @@ export async function exerciseStreamlined(context) {
     await exerciseStreamlinedRollingExpiry(page);
     await exerciseStreamlinedBatchedInventory(page);
     await exerciseStreamlinedProtectionBlocked(page);
+    await exerciseStreamlinedTransferRepreview(page);
     await exerciseStreamlinedReadBackoff(page);
     await exerciseStreamlinedExternal(page);
     await exerciseStreamlinedRejectedWave(context);
@@ -422,6 +423,69 @@ async function exerciseStreamlinedProtectionBlocked(page) {
   assert.match(await page.locator('[data-status]').innerText(), /请按上方提示检查后重试/);
   assert.equal(await page.locator('[data-contribute]').isVisible(), false);
   await page.screenshot({ path: 'artifacts/fc27-browser/streamlined-fsu-not-ready.png' });
+}
+
+async function exerciseStreamlinedTransferRepreview(page) {
+  await page.evaluate(() => {
+    globalThis.streamlinedMount.dispose();
+    const a = globalThis.StreamlinedSmoke, c = a.challenge({ setId: 298, id: 413, scoreRequirement: 100000, submittedScore: 99810 });
+    const row = { ...a.safeItem({ source: 'market', definitionId: 901, rating: 84, points: 830, price: 500,
+      quote: { source: 'futbin', definitionId: 901, price: 500, fetchedAt: 1, expiresAt: 1000 } }), purchaseMaxBuy: 500 };
+    const record = { schema: 1, context: c.context, operationId: 'fixture-298-413', revision: 1, fingerprint: 'settled-plan',
+      challenge: c, plan: { execution: { replanBudget: 180 } },
+      route: { groups: [{ source: 'market', quantity: 1, item: row, items: [row] }] },
+      budget: 180, spent: 0, submittedScore: 99810, completed: false, entries: [], consumedIds: [], fulfilled: [0], contribution: null };
+    const stock = [
+      a.safeItem({ id: 1, definitionId: 245830, rating: 88, points: 8300, locked: true }),
+      a.safeItem({ id: 2, definitionId: 12345, rating: 85, points: 2100, activeSquad: true }),
+    ], transfer = [
+      a.safeItem({ id: 3, definitionId: 245830, rating: 88, points: 8300, pile: 'transfer', executionPile: 'club' }),
+      a.safeItem({ id: 4, definitionId: 240714, rating: 85, points: 2100, pile: 'transfer', executionPile: 'club' }),
+    ];
+    const evidence = { markets: 0, transfers: 0, writes: 0, mutations: 0, conflicts: [], logs: [], selected: null };
+    globalThis.transferRepreview = evidence;
+    const mutate = () => { evidence.mutations++; throw Error('Preview must not execute'); };
+    const session = a.createFc27StreamlinedSession({ now: () => 100, inspect: () => ({ context: c.context, challenge: c }),
+      get: async (key, fallback) => key === a.streamlinedPurchaseKey(c.context) ? structuredClone(record) : fallback,
+      set: async () => { evidence.writes++; },
+      diagnosticLog: { record: row => evidence.logs.push(row) },
+      readInputs: config => ({ context: c.context, challenge: c, policy: { ...a.policy,
+        protectFsuLockedPlayers: true, protectActiveSquad: true },
+      eligibility: a.eligibility, inventory: config.sources.includes('transfer') ? [...stock, ...transfer] : stock,
+      inventoryStats: { byPile: { club: stock.length, transfer: config.sources.includes('transfer') ? transfer.length : 0 } }, assertCurrent() {} }),
+      refreshTransfer: async () => { evidence.transfers++; },
+      readTransferClubConflicts: async ids => { evidence.conflicts.push(ids); return [245830]; },
+      readMarketCandidates: async () => { evidence.markets++; return { market: [row], pricePolicy: { source: 'futbin' } }; },
+      createExecution: async () => ({
+        prepare(plan) { evidence.selected = { ids: plan.items.map(item => item.id), budget: plan.execution.replanBudget,
+          cost: plan.purchaseCost, score: plan.challenge.submittedScore, scope: !!plan.execution.purchaseScope,
+          addition: !!plan.execution.budgetAddition }; },
+        purchase: mutate, transaction: { execute: mutate, recover: async () => ({ status: 'absent' }) },
+      }),
+    });
+    globalThis.streamlinedMount = a.mountFc27StreamlinedPanel({ document: globalThis.document, session,
+      readTarget: () => ({ anchor: globalThis.document.getElementById('native'), setId: c.setId, challengeId: c.id }) });
+  });
+  await page.getByRole('button', { name: 'FCAT 积分解题', exact: true }).click();
+  await page.getByRole('button', { name: '生成方案', exact: true }).click();
+  const retry = page.getByRole('button', { name: '纳入转会列表重新预览', exact: true });
+  await retry.waitFor();
+  assert.match(await page.locator('[data-result]').innerText(), /180 金币.*未买卡、未贡献/);
+  assert.equal(await page.locator('[data-contribute]').isVisible(), false);
+  assert.equal(await page.evaluate(() => globalThis.transferRepreview.logs.some(row => row.event === 'execution-preflight')), false);
+  await retry.evaluate(button => button.click());
+  assert.equal(await page.evaluate(() => globalThis.transferRepreview.transfers), 0, 'Untrusted clicks do not launch a read');
+  await retry.click();
+  await page.getByText('库存预览已生成，尚未移卡、买卡或贡献。', { exact: true }).waitFor();
+  assert.match(await page.locator('[data-result]').innerText(), /已跳过 1 张 Club 已有同版本的转会卡/);
+  assert.equal(await page.locator('[data-transfer]').isChecked(), false, 'One preview does not change saved or form settings');
+  assert.deepEqual(await page.evaluate(() => {
+    const { markets, transfers, writes, mutations, conflicts, selected } = globalThis.transferRepreview;
+    return { markets, transfers, writes, mutations, conflicts, selected };
+  }), { markets: 1, transfers: 1, writes: 0, mutations: 0, conflicts: [[245830, 240714]],
+    selected: { ids: [4], budget: 180, cost: 0, score: 99810, scope: false, addition: false } });
+  assert.equal(await retry.count(), 0);
+  console.log('Streamlined 298/413 Transfer preview Chrome passed: 99,810 points, original balance 180, exact duplicate exclusion, zero writes.');
 }
 
 async function exerciseStreamlinedBatchedInventory(page) {

@@ -3,6 +3,7 @@ import { marketTrafficMessages } from '../../trading/market-traffic-messages.js'
 import { renderStreamlinedExternalSelection } from './fc27-streamlined-external-view.js';
 import { streamlinedPurchaseAudit, streamlinedTotalPurchaseSpent } from '../../streamlined/purchase-journal.js';
 import { pendingStreamlinedReplacement } from '../../streamlined/plan.js';
+import { STREAMLINED_MIN_BUY_PRICE } from '../../streamlined/contract.js';
 
 const number = value => Number.isSafeInteger(value) ? value.toLocaleString('en-US') : '未知';
 const safeReason = error => /^FC27_[A-Z0-9_]+$/.test(error?.message) ? error.message : 'FC27_STREAMLINED_UNAVAILABLE';
@@ -510,6 +511,14 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
         add(output, 'small', transfer.selected
           ? `转会列表：读取 ${number(transfer.readCount)} 张 · 合规 ${number(transfer.eligibleCount)} 张 · 本方案采用 ${number(used)} 张。${transfer.clubConflicts ? `已跳过 ${number(transfer.clubConflicts)} 张 Club 已有同版本的转会卡。` : ''}仍在拍卖中或已售的卡不计入。`
           : '转会列表未纳入：如要计算自己的待售/流拍库存，请勾选「转会列表」后重新生成。仍在拍卖中或已售的卡不计入。');
+        if (!transfer.selected && result.inventorySelection.eligibleCount === 0 && !externalMode && !result.record
+            && !result.recoveryAttempted && !['cancelled', 'completed'].includes(result.status)) {
+          const serial = opened, button = add(output, 'button', '纳入转会列表重新预览');
+          button.type = 'button';
+          button.addEventListener('click', event => {
+            if (event.isTrusted && serial === opened && !externalMode) void solve(undefined, { includeTransfer: true });
+          });
+        }
       };
       const renderSupply = output => {
         if (result.excludedNoSupply > 0) add(output, 'small',
@@ -537,7 +546,8 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       if (!result.plan) {
         const output = node('result');
         if (result.reason === 'FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT' && Number.isSafeInteger(result.remainingBudget)) {
-          add(output, 'div', `${result.budgetAddition ? '追加后预览额度' : '原购卡预算剩余'} ${number(result.remainingBudget)} 金币，本轮没有预算内的可用补卡。未买卡、未贡献。`).className = 'result-summary';
+          const limit = result.belowMinimumBuyPrice ? `低于最低买价（${number(STREAMLINED_MIN_BUY_PRICE)} 金币），未查询市场` : '本轮没有预算内的可用补卡';
+          add(output, 'div', `${result.budgetAddition ? '追加后预览额度' : '原购卡预算剩余'} ${number(result.remainingBudget)} 金币，${limit}。未买卡、未贡献。`).className = 'result-summary';
         } else if (result.reason === 'FC27_STREAMLINED_PURCHASE_NO_SUPPLY' && result.excludedNoSupply > 0) {
           add(output, 'div', `按当前 ${number(result.remainingBudget)} 金币上限换不到其他补卡。已排除刚搜空的版本，未买卡、未贡献。`).className = 'result-summary';
         } else if (result.reason === 'FC27_STREAMLINED_QUOTES_UNAVAILABLE') {
@@ -657,7 +667,8 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       renderTransfer(output);
       const total = result.materialValue == null ? null : result.purchaseCost + result.materialValue;
       const inventoryFirst = result.plan.objective === 'inventory-first';
-      const quoteLabel = inventoryFirst && !marketRun ? '库存优先 · 未查询市场报价' : String(result.quoteSource).toUpperCase();
+      const quoteLabel = result.belowMinimumBuyPrice ? '余额低于最低买价 · 未查询市场报价'
+        : inventoryFirst && !marketRun ? '库存优先 · 未查询市场报价' : String(result.quoteSource).toUpperCase();
       add(output, 'small', `总材料价值 ${number(total)} 金币 · 待购 ${number(result.purchaseCost)} 金币 · 已有材料估值 ${number(result.materialValue)} · ${quoteLabel} · ${number(result.items.length)} 张 / ${number(result.batches.length)} 批`);
       if (orderedExternal) {
         add(output, 'small', '每选一张最多贡献一张。有 Club 同版本时先贡献 Club 卡，再移入所选外部卡。同版本最后移入的一张留在 Club。Club 原来没有同版本时，移入并贡献所选卡。');
@@ -789,12 +800,17 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     } catch (error) { if (serial === opened) node('status').textContent = streamlinedExecutionMessage(safeReason(error)); }
     finally { setBusy(false); }
   });
-  const solve = async additionalBudget => {
+  const solve = async (additionalBudget, { includeTransfer = false } = {}) => {
     if (busy || !origin || !same(origin, read())) return;
     resetProgress(); node('review-stock').hidden = true;
     const serial = opened; shown = null; setBusy(true); clearRendered(); node('result').replaceChildren(); node('contribute').hidden = true; node('status').textContent = '正在准备候选…';
     try {
-      const result = await session.plan(config(), { additionalBudget, onProgress: p => {
+      const settings = config();
+      if (includeTransfer) {
+        settings.mode = 'inventory';
+        if (!settings.sources.includes('transfer')) settings.sources.push('transfer');
+      }
+      const result = await session.plan(settings, { additionalBudget, onProgress: p => {
         if (serial !== opened) return;
         const bar = shadow.querySelector('progress');
         if (p.phase === 'inventory-reload') {
@@ -816,6 +832,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
           ? streamlinedExecutionMessage(result.reason)
         : result.reason === 'FC27_STREAMLINED_PURCHASE_NO_SUPPLY' && result.excludedNoSupply > 0
           ? '本轮无预算内替代，已保留积分和金币，不需反复生成。'
+        : result.plan && includeTransfer ? '库存预览已生成，尚未移卡、买卡或贡献。'
         : result.plan && result.budgetAddition
           ? '追加预算预览已生成，尚未购买或贡献。'
         : result.plan?.execution?.quoteLimited === true ? '部分报价可用：请核对库存消耗和价格，再确认是否执行。'

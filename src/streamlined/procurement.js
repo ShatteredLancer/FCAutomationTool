@@ -1,4 +1,4 @@
-import { integer, same, fail } from './contract.js';
+import { integer, same, fail, STREAMLINED_MIN_BUY_PRICE } from './contract.js';
 import { nextStreamlinedWave, trimStreamlinedContribution } from './waves.js';
 import { isolatedStreamlinedQuotes } from './routes.js';
 import { carriesStreamlinedPurchaseBudget, streamlinedBudgetAdditionOffer, streamlinedPurchaseNeedsRecovery,
@@ -239,7 +239,7 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
           // search cap to the remaining budget instead of skipping offers that
           // could be cheaper; never raise the frozen per-version authority.
           const cap = Math.min(candidate.purchaseMaxBuy, record.budget - record.spent);
-          if (cap < 150) { budgetBlocked = true; continue; }
+          if (cap < STREAMLINED_MIN_BUY_PRICE) { budgetBlocked = true; continue; }
           for (let attempt = 0; attempt < approval.attempts && !stopped; attempt++) {
             report('search', { playerName: candidate.name, rating: candidate.rating, maxBuy: cap,
               attempt: attempt + 1, attemptLimit: approval.attempts });

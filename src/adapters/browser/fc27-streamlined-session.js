@@ -2,7 +2,7 @@ import { normalizeStreamlinedSettings, createStreamlinedSettings } from '../../s
 import { filterStreamlinedItems } from '../../streamlined/eligibility.js';
 import { runStreamlinedPlan } from '../../streamlined/planner.js';
 import { createStreamlinedPlan, pendingStreamlinedReplacement } from '../../streamlined/plan.js';
-import { same, fail, integer } from '../../streamlined/contract.js';
+import { same, fail, integer, STREAMLINED_MIN_BUY_PRICE } from '../../streamlined/contract.js';
 import { runStreamlinedRoutes, expandStreamlinedRoute } from '../../streamlined/routes.js';
 import { streamlinedQuoteFailure, streamlinedQuoteCoverage, validStreamlinedQuote, fatalStreamlinedQuoteFailure, STREAMLINED_QUOTE_BUDGET_MS } from '../../streamlined/quotes.js';
 import { normalizeStreamlinedProtectionFailure } from '../../streamlined/protection.js';
@@ -377,6 +377,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
           budgetAddition = { amount: additionalBudget, priorRevision: saved.revision, priorRemaining: budgetOffer.remaining };
         }
         const replanBudget = priorBudget === null ? null : priorBudget + (budgetAddition?.amount ?? 0);
+        const belowMinimumBuyPrice = replanBudget !== null && replanBudget < STREAMLINED_MIN_BUY_PRICE;
         unchanged(origin);
         if (stopRequested || run !== planningRun) fail('CANCELLED');
         if (sameTarget && streamlinedPurchaseNeedsRecovery(saved) && !retired) {
@@ -527,7 +528,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
           || filtered.items.reduce((sum, item) => sum + item.points, 0) < input.challenge.remainingScore;
         const ids = [...new Set(filtered.items.map(i => i.definitionId))];
         const references = {}; let quoteSource = 'futgg', quoteReadError = null, purchaseAttempts = 3;
-        if (prices && config.mode !== 'market' && !inventoryFirst) {
+        if (prices && config.mode !== 'market' && !inventoryFirst && !belowMinimumBuyPrice) {
           const inventoryQuotesStartedAt = now();
           for (let offset = 0; offset < ids.length; offset += 250) {
             check();
@@ -554,7 +555,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         if (fatalStreamlinedQuoteFailure(quoteReadError)) throw Error(quoteReadError);
         let market = [], marketError = null, marketCoverage = null;
         const marketRequested = marketNeeded && config.mode !== 'inventory';
-        const canLookUpMarket = marketRequested && replanBudget !== 0 && typeof readMarketCandidates === 'function';
+        const canLookUpMarket = marketRequested && !belowMinimumBuyPrice && typeof readMarketCandidates === 'function';
         if (canLookUpMarket) {
           try {
             check(); const data = await waitRead(report => readMarketCandidates({ input, ids, quoteSource, references, check,
@@ -608,7 +609,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         market = market.filter(item => !transferClubConflicts.has(item.definitionId));
         const pricedCount = market.length;
         if (replanBudget !== null) market = market.filter(item => (item.purchaseMaxBuy ?? item.price) <= replanBudget);
-        const marketBudgetLimited = marketRequested && (replanBudget === 0 || pricedCount > 0 && !market.length);
+        const marketBudgetLimited = marketRequested && (belowMinimumBuyPrice || pricedCount > 0 && !market.length);
         const carriedSupplyMisses = marketRequested && sameTarget && retired !== 'user-cancelled'
           ? streamlinedSupplyExclusions(saved, quoteAt) : [];
         const beforeSupplyFilter = market.length;
@@ -618,8 +619,8 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         }
         const excludedNoSupply = beforeSupplyFilter - market.length;
         if (fatalStreamlinedQuoteFailure(quoteReadError)) throw Error(quoteReadError);
-        if (!inventoryFirst) quoteReadError ??= streamlinedQuoteFailure(references, quoteSource, ids, quoteAt, { requireFresh: false });
-        const inventoryCoverage = streamlinedQuoteCoverage(references, quoteSource, ids, quoteAt);
+        if (!inventoryFirst && !belowMinimumBuyPrice) quoteReadError ??= streamlinedQuoteFailure(references, quoteSource, ids, quoteAt, { requireFresh: false });
+        const inventoryCoverage = streamlinedQuoteCoverage(references, quoteSource, belowMinimumBuyPrice ? [] : ids, quoteAt);
         const quoteCoverage = { inventory: inventoryCoverage, market: marketCoverage,
           limited: !!quoteReadError || !inventoryFirst && !!prices && config.mode !== 'market' && inventoryCoverage.valid < inventoryCoverage.requested
             || !!marketCoverage && marketCoverage.valid < marketCoverage.requested };
@@ -669,7 +670,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
           routes = result.routes ?? [];
         }
         check();
-        if (!result.items?.length && marketBudgetLimited && (!marketQuoteLimited || replanBudget === 0)) {
+        if (!result.items?.length && marketBudgetLimited && (!marketQuoteLimited || belowMinimumBuyPrice)) {
           result = { ...result, status: 'unavailable', reason: 'FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT' };
         } else if (!result.items?.length && excludedNoSupply && !market.length && !quoteCoverage.limited) {
           result = { ...result, status: 'unavailable', reason: 'FC27_STREAMLINED_PURCHASE_NO_SUPPLY' };
@@ -690,8 +691,9 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
               ...(result.route?.budgetPartial ? { budgetPartial: true } : {}),
               ...(purchaseScope ? { purchaseScope } : {}),
               ...(quoteCoverage.limited ? { quoteLimited: true } : {}) } }) : null;
-        let execution = null, executionReason = 'FC27_STREAMLINED_WRITE_CONTRACT_UNVERIFIED', executionRecovery = null, executionError = null;
-        if (previewOnly) executionReason = 'FC27_STREAMLINED_REPLAN_PREVIEW_ONLY';
+        let execution = null, executionReason = plan ? 'FC27_STREAMLINED_WRITE_CONTRACT_UNVERIFIED' : null;
+        let executionRecovery = null, executionError = null;
+        if (plan && previewOnly) executionReason = 'FC27_STREAMLINED_REPLAN_PREVIEW_ONLY';
         else if (plan && typeof createExecution === 'function') {
           try {
             execution = await createExecution(origin.context, plan); check();
@@ -701,7 +703,8 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         }
         if (plan) preview = { origin, input, items: result.items, plan, execution };
         if (plan && routes.length) routePreview = { origin, input, config, routes, result, quoteSource, marketError, budgetOffer, budgetAddition, excludedNoSupply, previewOnly,
-          inventorySelection, quoteCoverage, quoteReadError, execution: plan.execution };
+          inventorySelection, remainingBudget: replanBudget ?? undefined, belowMinimumBuyPrice, marketBudgetLimited,
+          quoteCoverage, quoteReadError, execution: plan.execution };
         const inventoryStats = input.inventoryStats ?? {};
         const excluded = result.excluded ?? {};
         const filteredInventoryCount = Object.values(filtered.excluded ?? {})
@@ -752,7 +755,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
           }
         }
         return { ...result, plan, quoteSource, quoteReadError, quoteCoverage, marketError, marketAvailable: marketProvider,
-          remainingBudget: replanBudget ?? undefined, marketBudgetLimited, budgetOffer, budgetAddition, excludedNoSupply,
+          remainingBudget: replanBudget ?? undefined, belowMinimumBuyPrice, marketBudgetLimited, budgetOffer, budgetAddition, excludedNoSupply,
           marketPending: marketRequested && !marketBudgetLimited && !excludedNoSupply && !market.length && !marketQuoteLimited, policy: input.policy,
           inventoryStats: input.inventoryStats ?? null,
           inventorySelection,
@@ -789,6 +792,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         return { ...saved.result, ...result, plan, routes: saved.routes, selectedRoute: routeId, quoteSource: saved.quoteSource,
           quoteCoverage: saved.quoteCoverage, quoteReadError: saved.quoteReadError,
           marketAvailable: true, marketPending: false, marketError: saved.marketError, executionReason, liveExecutionEnabled: !!execution,
+          remainingBudget: saved.remainingBudget, belowMinimumBuyPrice: saved.belowMinimumBuyPrice, marketBudgetLimited: saved.marketBudgetLimited,
           budgetOffer: saved.budgetOffer, budgetAddition: saved.budgetAddition, excludedNoSupply: saved.excludedNoSupply,
           policy: saved.input.policy, inventoryStats: saved.input.inventoryStats ?? null, inventorySelection: saved.inventorySelection };
       } catch (error) { preview = null; return { status: 'blocked', reason: safeReason(error) }; }

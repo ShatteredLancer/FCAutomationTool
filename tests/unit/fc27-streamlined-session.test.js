@@ -4,6 +4,46 @@ import { challenge, safeItem, policy, eligibility } from '../helpers/streamlined
 import { assertStreamlinedPlan } from '../../src/streamlined/plan.js';
 import { normalizeStreamlinedSettings } from '../../src/streamlined/settings.js';
 import { createGalleryReferencePrices } from '../../src/gallery/reference-prices.js';
+import { streamlinedPurchaseKey } from '../../src/streamlined/purchase-journal.js';
+
+it.each([{ balance: 10, price: 500, reads: 0 }, { balance: 149, price: 500, reads: 0 },
+  { balance: 10, price: 500, reads: 0, stock: true },
+  { balance: 150, price: 150, reads: 1 }, { balance: 180, price: 500, reads: 1 }])
+('298/413 respects the minimum buy price with $balance coins (stock=$stock)', async ({ balance, price, reads, stock }) => {
+  const c = challenge({ setId: 298, id: 413, scoreRequirement: 100000, submittedScore: 99810 });
+  const market = { ...safeItem({ source: 'market', definitionId: 99, rating: 84, points: 830, price,
+    quote: { source: 'futbin', definitionId: 99, price, fetchedAt: 1, expiresAt: 1000 } }), purchaseMaxBuy: price };
+  const old = { schema: 1, context: c.context, operationId: 'budget-298-413', revision: 1, fingerprint: 'settled-plan',
+    challenge: c, plan: { execution: { replanBudget: balance } },
+    route: { groups: [{ source: 'market', quantity: 1, item: market, items: [market] }] },
+    budget: balance, spent: 0, submittedScore: c.submittedScore, completed: false, entries: [], consumedIds: [], fulfilled: [0], contribution: null };
+  const diagnosticLog = { record: vi.fn() }, set = vi.fn(), prices = { load: vi.fn() };
+  const createExecution = vi.fn(async () => ({ prepare() {} }));
+  const readMarketCandidates = vi.fn(async () => ({ market: [market], pricePolicy: { source: 'futbin' } }));
+  const inventory = stock ? [safeItem({ id: 10, rating: 84, points: 830 })] : [];
+  const session = createFc27StreamlinedSession({ now: () => 100, inspect: () => ({ context: c.context, challenge: c }),
+    readInputs: () => ({ context: c.context, challenge: c, policy, eligibility, inventory, assertCurrent() {} }),
+    get: async (key, fallback) => key === streamlinedPurchaseKey(c.context) ? structuredClone(old) : fallback,
+    set, prices, createExecution, diagnosticLog, readMarketCandidates });
+  const result = await session.plan({ mode: 'inventory-market', sources: ['club', 'storage'],
+    objective: stock ? 'lowest-value' : 'inventory-first' });
+  expect(readMarketCandidates).toHaveBeenCalledTimes(reads);
+  expect(prices.load).not.toHaveBeenCalled();
+  expect(set).not.toHaveBeenCalled();
+  if (stock) {
+    expect(result).toMatchObject({ status: 'ready', purchaseCost: 0, remainingBudget: 10, belowMinimumBuyPrice: true,
+      quoteCoverage: { limited: false }, items: [{ id: 10, price: null }] });
+    return;
+  }
+  if (balance === 150) {
+    expect(result).toMatchObject({ status: 'ready', purchaseCost: 150, remainingBudget: 150 });
+    return;
+  }
+  expect(result).toMatchObject({ status: 'unavailable', reason: 'FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT',
+    remainingBudget: balance, plan: null, liveExecutionEnabled: false, executionReason: null });
+  expect(createExecution).not.toHaveBeenCalled();
+  expect(diagnosticLog.record.mock.calls.flat().some(row => row.event === 'execution-preflight')).toBe(false);
+});
 
 it('reads the parent Set overview separately without binding it into executable child context', () => {
   const c = challenge({ id: 61, setId: 31, scoreRequirement: 20000 });

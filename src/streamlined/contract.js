@@ -1,6 +1,7 @@
 import { createSeasonContext } from '../fc27/prelaunch-contract.js';
 
 export const STREAMLINED_SCHEMA = 1;
+export const STREAMLINED_MIN_BUY_PRICE = 150;
 export const integer = (v, min = 0, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(v) && v >= min && v <= max;
 export const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // Reviewed EA Set remaining-seconds projection only. This is not an expiry

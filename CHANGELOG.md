@@ -5,6 +5,10 @@ All notable user-facing changes are documented here. This project follows
 
 ## [Unreleased]
 
+## [27.0.140] - 2026-12-19
+
+- 积分 SBC 剩余预算低于 150 金币时跳过市场查询；当前库存无合规材料时可一键纳入转会列表做仅库存预览。未生成方案时不再误报贡献接口。
+
 ## [27.0.139] - 2026-12-19
 
 - 积分 SBC 生成方案前核对转会卡在 Club 的同版本，跳过冲突卡，保留原积分、已购记录和剩余预算。
