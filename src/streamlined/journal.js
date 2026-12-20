@@ -1,5 +1,5 @@
 import { contextKey, createSeasonContext } from '../fc27/prelaunch-contract.js';
-import { assertStreamlinedPlan, pendingStreamlinedReplacement } from './plan.js';
+import { assertStreamlinedPlan, isStreamlinedExternalSelection, pendingStreamlinedReplacement } from './plan.js';
 import { same, integer, fail, streamlinedDeadlineReprojection } from './contract.js';
 import { projectStreamlinedReceipt } from './contribution.js';
 import { createCompactStorage } from '../runtime/compact-storage.js';
@@ -115,6 +115,25 @@ export function validateStreamlinedJournal(record, context) {
   return record;
 }
 
+const isolationKey = context => `${streamlinedJournalKey(context)}:isolated`;
+function canIsolateExternal(record) {
+  const pending = record?.batches.find(batch => ['pending', 'unknown'].includes(batch.state));
+  return pending?.receipt?.status === 'accepted' && pending.receipt.code === 200 && !pending.receipt.transportWarning
+    && !pending.receipt.challengeCompleted && pending.receipt.submittedScore < record.plan.challenge.targetScore
+    && isStreamlinedExternalSelection(record.plan) && !record.plan.execution
+    && record.plan.items.every(item => item.source === 'inventory' && !item.purchaseReceipt);
+}
+
+// Isolated contributions remain unresolved. Keep exact snapshots so the old
+// target and physical identities stay reserved even after the slot is reused.
+export async function readIsolatedContributions(get, context) {
+  const rows = await get(isolationKey(context), []) ?? [];
+  if (!Array.isArray(rows) || rows.length > 50 || rows.some(row => !canIsolateExternal(validateStreamlinedJournal(row, context)))) {
+    fail('JOURNAL_INVALID');
+  }
+  return structuredClone(rows);
+}
+
 export function createStreamlinedJournal({ get, set, now = () => Date.now(), canReplaceArchived = async () => false } = {}) {
   ({ get, set } = createCompactStorage({ get, set }));
   let tail = Promise.resolve();
@@ -136,7 +155,22 @@ export function createStreamlinedJournal({ get, set, now = () => Date.now(), can
     });
     tail = task.catch(() => {}); return task;
   };
-  return Object.freeze({ read: async context => { const record = await read(context); return record?.retired ? null : record; }, write,
+  const isolated = context => readIsolatedContributions(get, context);
+  const isIsolated = async record => canIsolateExternal(record)
+    && (await isolated(record.context)).some(row => same(row, record));
+  return Object.freeze({ read: async context => {
+    const record = await read(context);
+    return record?.retired || await isIsolated(record) ? null : record;
+  }, write, isolated,
+    async isolate(expected) {
+      const prior = await read(expected.context);
+      if (!same(prior, expected) || !canIsolateExternal(prior)) fail('JOURNAL_CHANGED');
+      const rows = await isolated(expected.context);
+      if (rows.length >= 50 || rows.some(row => row.revision === prior.revision)) fail('JOURNAL_ARCHIVE_CONFLICT');
+      rows.push(prior);
+      await set(isolationKey(prior.context), rows);
+      if (!same(rows, await isolated(prior.context))) fail('JOURNAL_ARCHIVE_FAILED');
+    },
     async retire(expected) {
       const task = tail.then(async () => {
         const prior = await read(expected.context);
@@ -169,7 +203,7 @@ export function createStreamlinedJournal({ get, set, now = () => Date.now(), can
     if (replaceRemainder && !replacement) fail('RECOVERY_REQUIRED');
     if (prior && !prior.retired && !isUnsentStreamlinedJournal(prior)
         && (hasStreamlinedRemainder(prior) || prior.batches.some(b => ['pending', 'unknown'].includes(b.state))) && !replacement
-        && !await canReplaceArchived(prior)) fail('RECOVERY_REQUIRED');
+        && !await isIsolated(prior) && !await canReplaceArchived(prior)) fail('RECOVERY_REQUIRED');
     if (replacement || restart) {
       const key = `${streamlinedJournalKey(plan.context)}:history:${prior.revision}`;
       try {

@@ -9,6 +9,15 @@ export const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // field and enforce the earlier deadline before a native write.
 export const streamlinedDeadlineReprojection = (before, after) => integer(before, 1) && integer(after, 1)
   && Math.abs(before - after) === 1;
+// Post-dispatch comparison only. A reopened Set may project the same deadline
+// one second differently. Never substitute this comparison for write checks.
+export function matchesStreamlinedReadback(expected, fresh, receipt) {
+  const changed = { ...expected, status: fresh.status, submittedScore: fresh.submittedScore, remainingScore: fresh.remainingScore };
+  if (receipt?.status === 'accepted' && receipt.challengeCompleted === false && fresh.status === 'IN_PROGRESS'
+      && receipt.submittedScore === fresh.submittedScore && fresh.submittedScore < expected.targetScore
+      && streamlinedDeadlineReprojection(expected.endTime, fresh.endTime)) changed.endTime = fresh.endTime;
+  return same(changed, fresh);
+}
 export const fail = code => { throw Error(`FC27_STREAMLINED_${code}`); };
 export const deepFreeze = value => {
   if (value && typeof value === 'object') { Object.values(value).forEach(deepFreeze); Object.freeze(value); }

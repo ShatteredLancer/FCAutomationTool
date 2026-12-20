@@ -5,6 +5,9 @@ import { validStreamlinedPurchaseScope } from './purchase-scope.js';
 export const pendingStreamlinedReplacement = (record, batch) => batch?.state === 'confirmed'
   && batch.replacementsConfirmed !== true && record.plan?.batches?.[batch.index]?.some(item => item.replaceWith) === true;
 
+export const isStreamlinedExternalSelection = plan => plan.objective === 'inventory-first' && !plan.route
+  && plan.items.some(item => item.replaceWith || ['transfer', 'unassigned'].includes(item.pile));
+
 function validReplacements(items, batches, plan) {
   if (!items.some(item => item.replaceWith !== undefined)) return true;
   if (plan.objective !== 'inventory-first' || plan.route || plan.execution) return false;

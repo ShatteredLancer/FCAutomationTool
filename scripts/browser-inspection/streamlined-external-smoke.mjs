@@ -28,6 +28,11 @@ export async function exerciseStreamlinedExternal(page) {
         assertCurrent() {}, resolveDisplayItem: ref => inventory.find(item => item.id === ref.id) };
     },
     get: async (_key, fallback) => fallback, set: async () => { evidence.writes++; },
+    createCancellation: async () => ({
+      inspectCancellation: async () => evidence.cancelled ? null : { canCancel: true,
+        external: { foreign: true, setId: 275, challengeId: 375, pendingWriteCount: 1, receiptScore: 4370 } },
+      cancelPlan: async () => { evidence.cancelled = true; },
+    }),
     prices: { load: async () => { evidence.quotes++; throw Error('unexpected quote'); } },
     createExecution: async () => ({ prepare(plan) { evidence.plan = plan; },
       inspectContributionHistory: async () => evidence.offerHistory ? ({ recovery: { setId: 32, challengeId: 62, currentScore: 3860,
@@ -94,6 +99,19 @@ export async function exerciseStreamlinedExternal(page) {
   assert.equal(await page.locator('[data-settings]').isVisible(), false);
   assert.match(await page.locator('[data-result]').innerText(), /先贡献 Club 同版本/);
   const choices = page.locator('[data-external-list] input[type=checkbox]');
+  const cancel = page.locator('[data-cancel-plan]');
+  assert.equal(await cancel.isVisible(), true);
+  assert.match(await page.locator('[data-cancel-note]').innerText(), /275.*375.*4,370/);
+  await choices.first().check();
+  await page.locator('[data-external-prepare]').click();
+  assert.equal(await cancel.isVisible(), true);
+  await cancel.click();
+  assert.match(await page.locator('[data-status]').innerText(), /刷新列表/);
+  assert.equal(await page.locator('[data-contribute]').isVisible(), false);
+  assert.equal(await page.evaluate(() => globalThis.externalSmoke.cancelled), true);
+  await page.locator('[data-external-refresh]').click();
+  assert.equal(await choices.first().isChecked(), false);
+  assert.equal(await cancel.innerText(), '取消当前计划');
   await choices.nth(0).check(); await choices.nth(1).check();
   await page.getByRole('button', { name: '下一页', exact: true }).click();
   assert.equal(await choices.count(), 3); assert.equal(await choices.last().isDisabled(), true);
@@ -170,6 +188,7 @@ export async function exerciseStreamlinedExternal(page) {
   await page.evaluate(() => { globalThis.externalSmoke.protectionFailure = true; });
   await page.getByRole('button', { name: '刷新列表', exact: true }).click();
   assert.match(await page.locator('[data-status]').innerText(), /原生主阵容缓存缺失/);
+  assert.equal(await cancel.isVisible(), true);
   assert.equal(await page.getByRole('button', { name: '准备贡献预览', exact: true }).isDisabled(), true);
   await page.evaluate(() => { globalThis.externalSmoke.protectionFailure = false; });
   await page.getByRole('button', { name: '刷新列表', exact: true }).click();

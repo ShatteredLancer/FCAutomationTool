@@ -3,6 +3,44 @@ import { createFc27StreamlinedPersistence } from './fc27-streamlined-persistence
 import { createFc27StreamlinedReconciler } from '../ea/fc27-streamlined-reconciliation.js';
 import { createFc27StreamlinedCache } from '../ea/fc27-streamlined-cache.js';
 import { createStreamlinedTransaction } from '../../streamlined/transaction.js';
+import { same, fail } from '../../streamlined/contract.js';
+
+// Explicit cancellation owns the account lock through reconciliation AND
+// archival. Borrow the lease, never request a nested Web Lock. Only the
+// displayed journal may be reconciled; reads always use its original Set.
+export async function reconcileExternalCancellation(root, { now, journal, check, expected, maintenance, foreign }) {
+  check();
+  const reconciler = createFc27StreamlinedReconciler(root, { now, nativeReauth: true, requirePage: false });
+  const cache = maintenance ?? await createFc27StreamlinedCache(root, { now });
+  let differentScore = false;
+  const transaction = createStreamlinedTransaction({ now,
+    lock: { acquire: () => { check(); return check; } },
+    journal: {
+      async read(context) {
+        const record = await journal.read(context);
+        check();
+        if (!same(record, expected)) fail('CANCEL_PLAN_CHANGED');
+        return record;
+      },
+      write: (...args) => { check(); return journal.write(...args); },
+    },
+    adapter: {
+      async reconcile(...args) {
+        try { return await reconciler.reconcile(...args); }
+        catch (error) { differentScore = error.absentWithScoreConflict === true; throw error; }
+      },
+      finalize(...args) { check(); return cache.apply(...args); },
+    },
+  });
+  const result = await transaction.recover(expected.context);
+  check();
+  if (foreign && differentScore && result.reason === 'FC27_STREAMLINED_PROGRESS_CHANGED') {
+    await journal.isolate(expected);
+    return { isolated: true };
+  }
+  if (result.status !== 'recovered') throw Error(result.reason ?? 'FC27_STREAMLINED_RECOVERY_REQUIRED');
+  return { record: result.record };
+}
 
 // Login recovery is read-only at EA. No writer, initiation, purchase or reward
 // claim exists in this composition. It also works after EA locks the completed

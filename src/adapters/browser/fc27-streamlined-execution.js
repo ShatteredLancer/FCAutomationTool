@@ -1,4 +1,6 @@
 import { createFc27StreamlinedPersistence } from './fc27-streamlined-persistence.js';
+import { reconcileExternalCancellation } from './fc27-streamlined-recovery.js';
+import { isStreamlinedExternalSelection } from '../../streamlined/plan.js';
 import { createFc27StreamlinedProvider } from '../ea/fc27-streamlined-provider.js';
 import { createFc27StreamlinedPageMaintenance } from '../ea/fc27-streamlined-page.js';
 import { readFc27Context } from '../ea/fc27-local-read.js';
@@ -19,7 +21,7 @@ import { createFc27StreamlinedMaterializationRecovery } from '../ea/fc27-streaml
 import { createStreamlinedMaterializationJournal } from '../../streamlined/materialization-journal.js';
 import { assertStreamlinedRecoveryIsolation, isStreamlinedStockPlan, streamlinedPurchaseContributionPlan } from '../../streamlined/recovery-isolation.js';
 import { projectStreamlinedPurchaseHandoff } from '../../streamlined/purchase-handoff.js';
-import { hasStreamlinedRemainder, isUnsentStreamlinedJournal, streamlinedContributionRetirementReason, streamlinedContributionRecovery,
+import { createStreamlinedJournal, hasStreamlinedRemainder, isUnsentStreamlinedJournal, streamlinedContributionRetirementReason, streamlinedContributionRecovery,
   canReplaceStreamlinedRejectedWave } from '../../streamlined/journal.js';
 
 export async function assertStreamlinedOtherTransactions(get, context) {
@@ -83,7 +85,26 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
         ...(current?.batches.filter(batch => ['pending', 'unknown', 'confirmed'].includes(batch.state))
           .flatMap(batch => batch.refs.map(ref => ref.id)) ?? []),
       ] });
-      if (current?.batches.some(batch => ['pending', 'unknown'].includes(batch.state))) {
+      const pending = current?.batches.find(batch => ['pending', 'unknown'].includes(batch.state));
+      // Only an independent, manually selected inventory run can be closed
+      // from another child. Never take ownership of a procurement handoff.
+      if (current && isStreamlinedExternalSelection(current.plan) && !current.plan.execution
+          && current.plan.items.every(item => item.source === 'inventory' && !item.purchaseReceipt)
+          && (pending ? pending.receipt?.status === 'accepted' && !pending.receipt.challengeCompleted
+            && pending.receipt.submittedScore < current.plan.challenge.targetScore
+            : streamlinedContributionRetirementReason(current) === null)
+          && (!saved || !streamlinedPurchaseNeedsRecovery(saved) || await marketJournal.isRetired(saved))) {
+        await materializationJournal.assertSettled();
+        await assertStreamlinedOtherTransactions(get, context);
+        if (!same(readFc27Context(root), context)) fail('CONTEXT_CHANGED');
+        if (epoch !== cancelEpoch) fail('CANCELLED');
+        const external = { ...streamlinedContributionRecovery(current), foreign: !cancellationTarget(current.plan, challenge),
+          receiptScore: pending?.receipt.submittedScore ?? current.submittedScore };
+        const reserved = preview().reserved;
+        cancellation = { saved, current, external, challenge };
+        return { canCancel: true, external, reserved };
+      }
+      if (pending) {
         return preview('FC27_STREAMLINED_HISTORY_CONTRIBUTION_PENDING');
       }
       if (!saved || !cancellationTarget(saved, challenge) || saved.completed) return null;
@@ -112,8 +133,7 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
       if (typeof release !== 'function') fail('BUSY');
       try {
         const saved = await marketJournal.read(context), current = await persistence.journal.read(context);
-        if (!same(saved, expected.saved) || !same(current, expected.current) || await marketJournal.isRetired(saved)) fail('CANCEL_PLAN_CHANGED');
-        if (!cancellationTarget(saved, challenge) || !canCancelStreamlinedPurchase(saved, current)) fail('CANCEL_PLAN_CHANGED');
+        if (!same(saved, expected.saved) || !same(current, expected.current)) fail('CANCEL_PLAN_CHANGED');
         await assertStreamlinedOtherTransactions(get, context);
         await materializationJournal.assertSettled();
         // History copy and retirement index are separate, potentially
@@ -124,6 +144,31 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
           checkTarget();
         };
         check();
+        if (expected.external) {
+          if (!cancellationTarget(expected, challenge)
+              || saved && streamlinedPurchaseNeedsRecovery(saved) && !await marketJournal.isRetired(saved)) fail('CANCEL_PLAN_CHANGED');
+          const journal = createStreamlinedJournal({ get, now, set: (key, value) => { check(); return set(key, value); } });
+          let settled = current;
+          if (expected.external.pendingWriteCount) {
+            // Never project the previous SBC's score onto the open SBC.
+            const refresh = !expected.external.foreign && challenge.submittedScore !== expected.external.receiptScore;
+            const result = await reconcileExternalCancellation(root, { now, journal, check, expected: current, foreign: expected.external.foreign,
+              maintenance: refresh ? await createMaintenance(root, { now }) : null });
+            check();
+            if (result.isolated) {
+              cancellation = null;
+              return { status: 'cancelled', isolated: true, reason: 'FC27_STREAMLINED_EXTERNAL_ISOLATED' };
+            }
+            settled = result.record;
+          }
+          check();
+          if (hasStreamlinedRemainder(settled)) await journal.retire(settled);
+          check();
+          cancellation = null;
+          return { status: 'cancelled', reason: 'FC27_STREAMLINED_PLAN_CANCELLED' };
+        }
+        if (!saved || await marketJournal.isRetired(saved) || !cancellationTarget(saved, challenge)
+            || !canCancelStreamlinedPurchase(saved, current)) fail('CANCEL_PLAN_CHANGED');
         const guarded = createStreamlinedPurchaseJournal({ get, assertHeld: check,
           set: (key, value) => { check(); return set(key, value); } });
         await guarded.retire(saved, current, 'user-cancelled');

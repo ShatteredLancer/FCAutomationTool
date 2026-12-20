@@ -2,7 +2,7 @@ import { contextKey } from '../fc27/prelaunch-contract.js';
 import { integer, same, fail } from './contract.js';
 import { assertStreamlinedPlan, pendingStreamlinedReplacement } from './plan.js';
 import { approvedStreamlinedPurchaseRoute } from './purchase-scope.js';
-import { validateStreamlinedJournal, streamlinedContributionRetirementReason } from './journal.js';
+import { readIsolatedContributions, validateStreamlinedJournal, streamlinedContributionRetirementReason } from './journal.js';
 import { createCompactStorage } from '../runtime/compact-storage.js';
 
 const hasConfirmedCompletion = record => record?.completed === true && integer(record.challenge?.targetScore, 1)
@@ -298,13 +298,20 @@ export function createStreamlinedPurchaseJournal({ get, set, assertHeld = () => 
       ...(row.contributionJournal?.batches.filter(batch => states.includes(batch.state))
         .flatMap(batch => batch.refs.map(ref => ref.id)) ?? [])];
   };
-  const reservedIds = async context => [...new Set((await readRetired(context)).flatMap(reservedFor))];
+  const externalIds = record => record.plan.items.flatMap(item => item.replaceWith ? [item.id, item.replaceWith.id] : [item.id]);
+  const reservedIds = async context => [...new Set([...(await readRetired(context)).flatMap(reservedFor),
+    ...(await readIsolatedContributions(get, context)).flatMap(externalIds)])];
   const isRetiredContribution = async record => {
     const row = (await readRetired(record.context)).find(row => row.contributionJournal?.plan.fingerprint === record.plan.fingerprint);
     if (row && !same(row.contributionJournal, record)) fail('PURCHASE_ARCHIVE_CONFLICT');
     return !!row;
   };
   const assertAvailable = async (context, challenge, refs = []) => {
+    for (const old of await readIsolatedContributions(get, context)) {
+      if (old.plan.challenge.id === challenge.id && old.plan.challenge.setId === challenge.setId) fail('HISTORY_TARGET_UNRESOLVED');
+      const reserved = new Set(externalIds(old));
+      if (refs.some(ref => reserved.has(ref.id ?? ref.itemId) || reserved.has(ref.replaceWith?.id))) fail('FOREIGN_PURCHASE_MATERIAL_RESERVED');
+    }
     for (const row of await readRetired(context)) {
       const { record } = row;
       if ((record.contribution || row.contributionJournal?.batches.some(batch => ['pending', 'unknown'].includes(batch.state)))

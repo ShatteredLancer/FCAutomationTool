@@ -1,7 +1,7 @@
 import { normalizeStreamlinedSettings, createStreamlinedSettings } from '../../streamlined/settings.js';
 import { filterStreamlinedItems } from '../../streamlined/eligibility.js';
 import { runStreamlinedPlan } from '../../streamlined/planner.js';
-import { createStreamlinedPlan, pendingStreamlinedReplacement } from '../../streamlined/plan.js';
+import { createStreamlinedPlan, isStreamlinedExternalSelection, pendingStreamlinedReplacement } from '../../streamlined/plan.js';
 import { same, fail, integer, STREAMLINED_MIN_BUY_PRICE } from '../../streamlined/contract.js';
 import { runStreamlinedRoutes, expandStreamlinedRoute } from '../../streamlined/routes.js';
 import { streamlinedQuoteFailure, streamlinedQuoteCoverage, validStreamlinedQuote, fatalStreamlinedQuoteFailure, STREAMLINED_QUOTE_BUDGET_MS } from '../../streamlined/quotes.js';
@@ -189,11 +189,18 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
       if (!history && (contribution.reason === 'FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED'
           || ['observed', 'recovered'].includes(contribution.status))
           && typeof activeExecution.inspectContributionHistory === 'function') {
-        const candidate = await activeExecution.inspectContributionHistory(origin.challenge);
-        unchanged(origin);
+        // Reconciliation may just have refreshed the native child. Bind the
+        // archive action to that exact post-readback page, not the stale one.
+        const refreshed = capture();
+        if (!sameChild(refreshed, origin) || !same(refreshed, origin)
+            && !(contribution.status === 'recovered' && refreshed.challenge.submittedScore === contribution.record?.submittedScore
+              && same(refreshed, { ...origin, challenge: { ...origin.challenge, status: refreshed.challenge.status,
+                submittedScore: refreshed.challenge.submittedScore, remainingScore: refreshed.challenge.remainingScore } }))) fail('CONTEXT_CHANGED');
+        const candidate = await activeExecution.inspectContributionHistory(refreshed.challenge);
+        unchanged(refreshed);
         if (candidate) {
           contribution = { ...contribution, ...candidate };
-          if (candidate.historyAction?.canArchive) history = { origin, execution: activeExecution, kind: 'contribution' };
+          if (candidate.historyAction?.canArchive) history = { origin: refreshed, execution: activeExecution, kind: 'contribution' };
         }
       }
       let result = ['recovery-required', 'blocked', 'replan-required'].includes(contribution.status) || purchase.status === 'absent'
@@ -230,8 +237,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         // Manual external plans use the existing inventory-first objective
         // without an economic route. Recover the ordering rule from frozen
         // contents without adding fields to the durable Journal schema.
-        const externalSelection = record.plan.objective === 'inventory-first' && !record.plan.route
-          && record.plan.items.some(item => item.replaceWith || ['transfer', 'unassigned'].includes(item.pile));
+        const externalSelection = isStreamlinedExternalSelection(record.plan);
         if (externalSelection && !record.plan.execution && !record.plan.items.some(item => item.replaceWith)) {
           const clubs = new Set(record.plan.items.filter(item => item.pile === 'club').map(item => item.definitionId));
           if (record.batches.some(batch => batch.state === 'waiting' && batch.refs.some(ref =>
@@ -296,7 +302,8 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
       try {
         const config = { ...normalizeStreamlinedSettings(value), sources: ['club', 'transfer', 'unassigned'] }, origin = capture();
         const input = await withRosterRefresh(origin, () => readInputs(config)); input.assertCurrent();
-        const reservedIds = await purchaseJournal.reservedIds(origin.context);
+        const reservedIds = [...await purchaseJournal.reservedIds(origin.context),
+          ...(sameChild(origin, detached) ? detached.reserved : [])];
         unchanged(origin); input.assertCurrent();
         if (stopRequested || run !== planningRun) fail('CANCELLED');
         if (!same(input.context, origin.context) || !same(input.challenge, origin.challenge)) fail('CONTEXT_CHANGED');
@@ -315,8 +322,10 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
       try {
         unchanged(saved.origin);
         const input = await withRosterRefresh(saved.origin, () => readInputs(saved.config)); input.assertCurrent();
-        await purchaseJournal.assertAvailable(saved.origin.context, saved.origin.challenge);
-        const reservedIds = await purchaseJournal.reservedIds(saved.origin.context);
+        const previewOnly = sameChild(saved.origin, detached);
+        if (!previewOnly) await purchaseJournal.assertAvailable(saved.origin.context, saved.origin.challenge);
+        const reservedIds = [...await purchaseJournal.reservedIds(saved.origin.context),
+          ...(previewOnly ? detached.reserved : [])];
         const check = () => {
           unchanged(saved.origin); input.assertCurrent();
           if (stopRequested || run !== planningRun) fail('CANCELLED');
@@ -332,7 +341,8 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         const plan = createStreamlinedPlan({ context: input.context, challenge: input.challenge, policy: input.policy,
           result, objective: 'inventory-first' });
         let execution = null, executionReason = 'FC27_STREAMLINED_WRITE_CONTRACT_UNVERIFIED', executionRecovery = null;
-        if (typeof createExecution === 'function') {
+        if (previewOnly) executionReason = 'FC27_STREAMLINED_REPLAN_PREVIEW_ONLY';
+        else if (typeof createExecution === 'function') {
           try { execution = await createExecution(saved.origin.context, plan); check(); execution.prepare(plan); executionReason = null; }
           catch (error) { execution = null; executionReason = safeReason(error); executionRecovery = error?.recovery ?? null; }
           check();
@@ -892,7 +902,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         } catch (error) { result = { canCancel: false, reason: safeReason(error) }; }
         const challenge = unchangedCancellation(origin); if (stopRequested) fail('CANCELLED');
         if (result?.canCancel) {
-          cancellation = { origin, execution: activeExecution };
+          cancellation = { origin, execution: activeExecution, reserved: result.reserved, external: result.external };
           return { ...result, challenge };
         }
         const previewOnly = !!result || sameChild(origin, detached);
@@ -913,7 +923,8 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         activeExecution = saved.execution;
         if (activeExecution) {
           try {
-            await activeExecution.cancelPlan(saved.origin.challenge, () => { challenge = unchangedCancellation(saved.origin); });
+            const outcome = await activeExecution.cancelPlan(challenge, () => { challenge = unchangedCancellation(saved.origin); });
+            saved.isolated = outcome?.isolated === true;
           } catch (error) {
             // A full archive, unavailable lock or storage failure must not
             // trap the user. Never retire a newer snapshot or change targets.
@@ -925,7 +936,8 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
             saved.reason = reason;
           }
         }
-        const result = { status: 'cancelled', previewOnly: !!saved.previewOnly, reason: saved.previewOnly
+        const result = saved.isolated ? { status: 'cancelled', isolated: true, previewOnly: false, reason: 'FC27_STREAMLINED_EXTERNAL_ISOLATED' }
+          : { status: 'cancelled', previewOnly: !!saved.previewOnly, reason: saved.previewOnly
           ? 'FC27_STREAMLINED_CANCELLED_FOR_PREVIEW' : 'FC27_STREAMLINED_PLAN_CANCELLED' };
         if (result.previewOnly) detached = { ...saved.origin, reserved: saved.reserved ?? [] };
         else if (sameChild(saved.origin, detached)) detached = null;
@@ -933,7 +945,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         log({ event: 'purchase-recovery-state', phase: 'plan-cancelled', status: result.status, reason: result.reason,
           localReason: saved.reason, setId: challenge.setId, challengeId: challenge.id, currentScore: challenge.submittedScore,
           targetScore: challenge.targetScore });
-        return { ...result, challenge };
+        return { ...result, challenge, ...(saved.external ? { external: saved.external, localReason: saved.reason } : {}) };
       } catch (error) { cancellation = null; return { status: 'blocked', reason: safeReason(error) }; }
       finally { activeExecution = null; busy = false; }
     },

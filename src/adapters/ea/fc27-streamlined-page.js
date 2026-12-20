@@ -4,7 +4,7 @@ import { locateFc27StreamlinedPage, projectFc27StreamlinedChallenge } from './fc
 import { verifyFc27Methods } from './fc27-transaction-transport.js';
 import { FC27_CLUB_COMPATIBLE_HASHES } from './fc27-club-read.js';
 import { createFc27StreamlinedCache } from './fc27-streamlined-cache.js';
-import { integer, same, fail } from '../../streamlined/contract.js';
+import { integer, same, fail, matchesStreamlinedReadback } from '../../streamlined/contract.js';
 import { streamlinedResetProof } from '../../streamlined/completion.js';
 
 export const FC27_STREAMLINED_PAGE_METHODS = Object.freeze([
@@ -88,10 +88,9 @@ export async function createFc27StreamlinedPageMaintenance(root, { now = () => D
       const current = projectFc27StreamlinedChallenge(page, context), fresh = evidence?.challenge;
       const completed = batch.receipt?.challengeCompleted === true;
       if (!fresh || !same(fresh.context, context)
-          || !integer(evidence.timesCompleted) && !(completed && evidence.timesCompleted === null)
+          || !integer(evidence.timesCompleted) && evidence.timesCompleted !== null
           || !same(current, { ...fresh, status: current.status, submittedScore: current.submittedScore, remainingScore: current.remainingScore })
-          || !same({ ...record.plan.challenge, status: fresh.status, submittedScore: fresh.submittedScore,
-            remainingScore: fresh.remainingScore }, fresh)) fail('PAGE_PROGRESS_UNVERIFIED');
+          || !matchesStreamlinedReadback(record.plan.challenge, fresh, batch.receipt)) fail('PAGE_PROGRESS_UNVERIFIED');
       if (evidence.cycleResetConfirmed === true || completed && fresh.submittedScore === 0) {
         if (evidence.cycleResetConfirmed !== true
             || !streamlinedResetProof(batch.receipt, record.plan.challenge, fresh, evidence.timesCompleted)) fail('PAGE_PROGRESS_UNVERIFIED');
@@ -105,8 +104,15 @@ export async function createFc27StreamlinedPageMaintenance(root, { now = () => D
         if (current.submittedScore !== (batch.startingScore ?? record.submittedScore)
             && current.submittedScore !== fresh.submittedScore) fail('PAGE_PROGRESS_CHANGED');
         const total = page.set.totalSubmittedScore + fresh.submittedScore - current.submittedScore;
-        if (!integer(total) || total < fresh.submittedScore || evidence.timesCompleted !== page.challenge.timesCompleted) fail('PAGE_PROGRESS_UNVERIFIED');
-        set = { totalSubmittedScore: total };
+        // The parent aggregate and local counter can lag the child. A verified
+        // partial receipt does not depend on either. Never invent a parent
+        // total or a completion increment from the child score.
+        const reliable = integer(total) && total >= fresh.submittedScore
+          && integer(evidence.timesCompleted) && evidence.timesCompleted === page.challenge.timesCompleted;
+        if (!reliable && !(batch.receipt?.challengeCompleted === false && fresh.status === 'IN_PROGRESS'
+            && fresh.submittedScore < fresh.targetScore && fresh.submittedScore === batch.receipt.submittedScore
+            && fresh.submittedScore === evidence.submittedScore)) fail('PAGE_PROGRESS_UNVERIFIED');
+        set = reliable ? { totalSubmittedScore: total } : {};
       }
       assert();
       // apply rechecks fresh evidence before any eviction. All page assignments

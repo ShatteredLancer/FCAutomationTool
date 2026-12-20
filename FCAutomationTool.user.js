@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC Automation Tool
 // @namespace    https://github.com/ShatteredLancer/FCAutomationTool
-// @version      27.0.141
+// @version      27.0.142
 // @description  FC27 traditional SBC preparation, confirmed single submission and recovery.
 // @homepageURL  https://github.com/ShatteredLancer/FCAutomationTool
 // @supportURL   https://github.com/ShatteredLancer/FCAutomationTool/issues
@@ -31,7 +31,7 @@
   };
   try {
     root = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-    state = { version: "27.0.141", at: Date.now(), status: 'started',
+    state = { version: "27.0.142", at: Date.now(), status: 'started',
       readyState: document.readyState, top: window.top === window,
       grants: { unsafeWindow: typeof unsafeWindow !== 'undefined',
         get: typeof GM_getValue === 'function', set: typeof GM_setValue === 'function',
@@ -3052,6 +3052,11 @@
   var integer7 = (v, min = 0, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(v) && v >= min && v <= max;
   var same6 = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   var streamlinedDeadlineReprojection = (before, after) => integer7(before, 1) && integer7(after, 1) && Math.abs(before - after) === 1;
+  function matchesStreamlinedReadback(expected, fresh, receipt) {
+    const changed = { ...expected, status: fresh.status, submittedScore: fresh.submittedScore, remainingScore: fresh.remainingScore };
+    if (receipt?.status === "accepted" && receipt.challengeCompleted === false && fresh.status === "IN_PROGRESS" && receipt.submittedScore === fresh.submittedScore && fresh.submittedScore < expected.targetScore && streamlinedDeadlineReprojection(expected.endTime, fresh.endTime)) changed.endTime = fresh.endTime;
+    return same6(changed, fresh);
+  }
   var fail11 = (code2) => {
     throw Error(`FC27_STREAMLINED_${code2}`);
   };
@@ -44714,6 +44719,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
 
   // src/streamlined/plan.js
   var pendingStreamlinedReplacement = (record, batch) => batch?.state === "confirmed" && batch.replacementsConfirmed !== true && record.plan?.batches?.[batch.index]?.some((item2) => item2.replaceWith) === true;
+  var isStreamlinedExternalSelection = (plan) => plan.objective === "inventory-first" && !plan.route && plan.items.some((item2) => item2.replaceWith || ["transfer", "unassigned"].includes(item2.pile));
   function validReplacements(items, batches, plan) {
     if (!items.some((item2) => item2.replaceWith !== void 0)) return true;
     if (plan.objective !== "inventory-first" || plan.route || plan.execution) return false;
@@ -44922,6 +44928,18 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     }
     return record;
   }
+  var isolationKey = (context) => `${streamlinedJournalKey(context)}:isolated`;
+  function canIsolateExternal(record) {
+    const pending3 = record?.batches.find((batch) => ["pending", "unknown"].includes(batch.state));
+    return pending3?.receipt?.status === "accepted" && pending3.receipt.code === 200 && !pending3.receipt.transportWarning && !pending3.receipt.challengeCompleted && pending3.receipt.submittedScore < record.plan.challenge.targetScore && isStreamlinedExternalSelection(record.plan) && !record.plan.execution && record.plan.items.every((item2) => item2.source === "inventory" && !item2.purchaseReceipt);
+  }
+  async function readIsolatedContributions(get, context) {
+    const rows = await get(isolationKey(context), []) ?? [];
+    if (!Array.isArray(rows) || rows.length > 50 || rows.some((row) => !canIsolateExternal(validateStreamlinedJournal(row, context)))) {
+      fail11("JOURNAL_INVALID");
+    }
+    return structuredClone(rows);
+  }
   function createStreamlinedJournal({ get, set, now = () => Date.now(), canReplaceArchived = async () => false } = {}) {
     ({ get, set } = createCompactStorage({ get, set }));
     let tail2 = Promise.resolve();
@@ -44951,12 +44969,24 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       });
       return task;
     };
+    const isolated = (context) => readIsolatedContributions(get, context);
+    const isIsolated = async (record) => canIsolateExternal(record) && (await isolated(record.context)).some((row) => same6(row, record));
     return Object.freeze({
       read: async (context) => {
         const record = await read(context);
-        return record?.retired ? null : record;
+        return record?.retired || await isIsolated(record) ? null : record;
       },
       write,
+      isolated,
+      async isolate(expected) {
+        const prior = await read(expected.context);
+        if (!same6(prior, expected) || !canIsolateExternal(prior)) fail11("JOURNAL_CHANGED");
+        const rows = await isolated(expected.context);
+        if (rows.length >= 50 || rows.some((row) => row.revision === prior.revision)) fail11("JOURNAL_ARCHIVE_CONFLICT");
+        rows.push(prior);
+        await set(isolationKey(prior.context), rows);
+        if (!same6(rows, await isolated(prior.context))) fail11("JOURNAL_ARCHIVE_FAILED");
+      },
       async retire(expected) {
         const task = tail2.then(async () => {
           const prior = await read(expected.context);
@@ -44991,7 +45021,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         if ((restartRejected || replaceRejected) && !restart) fail11("RECOVERY_REQUIRED");
         const replacement = replaceRemainder && prior?.plan.fingerprint !== plan.fingerprint && canReplaceStreamlinedRemainder(prior, plan);
         if (replaceRemainder && !replacement) fail11("RECOVERY_REQUIRED");
-        if (prior && !prior.retired && !isUnsentStreamlinedJournal(prior) && (hasStreamlinedRemainder(prior) || prior.batches.some((b) => ["pending", "unknown"].includes(b.state))) && !replacement && !await canReplaceArchived(prior)) fail11("RECOVERY_REQUIRED");
+        if (prior && !prior.retired && !isUnsentStreamlinedJournal(prior) && (hasStreamlinedRemainder(prior) || prior.batches.some((b) => ["pending", "unknown"].includes(b.state))) && !replacement && !await isIsolated(prior) && !await canReplaceArchived(prior)) fail11("RECOVERY_REQUIRED");
         if (replacement || restart) {
           const key2 = `${streamlinedJournalKey(plan.context)}:history:${prior.revision}`;
           try {
@@ -45226,13 +45256,22 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         ...row.contributionJournal?.batches.filter((batch) => states5.includes(batch.state)).flatMap((batch) => batch.refs.map((ref) => ref.id)) ?? []
       ];
     };
-    const reservedIds = async (context) => [...new Set((await readRetired(context)).flatMap(reservedFor))];
+    const externalIds = (record) => record.plan.items.flatMap((item2) => item2.replaceWith ? [item2.id, item2.replaceWith.id] : [item2.id]);
+    const reservedIds = async (context) => [.../* @__PURE__ */ new Set([
+      ...(await readRetired(context)).flatMap(reservedFor),
+      ...(await readIsolatedContributions(get, context)).flatMap(externalIds)
+    ])];
     const isRetiredContribution = async (record) => {
       const row = (await readRetired(record.context)).find((row2) => row2.contributionJournal?.plan.fingerprint === record.plan.fingerprint);
       if (row && !same6(row.contributionJournal, record)) fail11("PURCHASE_ARCHIVE_CONFLICT");
       return !!row;
     };
     const assertAvailable = async (context, challenge, refs3 = []) => {
+      for (const old of await readIsolatedContributions(get, context)) {
+        if (old.plan.challenge.id === challenge.id && old.plan.challenge.setId === challenge.setId) fail11("HISTORY_TARGET_UNRESOLVED");
+        const reserved = new Set(externalIds(old));
+        if (refs3.some((ref) => reserved.has(ref.id ?? ref.itemId) || reserved.has(ref.replaceWith?.id))) fail11("FOREIGN_PURCHASE_MATERIAL_RESERVED");
+      }
       for (const row of await readRetired(context)) {
         const { record } = row;
         if ((record.contribution || row.contributionJournal?.batches.some((batch) => ["pending", "unknown"].includes(batch.state))) && record.challenge.id === challenge.id && record.challenge.setId === challenge.setId) fail11("HISTORY_TARGET_UNRESOLVED");
@@ -49745,17 +49784,26 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
     on("global", () => loadScope(true));
     on("stop", () => session2.stop());
     const offerCancellation = async (serial) => {
-      if (serial !== opened || externalMode || !origin || !session2.inspectCancellation) return;
+      if (serial !== opened || !origin || !session2.inspectCancellation) return;
       let checked;
       try {
         checked = await session2.inspectCancellation();
       } catch (error2) {
         checked = { reason: safeReason10(error2) };
       }
-      if (serial !== opened || externalMode || !same43(origin, read())) return;
+      if (serial !== opened || !same43(origin, read())) return;
       node("cancel-plan").hidden = !checked?.canCancel;
+      node("cancel-plan").textContent = checked?.external?.foreign ? "\u6838\u5BF9\u5E76\u53D6\u6D88\u65E7\u8D21\u732E" : "\u53D6\u6D88\u5F53\u524D\u8BA1\u5212";
       node("cancel-note").hidden = !!checked?.draftOnly || !checked?.canCancel && !checked?.reason;
-      if (checked?.previewOnly) {
+      if (checked?.external) {
+        const old = checked.external;
+        node("cancel-note").textContent = (old.foreign ? "\u53E6\u4E00\u9898" : "\u672C\u9898") + `\u7684\u5916\u90E8\u5361\u8BA1\u5212\uFF08Set ${old.setId} / \u5B50\u9898 ${old.challengeId}\uFF09\uFF0C\u56DE\u6267 ${number4(old.receiptScore)} \u5206\u3002` + (old.pendingWriteCount ? "\u5148\u53EA\u8BFB\u6838\u5BF9\u3002" : "") + (old.foreign && old.pendingWriteCount ? "\u5361\u5DF2\u6D88\u8017\u4F46\u79EF\u5206\u4E0D\u7B26\u65F6\uFF0C\u9694\u79BB\u65E7\u9898\u548C\u76F8\u5173\u5361\u7247\u3002" : "") + "\u53D6\u6D88\u5C06\u653E\u5F03\u5269\u4F59\u8D21\u732E\u53CA\u8865\u4F4D\u79FB\u5361\uFF0C\u4E0D\u4F1A\u518D\u8017\u5361\u3002";
+        if (node("archive-history").dataset.kind === "contribution") {
+          node("archive-history").hidden = true;
+          node("history-note").hidden = true;
+          if (old.foreign) node("status").textContent = "\u65E7\u8D21\u732E\u4EFB\u52A1\u5C1A\u672A\u7ED3\u675F\u3002\u53EF\u70B9\u51FB\u201C\u6838\u5BF9\u5E76\u53D6\u6D88\u65E7\u8D21\u732E\u201D\uFF0C\u518D\u91CD\u65B0\u89C4\u5212\u3002";
+        }
+      } else if (checked?.previewOnly) {
         renderTarget(checked.challenge);
         node("cancel-note").textContent = "\u53EF\u53D6\u6D88\u5E76\u91CD\u65B0\u8BA1\u7B97\u3002\u539F\u8BB0\u5F55\u5C06\u4FDD\u7559\uFF0C\u6838\u5BF9\u524D\u65B0\u65B9\u6848\u4EC5\u4F9B\u9884\u89C8\u3002";
       } else if (checked?.canCancel && !checked.draftOnly) {
@@ -49779,6 +49827,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       const serial = opened;
       setBusy(true);
       try {
+        node("status").textContent = "\u6B63\u5728\u6838\u5BF9\u65E7\u8BB0\u5F55\uFF0C\u4E0D\u4F1A\u8D2D\u4E70\u3001\u79FB\u5361\u6216\u8D21\u732E\u2026";
         const outcome = await session2.cancelPlan();
         if (serial !== opened) return;
         node("status").textContent = streamlinedExecutionMessage(outcome.reason);
@@ -49790,6 +49839,17 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
         node("contribute").hidden = true;
         node("review-stock").hidden = true;
         resetProgress();
+        if (externalMode) {
+          node("external-prepare").hidden = true;
+          node("status").textContent = outcome.previewOnly ? "\u5DF2\u9000\u51FA\u9884\u89C8\uFF0C\u65E7\u8BB0\u5F55\u5C1A\u672A\u6838\u5B9E\u3002\u53EF\u5237\u65B0\u5217\u8868\u91CD\u65B0\u9009\u5361\uFF0C\u6838\u5B9E\u524D\u4E0D\u80FD\u8D21\u732E\u3002" : "\u8BA1\u5212\u5DF2\u53D6\u6D88\uFF0C\u5DF2\u786E\u8BA4\u7684\u79EF\u5206\u4FDD\u7559\u3002\u8BF7\u70B9\u51FB\u201C\u5237\u65B0\u5217\u8868\u201D\u91CD\u65B0\u9009\u5361\u3002";
+        }
+        if (outcome.isolated) {
+          node("status").textContent = "\u65E7\u9898\u79EF\u5206\u4E0E\u56DE\u6267\u4E0D\u540C\uFF0C\u5DF2\u9694\u79BB\u65E7\u9898\u53CA\u76F8\u5173\u5361\u7247\uFF0C\u672A\u6807\u8BB0\u6210\u529F\u3002\u672C\u9898\u53EF" + (externalMode ? "\u5237\u65B0\u5217\u8868\u91CD\u65B0\u9009\u5361\u3002" : "\u91CD\u65B0\u751F\u6210\u65B9\u6848\u3002");
+        } else if (outcome.external && outcome.previewOnly) {
+          node("status").textContent = "\u5DF2\u9000\u51FA\u9884\u89C8\uFF0C\u65E7\u8D21\u732E\u672A\u80FD\u6838\u5B9E\uFF1A" + streamlinedExecutionMessage(outcome.localReason);
+        } else if (outcome.external?.foreign) {
+          node("status").textContent = "\u65E7\u8D21\u732E\u5DF2\u6838\u5BF9\u5E76\u7ED3\u675F\uFF0C\u5F53\u524D\u9898\u79EF\u5206\u672A\u53D8\u3002\u8BF7\u70B9\u51FB" + (externalMode ? "\u201C\u5237\u65B0\u5217\u8868\u201D\u91CD\u65B0\u9009\u5361\u3002" : "\u201C\u751F\u6210\u65B9\u6848\u201D\u91CD\u65B0\u89C4\u5212\u3002");
+        }
         renderTarget(outcome.challenge);
         try {
           renderSetOverview(session2.readSetOverview?.() ?? null);
@@ -49880,7 +49940,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       } catch (error2) {
         if (serial === opened) node("status").textContent = streamlinedExecutionMessage(safeReason10(error2));
       } finally {
-        setBusy(false);
+        await finishAction(serial);
       }
     };
     externalEntry.addEventListener("click", async (event) => {
@@ -50252,7 +50312,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       } catch (error2) {
         if (serial === opened) node("status").textContent = streamlinedExecutionMessage(safeReason10(error2));
       } finally {
-        setBusy(false);
+        await finishAction(serial);
       }
     });
     const solve = async (additionalBudget, { includeTransfer = false } = {}) => {
@@ -50300,6 +50360,7 @@ ${Number.isSafeInteger(p.contributed) ? `\u5DF2\u8D21\u732E ${number4(p.contribu
       if (result.reason === "FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED" && !result.record) resetProgress();
       const canArchive = result.historyAction?.canArchive === true && typeof session2.archiveHistory === "function";
       const archiveBlocked = result.historyAction?.canArchive === false && result.historyAction.kind === "contribution";
+      node("archive-history").dataset.kind = result.historyAction?.kind ?? "";
       node("archive-history").hidden = !canArchive;
       node("history-note").hidden = !canArchive && !archiveBlocked;
       if (archiveBlocked) {
@@ -50797,11 +50858,18 @@ ${detail.join(" \xB7 ")}`;
           { setId: origin.challenge.setId, challengeId: origin.challenge.id, targetScore: origin.challenge.targetScore }
         );
         if (!history && (contribution.reason === "FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED" || ["observed", "recovered"].includes(contribution.status)) && typeof activeExecution.inspectContributionHistory === "function") {
-          const candidate = await activeExecution.inspectContributionHistory(origin.challenge);
-          unchanged(origin);
+          const refreshed = capture();
+          if (!sameChild(refreshed, origin) || !same6(refreshed, origin) && !(contribution.status === "recovered" && refreshed.challenge.submittedScore === contribution.record?.submittedScore && same6(refreshed, { ...origin, challenge: {
+            ...origin.challenge,
+            status: refreshed.challenge.status,
+            submittedScore: refreshed.challenge.submittedScore,
+            remainingScore: refreshed.challenge.remainingScore
+          } }))) fail11("CONTEXT_CHANGED");
+          const candidate = await activeExecution.inspectContributionHistory(refreshed.challenge);
+          unchanged(refreshed);
           if (candidate) {
             contribution = { ...contribution, ...candidate };
-            if (candidate.historyAction?.canArchive) history = { origin, execution: activeExecution, kind: "contribution" };
+            if (candidate.historyAction?.canArchive) history = { origin: refreshed, execution: activeExecution, kind: "contribution" };
           }
         }
         let result = ["recovery-required", "blocked", "replan-required"].includes(contribution.status) || purchase.status === "absent" ? contribution : { ...purchase, contributionRecovery: contribution };
@@ -50847,7 +50915,7 @@ ${detail.join(" \xB7 ")}`;
           if (!same6(current2.context, record.context) || current2.challenge.id !== record.plan.challenge.id || current2.challenge.setId !== record.plan.challenge.setId) fail11("CONTEXT_CHANGED");
           const needsReplacement = record.batches?.some((batch) => pendingStreamlinedReplacement(record, batch));
           const completed = record.submittedScore >= record.plan.challenge.targetScore && !needsReplacement;
-          const externalSelection = record.plan.objective === "inventory-first" && !record.plan.route && record.plan.items.some((item2) => item2.replaceWith || ["transfer", "unassigned"].includes(item2.pile));
+          const externalSelection = isStreamlinedExternalSelection(record.plan);
           if (externalSelection && !record.plan.execution && !record.plan.items.some((item2) => item2.replaceWith)) {
             const clubs = new Set(record.plan.items.filter((item2) => item2.pile === "club").map((item2) => item2.definitionId));
             if (record.batches.some((batch) => batch.state === "waiting" && batch.refs.some((ref) => ["transfer", "unassigned"].includes(ref.pile) && clubs.has(ref.definitionId)))) {
@@ -50946,7 +51014,10 @@ ${detail.join(" \xB7 ")}`;
           const config2 = { ...normalizeStreamlinedSettings(value), sources: ["club", "transfer", "unassigned"] }, origin = capture();
           const input = await withRosterRefresh(origin, () => readInputs(config2));
           input.assertCurrent();
-          const reservedIds = await purchaseJournal.reservedIds(origin.context);
+          const reservedIds = [
+            ...await purchaseJournal.reservedIds(origin.context),
+            ...sameChild(origin, detached) ? detached.reserved : []
+          ];
           unchanged(origin);
           input.assertCurrent();
           if (stopRequested || run !== planningRun) fail11("CANCELLED");
@@ -50973,8 +51044,12 @@ ${detail.join(" \xB7 ")}`;
           unchanged(saved.origin);
           const input = await withRosterRefresh(saved.origin, () => readInputs(saved.config));
           input.assertCurrent();
-          await purchaseJournal.assertAvailable(saved.origin.context, saved.origin.challenge);
-          const reservedIds = await purchaseJournal.reservedIds(saved.origin.context);
+          const previewOnly = sameChild(saved.origin, detached);
+          if (!previewOnly) await purchaseJournal.assertAvailable(saved.origin.context, saved.origin.challenge);
+          const reservedIds = [
+            ...await purchaseJournal.reservedIds(saved.origin.context),
+            ...previewOnly ? detached.reserved : []
+          ];
           const check = () => {
             unchanged(saved.origin);
             input.assertCurrent();
@@ -50995,7 +51070,8 @@ ${detail.join(" \xB7 ")}`;
             objective: "inventory-first"
           });
           let execution = null, executionReason = "FC27_STREAMLINED_WRITE_CONTRACT_UNVERIFIED", executionRecovery = null;
-          if (typeof createExecution === "function") {
+          if (previewOnly) executionReason = "FC27_STREAMLINED_REPLAN_PREVIEW_ONLY";
+          else if (typeof createExecution === "function") {
             try {
               execution = await createExecution(saved.origin.context, plan);
               check();
@@ -51884,7 +51960,7 @@ ${detail.join(" \xB7 ")}`;
           const challenge = unchangedCancellation(origin);
           if (stopRequested) fail11("CANCELLED");
           if (result?.canCancel) {
-            cancellation = { origin, execution: activeExecution };
+            cancellation = { origin, execution: activeExecution, reserved: result.reserved, external: result.external };
             return { ...result, challenge };
           }
           const previewOnly = !!result || sameChild(origin, detached);
@@ -51914,9 +51990,10 @@ ${detail.join(" \xB7 ")}`;
           activeExecution = saved.execution;
           if (activeExecution) {
             try {
-              await activeExecution.cancelPlan(saved.origin.challenge, () => {
+              const outcome = await activeExecution.cancelPlan(challenge, () => {
                 challenge = unchangedCancellation(saved.origin);
               });
+              saved.isolated = outcome?.isolated === true;
             } catch (error2) {
               const reason = safeReason11(error2);
               challenge = unchangedCancellation(saved.origin);
@@ -51929,7 +52006,7 @@ ${detail.join(" \xB7 ")}`;
               saved.reason = reason;
             }
           }
-          const result = { status: "cancelled", previewOnly: !!saved.previewOnly, reason: saved.previewOnly ? "FC27_STREAMLINED_CANCELLED_FOR_PREVIEW" : "FC27_STREAMLINED_PLAN_CANCELLED" };
+          const result = saved.isolated ? { status: "cancelled", isolated: true, previewOnly: false, reason: "FC27_STREAMLINED_EXTERNAL_ISOLATED" } : { status: "cancelled", previewOnly: !!saved.previewOnly, reason: saved.previewOnly ? "FC27_STREAMLINED_CANCELLED_FOR_PREVIEW" : "FC27_STREAMLINED_PLAN_CANCELLED" };
           if (result.previewOnly) detached = { ...saved.origin, reserved: saved.reserved ?? [] };
           else if (sameChild(saved.origin, detached)) detached = null;
           preview = null;
@@ -51947,7 +52024,7 @@ ${detail.join(" \xB7 ")}`;
             currentScore: challenge.submittedScore,
             targetScore: challenge.targetScore
           });
-          return { ...result, challenge };
+          return { ...result, challenge, ...saved.external ? { external: saved.external, localReason: saved.reason } : {} };
         } catch (error2) {
           cancellation = null;
           return { status: "blocked", reason: safeReason11(error2) };
@@ -52848,6 +52925,760 @@ ${detail.join(" \xB7 ")}`;
     };
   }
 
+  // src/adapters/ea/fc27-streamlined-progress.js
+  var FC27_STREAMLINED_PROGRESS_HASH = "238c93154b271b36affb9e95eb5696d05471cc8d533294a0d0d8848c55e3b693";
+  var transientReadStatuses = /* @__PURE__ */ new Set([0, 408, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
+  var observedReadStatuses = /* @__PURE__ */ new Set([426, 512]);
+  var retryableRead = (code2) => transientReadStatuses.has(code2) || observedReadStatuses.has(code2);
+  var method6 = (object, key2) => {
+    for (let depth = 0; object && depth < 8; depth++, object = Object.getPrototypeOf(object)) {
+      const descriptor = Object.getOwnPropertyDescriptor(object, key2);
+      if (descriptor) return descriptor.value;
+    }
+    return void 0;
+  };
+  function createFc27StreamlinedProgressReader(root, { now = () => Date.now(), requirePage = true, onDiagnostic = () => {
+  } } = {}) {
+    let busy = false;
+    return Object.freeze({ async read(expected, { onProgress = () => {
+    }, stopped = () => false } = {}) {
+      if (busy) fail11("BUSY");
+      busy = true;
+      try {
+        const page = locateFc27StreamlinedPage(root), context = readFc27Context(root);
+        if (!same6(context, expected?.context) || requirePage && (!page || page.setId !== expected.setId || page.challengeId !== expected.id)) fail11("CONTEXT_CHANGED");
+        const projection = requirePage ? page : {
+          set: {
+            id: expected.setId,
+            repeats: expected.repeats,
+            repeatabilityMode: expected.repeatabilityMode,
+            endTime: expected.endTime
+          },
+          vm: { getSelectionLimit: () => expected.selectionLimit }
+        };
+        const dao = root.services?.SBC?.sbcDAO, read = method6(dao, "getChallengesForSet");
+        if (typeof read !== "function") fail11("PROGRESS_READ_UNVERIFIED");
+        const bytes = new globalThis.TextEncoder().encode(Function.prototype.toString.call(read));
+        const hash = Array.from(new Uint8Array(await root.crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
+        if (hash !== FC27_STREAMLINED_PROGRESS_HASH) fail11("PROGRESS_READ_UNVERIFIED");
+        const assert = () => {
+          if (stopped()) fail11("CANCELLED");
+          const current2 = locateFc27StreamlinedPage(root);
+          if (requirePage && (!current2 || current2.controller !== page.controller || current2.setId !== expected.setId || current2.challengeId !== expected.id) || !same6(readFc27Context(root), context) || root.services?.SBC?.sbcDAO !== dao || method6(dao, "getChallengesForSet") !== read) fail11("CONTEXT_CHANGED");
+        };
+        assert();
+        return await new Promise((resolve2, reject) => {
+          let owner, observable, retryTimer, done = false, attempts = 0;
+          const release = () => {
+            const current2 = observable, currentOwner = owner;
+            observable = null;
+            owner = null;
+            try {
+              current2?.unobserve(currentOwner);
+            } catch {
+            }
+          };
+          const readError = (code2, status, nativeCode) => Object.assign(Error(`FC27_STREAMLINED_${code2}`), {
+            ...integer7(status, 0, 599) ? { httpStatus: status } : {},
+            attempt: attempts,
+            attemptLimit: 3,
+            ...integer7(nativeCode, 0, 1e9) ? { localReason: `FC27_NATIVE_ERROR_${nativeCode}` } : {}
+          });
+          const finish = (error2, value) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            clearTimeout(retryTimer);
+            clearInterval(stopTimer);
+            release();
+            if (error2) reject(error2);
+            else resolve2(value);
+          };
+          const timer = setTimeout(() => finish(readError("PROGRESS_READ_TIMEOUT")), 15e3);
+          const stopTimer = setInterval(() => {
+            try {
+              assert();
+            } catch (error2) {
+              finish(error2);
+            }
+          }, 100);
+          const request = () => {
+            if (done) return;
+            const attempt = ++attempts;
+            let settled2 = false;
+            try {
+              assert();
+              owner = {};
+              observable = read.call(dao, expected.setId);
+              observable.observe(owner, (_sender, reply) => {
+                if (done || settled2 || attempt !== attempts) return;
+                settled2 = true;
+                try {
+                  assert();
+                  const status = ownData(reply, "status"), nativeCode = ownData(ownData(reply, "error"), "code");
+                  if (ownData(reply, "success") !== true || status !== 200) {
+                    if (attempts < 3 && retryableRead(status) && (nativeCode == null || retryableRead(nativeCode))) {
+                      const waitMs = (observedReadStatuses.has(status) || observedReadStatuses.has(nativeCode) ? 3e3 : 1500) * attempts;
+                      const row = {
+                        phase: "progress-backoff",
+                        status: "waiting",
+                        httpStatus: status,
+                        attempt: attempts,
+                        attemptLimit: 3,
+                        waitMs,
+                        ...integer7(nativeCode, 0, 1e9) ? { localReason: `FC27_NATIVE_ERROR_${nativeCode}` } : {}
+                      };
+                      release();
+                      try {
+                        onProgress(row);
+                      } catch {
+                      }
+                      try {
+                        Promise.resolve(onDiagnostic(row)).catch(() => {
+                        });
+                      } catch {
+                      }
+                      retryTimer = setTimeout(request, waitMs);
+                      return;
+                    }
+                    finish(readError("PROGRESS_READ_FAILED", status, nativeCode));
+                    return;
+                  }
+                  const value = ownData(ownData(reply, "response"), "challenges");
+                  const raw = ownData(value, "_collection") ?? value;
+                  if (!raw || typeof raw !== "object") fail11("PROGRESS_READ_UNVERIFIED");
+                  const keys2 = Object.getOwnPropertyNames(raw).filter((key2) => key2 !== "length");
+                  if (keys2.length > 100) fail11("PROGRESS_READ_UNVERIFIED");
+                  const rows = keys2.map((key2) => ownData(raw, key2));
+                  if (rows.some((row) => !integer7(ownData(row, "id"), 1) || ownData(row, "setId") !== expected.setId) || new Set(rows.map((row) => row.id)).size !== rows.length) fail11("PROGRESS_READ_UNVERIFIED");
+                  const selected = rows.find((row) => row.id === expected.id);
+                  if (!selected) fail11("PROGRESS_READ_UNVERIFIED");
+                  const timesCompleted = ownData(selected, "timesCompleted");
+                  if (timesCompleted != null && !integer7(timesCompleted)) fail11("PROGRESS_COUNT_UNVERIFIED");
+                  const challenge = projectFc27StreamlinedChallenge({ ...projection, challenge: selected }, context);
+                  finish(null, {
+                    fresh: true,
+                    observedAt: now(),
+                    challenge,
+                    timesCompleted: timesCompleted ?? null,
+                    attempts,
+                    freshFields: ["status", "targetScore", "submittedScore", "eligibility", "eligibilityOperation"],
+                    setMetadataFresh: false,
+                    rewardConfirmed: false
+                  });
+                } catch (error2) {
+                  finish(error2);
+                }
+              });
+            } catch (error2) {
+              finish(error2);
+            }
+          };
+          request();
+        });
+      } finally {
+        busy = false;
+      }
+    } });
+  }
+
+  // src/streamlined/completion.js
+  function streamlinedResetProof(receipt, expected, current2, timesCompleted) {
+    if (receipt?.schema !== 1 || receipt.status !== "accepted" || receipt.challengeCompleted !== true || receipt.challengeId !== expected?.id || receipt.setId !== expected.setId || !integer7(expected.targetScore, 1) || !integer7(receipt.submittedScore, expected.targetScore) || !integer7(receipt.challengeAwardCount, 0, 100) || !integer7(receipt.setAwardCount, 0, 100) || receipt.challengeAwardCount + receipt.setAwardCount === 0 || current2?.id !== expected.id || current2.setId !== expected.setId || current2.submittedScore !== 0 || current2.targetScore !== expected.targetScore || !same6(current2.context, expected.context) || ![receipt.previousTimesCompleted, timesCompleted].every((value) => value == null || integer7(value))) return null;
+    const previous = receipt.previousTimesCompleted;
+    if (integer7(previous) && integer7(timesCompleted)) {
+      if (timesCompleted === previous + 1) return "challenge-count";
+      if (timesCompleted !== previous) return null;
+    }
+    if (current2.status === "COMPLETED") return "receipt-completed-state";
+    if (["UNLIMITED", "LIMITED", "REFRESH"].includes(expected.repeatabilityMode) && ["NOT_STARTED", "IN_PROGRESS"].includes(current2.status)) return "receipt-reset-state";
+    return null;
+  }
+
+  // src/adapters/ea/fc27-streamlined-reconciliation.js
+  function createFc27StreamlinedReconciler(root, {
+    now = () => Date.now(),
+    createTransport = createFc27ClubReadTransport,
+    createStorage = createFc27StreamlinedStorageReader,
+    createProgress = createFc27StreamlinedProgressReader,
+    nativeReauth = false,
+    requirePage = true
+  } = {}) {
+    let busy = false;
+    return Object.freeze({ async reconcile(record, batch) {
+      if (busy) fail11("BUSY");
+      busy = true;
+      try {
+        validateStreamlinedJournal(record, readFc27Context(root));
+        if (!same6(record.batches[batch?.index], batch) || !["pending", "unknown"].includes(batch.state)) fail11("JOURNAL_INVALID");
+        if (!batch.receipt) fail11("RECEIPT_REQUIRED");
+        const page = locateFc27StreamlinedPage(root), expected = record.plan.challenge;
+        const assert = () => {
+          const current3 = locateFc27StreamlinedPage(root);
+          if (requirePage && (!page || !current3 || current3.controller !== page.controller || current3.setId !== expected.setId || current3.challengeId !== expected.id) || !same6(readFc27Context(root), record.context)) fail11("CONTEXT_CHANGED");
+        };
+        assert();
+        const effectivePile = (ref) => ref.executionPile ?? ref.pile;
+        const clubRefs = batch.refs.filter((ref) => effectivePile(ref) === "club");
+        const transport = clubRefs.length ? await createTransport(root, { nativeReauth }) : null;
+        const ids2 = [...new Set(clubRefs.map((ref) => ref.definitionId))], seen = /* @__PURE__ */ new Set();
+        let requests = 0;
+        for (let offset = 0; offset < ids2.length; offset += 50) {
+          const definitionIds = ids2.slice(offset, offset + 50);
+          for (let start = 0; ; start += 250) {
+            assert();
+            if (start >= 2e4) fail11("INVENTORY_LIMIT");
+            const rows = await transport.readPage({ start, count: 250, definitionIds });
+            assert();
+            if (!Array.isArray(rows) || rows.length > 250) fail11("FRESH_ENTITY_UNVERIFIED");
+            for (const row of rows) {
+              if (!row || !integer7(row.id, 1) || !integer7(row.definitionId, 1) || seen.has(row.id) || batch.refs.some((ref) => ref.id === row.id && ref.definitionId !== row.definitionId)) fail11("FRESH_ENTITY_UNVERIFIED");
+              seen.add(row.id);
+              if (batch.refs.some((ref) => ref.id === row.id)) fail11("MATERIAL_STILL_PRESENT");
+            }
+            if (rows.length < 250) break;
+          }
+        }
+        requests += transport?.getRequestCount() ?? 0;
+        if (batch.refs.some((ref) => effectivePile(ref) === "storage")) {
+          const storage = await createStorage(root, { nativeReauth });
+          assert();
+          const rows = await storage.read();
+          assert();
+          if (!Array.isArray(rows) || rows.length > 2e4) fail11("FRESH_ENTITY_UNVERIFIED");
+          for (const row of rows) {
+            if (!row || !integer7(row.id, 1) || !integer7(row.definitionId, 1) || row.pile !== "storage" || seen.has(row.id) || batch.refs.some((ref) => ref.id === row.id && ref.definitionId !== row.definitionId)) fail11("FRESH_ENTITY_UNVERIFIED");
+            seen.add(row.id);
+            if (batch.refs.some((ref) => ref.id === row.id)) fail11("MATERIAL_STILL_PRESENT");
+          }
+          requests += storage.getRequestCount();
+        }
+        const progress = await createProgress(root, { now, requirePage }).read(expected);
+        assert();
+        if (progress?.fresh !== true || !integer7(progress.observedAt) || now() < progress.observedAt || now() - progress.observedAt > 15e3 || !progress.challenge) fail11("PROGRESS_READ_UNVERIFIED");
+        const current2 = progress.challenge;
+        if (!matchesStreamlinedReadback(expected, current2, batch.receipt)) fail11("PROGRESS_CHANGED");
+        const cycleReset = current2.submittedScore === 0 && batch.receipt.challengeCompleted;
+        const resetProof = cycleReset ? streamlinedResetProof(batch.receipt, expected, current2, progress.timesCompleted) : null;
+        if (cycleReset && !resetProof) {
+          throw Object.assign(Error("FC27_STREAMLINED_CYCLE_RESET_UNVERIFIED"), {
+            mismatch: batch.receipt.submittedScore < expected.targetScore ? "completion-score-below-target" : integer7(batch.receipt.previousTimesCompleted) && integer7(progress.timesCompleted) && progress.timesCompleted !== batch.receipt.previousTimesCompleted && progress.timesCompleted !== batch.receipt.previousTimesCompleted + 1 ? "cycle-count-conflict" : "cycle-state-conflict",
+            cycleCountBefore: batch.receipt.previousTimesCompleted,
+            cycleCountAfter: progress.timesCompleted
+          });
+        }
+        if (!cycleReset && current2.submittedScore !== batch.receipt.submittedScore) {
+          throw Object.assign(Error("FC27_STREAMLINED_PROGRESS_CHANGED"), { absentWithScoreConflict: true });
+        }
+        return {
+          fresh: true,
+          context: record.context,
+          setId: expected.setId,
+          challengeId: expected.id,
+          observedAt: progress.observedAt,
+          submittedScore: current2.submittedScore,
+          absent: structuredClone(batch.refs),
+          challenge: current2,
+          timesCompleted: progress.timesCompleted,
+          operationConfirmed: true,
+          cycleResetConfirmed: cycleReset,
+          cycleResetProof: resetProof,
+          rewardConfirmed: false,
+          requests: requests + (progress.attempts ?? 1)
+        };
+      } finally {
+        busy = false;
+      }
+    } });
+  }
+
+  // src/adapters/ea/fc27-streamlined-cache.js
+  var FC27_STREAMLINED_CACHE_METHODS = Object.freeze([
+    ["methods.evict", "acd7929f9787fbed3b9a6054e91bcb233bc3a6b108bf196ad2351703fefe9d65"],
+    ["methods.removeFromSbc", "11fa8a557c49a4e26eacdf4f2ee9e9b3dd13de5e9599d27ba9e88e9737e9abe1"],
+    ["methods.resetSquads", "f128540456b6809e245749138960535f8b5946f8d6774960586f9804ac2bf0d8"],
+    ["methods.dirty", "9059b7d8d555643b025c9c6f2e956436da952e3e857720bdce9b4bff70e1de53"]
+  ]);
+  async function createFc27StreamlinedCache(root, { now = () => Date.now() } = {}) {
+    const context = readFc27Context(root), service = root.services?.SBC, squad = root.services?.Squad;
+    const methods = {
+      evict: service?._evictSubmittedItems,
+      removeFromSbc: service?.removeItemsById,
+      resetSquads: squad?.resetSquadsCache,
+      dirty: root.events?.markClubCacheDirty
+    };
+    const verified = await verifyFc27Methods({ methods, crypto: root.crypto }, FC27_STREAMLINED_CACHE_METHODS);
+    const assert = () => {
+      verified();
+      if (!same6(readFc27Context(root), context) || root.services?.SBC !== service || root.services?.Squad !== squad || service._evictSubmittedItems !== methods.evict || service.removeItemsById !== methods.removeFromSbc || squad.resetSquadsCache !== methods.resetSquads || root.events?.markClubCacheDirty !== methods.dirty) fail11("CACHE_RUNTIME_CHANGED");
+    };
+    const item2 = (pile, id16) => {
+      const repo = ownData(ownData(root.repositories, "Item"), pile);
+      const collection = ownData(ownData(repo, "items"), "_collection");
+      if (pile === "club" && (!collection || typeof collection !== "object")) fail11("CACHE_UNVERIFIED");
+      const storage = pile === "storage" ? ownData(repo, "_collection") : void 0;
+      if (repo && !collection && !storage) fail11("CACHE_UNVERIFIED");
+      return ownData(collection ?? storage, String(id16));
+    };
+    const validateRefs = (refs3, { preMaterialize = false } = {}) => {
+      if (!Array.isArray(refs3) || new Set(refs3.map((ref) => ref.id)).size !== refs3.length || refs3.some((ref) => !integer7(ref.id, 1) || !integer7(ref.definitionId, 1) || !["club", "storage", "unassigned", "transfer"].includes(ref.pile) || ["unassigned", "transfer"].includes(ref.pile) && ref.executionPile !== "club" || ["club", "storage"].includes(ref.pile) && ref.executionPile !== void 0)) fail11("CACHE_UNVERIFIED");
+      if (!refs3.length) return;
+      for (const ref of refs3) {
+        const pile = ref.executionPile ?? ref.pile;
+        if (preMaterialize && ["unassigned", "transfer"].includes(ref.pile)) continue;
+        const cached = item2(pile, ref.id);
+        if (cached && (ownData(cached, "id") !== ref.id || ownData(cached, "definitionId") !== ref.definitionId) || item2(pile === "club" ? "storage" : "club", ref.id)) fail11("CACHE_IDENTITY_CHANGED");
+      }
+    };
+    const dirty = () => {
+      assert();
+      methods.dirty.call(root.events, "FC27 Streamlined SBC");
+      if (ownData(ownData(ownData(root.info, "base"), "clubCache"), "localDirty") !== true) fail11("CACHE_UNVERIFIED");
+    };
+    return Object.freeze({
+      assert,
+      prepare(refs3) {
+        assert();
+        validateRefs(refs3, { preMaterialize: true });
+      },
+      dirty,
+      apply(record, batch, evidence) {
+        assert();
+        validateStreamlinedJournal(record, context);
+        if (!same6(record.batches[batch?.index], batch) || !["pending", "unknown"].includes(batch.state) || !batch.receipt || evidence?.fresh !== true || evidence.operationConfirmed !== true || !same6(evidence.context, context) || evidence.setId !== record.plan.challenge.setId || evidence.challengeId !== record.plan.challenge.id || !same6(evidence.absent, batch.refs) || !integer7(evidence.observedAt) || evidence.observedAt > now() || now() - evidence.observedAt > 15e3 || evidence.submittedScore !== batch.receipt.submittedScore) fail11("CACHE_EVIDENCE_REQUIRED");
+        validateRefs(batch.refs);
+        dirty();
+        methods.evict.call(service, batch.refs.map((ref) => ref.id));
+        assert();
+        if (batch.refs.some((ref) => item2("club", ref.id) || item2("storage", ref.id))) fail11("CACHE_RECONCILIATION_UNCONFIRMED");
+        return true;
+      }
+    });
+  }
+
+  // src/streamlined/transaction.js
+  function createStreamlinedTransaction({ adapter, journal, lock, now = () => Date.now(), onDiagnostic = () => {
+  } }) {
+    let running = false, stopping = false;
+    const safeReason11 = (error2) => /^FC27_[A-Z0-9_]+$/.test(error2?.message) ? error2.message : "FC27_STREAMLINED_TRANSACTION_UNCONFIRMED";
+    const responseReason = (reason) => [
+      "EA_CONTRIBUTION_RESPONSE_CONFLICT",
+      "EA_CONTRIBUTION_RESPONSE_UNVERIFIED",
+      "EA_SQUAD_CONFLICT",
+      "EA_CONTRIBUTION_REJECTED"
+    ].includes(reason) ? `FC27_STREAMLINED_${reason}` : safeReason11({ message: reason });
+    const failureDetail = (error2) => {
+      const detail = { reason: safeReason11(error2) };
+      if (integer7(error2?.httpStatus, 0, 599)) detail.httpStatus = error2.httpStatus;
+      if (typeof error2?.localReason === "string" && /^FC27_NATIVE_ERROR_\d{1,10}$/.test(error2.localReason)) detail.localReason = error2.localReason;
+      if (detail.reason.startsWith("FC27_STREAMLINED_MATERIALIZE_")) {
+        if (integer7(error2?.definitionId, 1)) detail.definitionId = error2.definitionId;
+        if (integer7(error2?.offset, 0, 29)) detail.offset = error2.offset;
+        if (["transfer", "unassigned"].includes(error2?.source)) detail.source = error2.source;
+      }
+      for (const key2 of ["attempt", "attemptLimit"]) if (integer7(error2?.[key2], 1, 3)) detail[key2] = error2[key2];
+      if (typeof error2?.methodPath === "string" && /^[A-Za-z][A-Za-z0-9_.]{0,159}$/.test(error2.methodPath)) detail.methodPath = error2.methodPath;
+      if (typeof error2?.observedHash === "string" && (/^[a-f0-9]{64}$/.test(error2.observedHash) || error2.observedHash === "oversized")) detail.observedHash = error2.observedHash;
+      if (typeof error2?.expectedHash === "string" && /^[a-f0-9]{64}$/.test(error2.expectedHash)) detail.expectedHash = error2.expectedHash;
+      if (["completion-score-below-target", "cycle-count-conflict", "cycle-state-conflict", "purchase-history-overlap"].includes(error2?.mismatch)) detail.mismatch = error2.mismatch;
+      for (const key2 of ["cycleCountBefore", "cycleCountAfter"]) if (integer7(error2?.[key2], 0, 1e9)) detail[key2] = error2[key2];
+      if (detail.reason === "FC27_STREAMLINED_FRESH_ENTITY_UNVERIFIED" && error2?.evidence?.phase === "selected-club-read") {
+        detail.mismatch = "selected-club-read";
+        for (const [source, target] of [
+          ["rows", "responseCount"],
+          ["unexpectedVersion", "foreignCount"],
+          ["wrongPile", "wrongPileCount"],
+          ["identityMismatch", "identityMismatchCount"],
+          ["factoryMismatch", "factoryMismatchCount"]
+        ]) {
+          if (integer7(error2.evidence[source], 0, 250)) detail[target] = error2.evidence[source];
+        }
+      }
+      if (detail.reason === "FC27_STREAMLINED_MATERIAL_MISSING" && ["selected-club-read", "selected-storage-read"].includes(error2?.evidence?.phase)) {
+        detail.mismatch = error2.evidence.phase;
+        if (integer7(error2.evidence.definitionId, 1)) detail.definitionId = error2.evidence.definitionId;
+        for (const [source, target] of [
+          ["selectedCount", "selectedCount"],
+          ["missingCount", "missingCount"],
+          ["stockMissingCount", "stockMissingCount"],
+          ["purchasedMissingCount", "purchasedMissingCount"]
+        ]) {
+          if (integer7(error2.evidence[source], 0, 250)) detail[target] = error2.evidence[source];
+        }
+        if (error2.evidence.exactFallback === true) detail.exactFallback = true;
+      }
+      return detail;
+    };
+    const diagnose = (phase, status, record, batch, detail = {}) => {
+      try {
+        Promise.resolve(onDiagnostic({
+          phase,
+          status,
+          count: batch?.refs?.length,
+          currentScore: record?.submittedScore,
+          targetScore: record?.plan?.challenge?.targetScore,
+          ...typeof detail === "function" ? detail() : detail
+        })).catch(() => {
+        });
+      } catch {
+      }
+    };
+    const observe = async (record, batch) => {
+      let phase = "readback", confirmed;
+      try {
+        const evidence = await adapter.reconcile(record, batch);
+        const receipt = batch.receipt;
+        const reset = receipt?.challengeCompleted === true && receipt.submittedScore >= record.plan.challenge.targetScore && evidence?.cycleResetConfirmed === true && evidence.submittedScore === 0;
+        const submittedScore = reset ? receipt.submittedScore : evidence?.submittedScore;
+        if (evidence?.fresh !== true || !same6(evidence.context, record.context) || evidence.setId !== record.plan.challenge.setId || evidence.challengeId !== record.plan.challenge.id || !integer7(evidence.observedAt) || now() < evidence.observedAt || now() - evidence.observedAt > 15e3 || !Array.isArray(evidence.absent) || !same6(evidence.absent, batch.refs) || !integer7(submittedScore) || submittedScore <= record.submittedScore || submittedScore > record.submittedScore + batch.refs.reduce((sum2, ref) => sum2 + ref.points, 0) || receipt && receipt.submittedScore !== submittedScore || evidence.operationConfirmed !== true) fail11("RECONCILIATION_REQUIRED");
+        confirmed = { ...evidence, submittedScore, finalizationReason: null };
+        diagnose("readback", "verified", record, batch, {
+          currentScore: submittedScore,
+          ...["challenge-count", "receipt-completed-state", "receipt-reset-state"].includes(evidence.cycleResetProof) ? { mismatch: evidence.cycleResetProof, cycleCountBefore: receipt?.previousTimesCompleted, cycleCountAfter: evidence.timesCompleted } : {}
+        });
+        phase = "finalization";
+        if (typeof adapter.finalize === "function" && await adapter.finalize(record, batch, confirmed) !== true) fail11("FINALIZATION_REQUIRED");
+        return confirmed;
+      } catch (error2) {
+        diagnose(phase, "blocked", record, batch, () => ({
+          ...failureDetail(error2),
+          ...confirmed ? { currentScore: confirmed.submittedScore } : {}
+        }));
+        if (phase === "finalization") return { ...confirmed, finalizationReason: safeReason11(error2) };
+        throw error2;
+      }
+    };
+    const finalizationPending = (record, evidence) => ({
+      status: "recovery-required",
+      reason: evidence.finalizationReason,
+      record,
+      // Display-only verified progress. The durable batch stays unknown until
+      // local maintenance/checkpoint completes; this never authorizes more work.
+      confirmation: {
+        submittedScore: evidence.submittedScore,
+        targetScore: record.plan.challenge.targetScore,
+        completed: evidence.submittedScore >= record.plan.challenge.targetScore,
+        finalizationPending: true
+      }
+    });
+    const execute = async (plan, approval, { onProgress = () => {
+    }, stopped = () => false, restartRejected = false } = {}) => {
+      if (running) return { status: "blocked", reason: "FC27_STREAMLINED_BUSY" };
+      running = true;
+      stopping = false;
+      const shouldStop = () => stopping || stopped();
+      let release, record, activeBatch, phase = "preflight";
+      const report = (phase2, index) => {
+        try {
+          onProgress({
+            phase: phase2,
+            index,
+            total: approval.batchIndices.length,
+            submittedScore: record?.submittedScore ?? plan.challenge.submittedScore,
+            targetScore: plan.challenge.targetScore
+          });
+        } catch {
+        }
+      };
+      try {
+        assertStreamlinedPlan(plan);
+        if (adapter?.capabilities?.contributionVerified !== true) fail11("WRITE_CONTRACT_UNVERIFIED");
+        if (approval?.approved !== true || approval.fingerprint !== plan.fingerprint || !Array.isArray(approval.batchIndices) || !approval.batchIndices.length || new Set(approval.batchIndices).size !== approval.batchIndices.length || approval.batchIndices.some((i, n) => !integer7(i, 0, plan.batches.length - 1) || n && i <= approval.batchIndices[n - 1]) || plan.status === "partial" && approval.allowPartial !== true) fail11("APPROVAL_REQUIRED");
+        release = await lock.acquire(plan.context);
+        if (typeof release !== "function") fail11("BUSY");
+        record = await journal.read(plan.context);
+        if (restartRejected === true && canRestartStreamlinedRejectedWave(record, plan)) {
+          record = await journal.begin(plan, { restartRejected: true, expectedRevision: record.revision });
+        } else if (restartRejected === true && canReplaceStreamlinedRejectedWave(record, plan)) {
+          record = await journal.begin(plan, { replaceRejected: true, expectedRevision: record.revision });
+        }
+        const replaceRemainder = record?.plan.fingerprint !== plan.fingerprint && canReplaceStreamlinedRemainder(record, plan);
+        if (!record || record.plan.fingerprint !== plan.fingerprint && (isUnsentStreamlinedJournal(record) || !hasStreamlinedRemainder(record) && record.batches.every((b) => ["confirmed", "rejected"].includes(b.state)) || replaceRemainder)) {
+          record = await journal.begin(plan, { replaceRemainder });
+        }
+        if (record.plan.fingerprint !== plan.fingerprint) {
+          const foreign = record.plan.challenge.setId !== plan.challenge.setId || record.plan.challenge.id !== plan.challenge.id || record.plan.challenge.targetScore !== plan.challenge.targetScore;
+          throw Object.assign(
+            Error(foreign ? "FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED" : "FC27_STREAMLINED_RECOVERY_REQUIRED"),
+            { recovery: streamlinedContributionRecovery(record) }
+          );
+        }
+        if (record.batches.some((b) => ["pending", "unknown"].includes(b.state))) fail11("RECOVERY_REQUIRED");
+        if (record.batches.some((b) => b.progressChanged) && record.submittedScore < plan.challenge.targetScore) fail11("PROGRESS_CHANGED");
+        const finishReplacements = async (index) => {
+          const batch = record.batches[index];
+          if (shouldStop() || !pendingStreamlinedReplacement(record, batch)) return;
+          phase = "replacement";
+          await adapter.replaceConsumed(record, batch, { stopped: shouldStop, onProgress: (row) => onProgress({
+            ...row,
+            index,
+            total: approval.batchIndices.length,
+            submittedScore: record.submittedScore,
+            targetScore: plan.challenge.targetScore
+          }) });
+          batch.replacementsConfirmed = true;
+          record = await journal.write(plan.context, record, record.revision);
+        };
+        for (const index of approval.batchIndices) {
+          let batch = record.batches[index];
+          activeBatch = batch;
+          if (batch.state === "confirmed") {
+            await finishReplacements(index);
+            continue;
+          }
+          if (batch.state !== "waiting") fail11("REPLAN_REQUIRED");
+          if (shouldStop() || record.submittedScore >= plan.challenge.targetScore) break;
+          phase = "validation";
+          report("validation", index);
+          if (await adapter.verify(plan, batch, record.submittedScore, {
+            stopped: shouldStop,
+            onProgress: (row) => {
+              try {
+                onProgress({ ...row, index, total: approval.batchIndices.length });
+              } catch {
+              }
+            }
+          }) !== true) fail11("MATERIAL_CHANGED");
+          if (shouldStop()) break;
+          phase = "checkpoint";
+          record.batches[index].state = "pending";
+          record.batches[index].startingScore = record.submittedScore;
+          record = await journal.write(plan.context, record, record.revision);
+          batch = record.batches[index];
+          let reply;
+          report("contribution", index);
+          phase = "dispatch";
+          if (shouldStop()) {
+            record.batches[index].state = "waiting";
+            delete record.batches[index].startingScore;
+            record = await journal.write(plan.context, record, record.revision);
+            return { status: "stopped", record };
+          }
+          try {
+            reply = await adapter.contribute(plan, batch, { stopped: shouldStop });
+          } catch (error2) {
+            diagnose("dispatch", "unknown", record, batch, () => failureDetail(error2));
+            reply = { status: "unknown" };
+          }
+          diagnose("response", "unknown", record, batch, () => ({
+            status: ["accepted", "rejected", "unknown"].includes(reply?.status) ? reply.status : "unknown",
+            ...integer7(reply?.code, 100, 599) ? { httpStatus: reply.code } : {},
+            ...reply?.reason ? { reason: responseReason(reply.reason) } : {}
+          }));
+          if (reply?.status === "rejected") {
+            const cancelled = shouldStop() && reply.reason === "FC27_STREAMLINED_CANCELLED";
+            record.batches[index].state = cancelled ? "waiting" : "rejected";
+            if (cancelled) delete record.batches[index].startingScore;
+            record = await journal.write(plan.context, record, record.revision);
+            if (cancelled) return { status: "stopped", record };
+            return { status: "rejected", reason: reply.reason, record };
+          }
+          phase = "receipt";
+          if (reply?.status === "accepted" && reply.schema !== void 0) {
+            try {
+              record.batches[index].receipt = projectStreamlinedReceipt(reply, {
+                setId: plan.challenge.setId,
+                challengeId: plan.challenge.id,
+                previousScore: record.submittedScore,
+                maxScore: record.submittedScore + batch.refs.reduce((sum2, ref) => sum2 + ref.points, 0),
+                itemIds: batch.refs.map((ref) => ref.id)
+              });
+            } catch {
+              diagnose("receipt", "invalid", record, batch, { reason: "FC27_STREAMLINED_RECEIPT_INVALID" });
+              record.batches[index].state = "unknown";
+              record = await journal.write(plan.context, record, record.revision);
+              return { status: "recovery-required", reason: "FC27_STREAMLINED_RECEIPT_INVALID", record };
+            }
+            diagnose("receipt", "verified", record, batch, { httpStatus: record.batches[index].receipt.code });
+            phase = "checkpoint";
+            try {
+              record = await journal.write(plan.context, record, record.revision);
+            } catch (error2) {
+              if (error2?.message !== "FC27_STREAMLINED_JOURNAL_WRITE_FAILED") throw error2;
+              record = await journal.write(plan.context, record, record.revision);
+            }
+            batch = record.batches[index];
+          }
+          phase = "readback";
+          try {
+            report("reconciliation", index);
+            const evidence = await observe(record, batch);
+            if (evidence.finalizationReason) {
+              record.batches[index].state = "unknown";
+              record = await journal.write(plan.context, record, record.revision);
+              return finalizationPending(record, evidence);
+            }
+            const expected = record.submittedScore + batch.refs.reduce((sum2, ref) => sum2 + ref.points, 0);
+            record.batches[index].state = "confirmed";
+            record.batches[index].progressChanged = evidence.submittedScore !== expected;
+            record.submittedScore = evidence.submittedScore;
+            record.rewardState = evidence.rewardConfirmed === true ? "confirmed" : "unknown";
+          } catch (error2) {
+            record.batches[index].state = "unknown";
+            record = await journal.write(plan.context, record, record.revision);
+            return { status: "recovery-required", ...failureDetail(error2), record };
+          }
+          phase = "checkpoint";
+          record = await journal.write(plan.context, record, record.revision);
+          report("confirmed", index);
+          await finishReplacements(index);
+          if (record.batches[index].progressChanged && record.submittedScore < plan.challenge.targetScore) {
+            return { status: "replan-required", reason: "FC27_STREAMLINED_PROGRESS_CHANGED", record };
+          }
+        }
+        return { status: shouldStop() ? "stopped" : record.submittedScore >= plan.challenge.targetScore ? "completed" : "partial", record };
+      } catch (error2) {
+        if (shouldStop() && phase === "validation" && error2?.message === "FC27_STREAMLINED_CANCELLED") return { status: "stopped", record };
+        diagnose(phase, "blocked", record, activeBatch, () => ({
+          ...failureDetail(error2),
+          ...error2.recovery ? error2.recovery : {}
+        }));
+        return {
+          status: "blocked",
+          ...failureDetail(error2),
+          ...error2.recovery ? { recovery: error2.recovery } : {},
+          ...phase === "validation" && error2.message === "FC27_STREAMLINED_MATERIAL_MISSING" && Array.isArray(error2.missingStockIds) ? { missingStockIds: error2.missingStockIds } : {},
+          ...phase === "replacement" ? { replacementPending: true } : {},
+          ...["validation", "replacement"].includes(phase) && record?.plan?.fingerprint === plan.fingerprint ? { record } : {}
+        };
+      } finally {
+        try {
+          await release?.();
+        } finally {
+          running = false;
+        }
+      }
+    };
+    const recover = async (context, target = null) => {
+      if (running) return { status: "blocked", reason: "FC27_STREAMLINED_BUSY" };
+      running = true;
+      let release, record, batch;
+      try {
+        release = await lock.acquire(context);
+        if (typeof release !== "function") fail11("BUSY");
+        record = await journal.read(context);
+        if (!record) return { status: "absent" };
+        if (target && (record.plan.challenge.setId !== target.setId || record.plan.challenge.id !== target.challengeId || target.targetScore !== void 0 && record.plan.challenge.targetScore !== target.targetScore)) {
+          if (isUnsentStreamlinedJournal(record) || !hasStreamlinedRemainder(record) && record.batches.every((b) => ["confirmed", "rejected"].includes(b.state))) {
+            return { status: "absent" };
+          }
+          return {
+            status: "recovery-required",
+            reason: "FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED",
+            recovery: streamlinedContributionRecovery(record)
+          };
+        }
+        batch = record.batches.find((b) => ["pending", "unknown"].includes(b.state));
+        if (!batch) return { status: "observed", record };
+        const evidence = await observe(record, batch);
+        if (evidence.finalizationReason) return finalizationPending(record, evidence);
+        batch.progressChanged = evidence.submittedScore !== record.submittedScore + batch.refs.reduce((sum2, ref) => sum2 + ref.points, 0);
+        batch.state = "confirmed";
+        record.submittedScore = evidence.submittedScore;
+        if (batch.progressChanged && record.submittedScore < record.plan.challenge.targetScore) {
+          const saved = await journal.write(context, record, record.revision);
+          return { status: "replan-required", reason: "FC27_STREAMLINED_PROGRESS_CHANGED", record: saved };
+        }
+        record.rewardState = evidence.rewardConfirmed === true ? "confirmed" : "unknown";
+        return { status: "recovered", record: await journal.write(context, record, record.revision) };
+      } catch (error2) {
+        diagnose("recovery", "recovery-required", record, batch, () => failureDetail(error2));
+        return { status: "recovery-required", ...failureDetail(error2) };
+      } finally {
+        try {
+          await release?.();
+        } finally {
+          running = false;
+        }
+      }
+    };
+    return Object.freeze({ execute, recover, stop: () => {
+      stopping = true;
+    } });
+  }
+
+  // src/adapters/browser/fc27-streamlined-recovery.js
+  async function reconcileExternalCancellation(root, { now, journal, check, expected, maintenance, foreign }) {
+    check();
+    const reconciler = createFc27StreamlinedReconciler(root, { now, nativeReauth: true, requirePage: false });
+    const cache = maintenance ?? await createFc27StreamlinedCache(root, { now });
+    let differentScore = false;
+    const transaction = createStreamlinedTransaction({
+      now,
+      lock: { acquire: () => {
+        check();
+        return check;
+      } },
+      journal: {
+        async read(context) {
+          const record = await journal.read(context);
+          check();
+          if (!same6(record, expected)) fail11("CANCEL_PLAN_CHANGED");
+          return record;
+        },
+        write: (...args) => {
+          check();
+          return journal.write(...args);
+        }
+      },
+      adapter: {
+        async reconcile(...args) {
+          try {
+            return await reconciler.reconcile(...args);
+          } catch (error2) {
+            differentScore = error2.absentWithScoreConflict === true;
+            throw error2;
+          }
+        },
+        finalize(...args) {
+          check();
+          return cache.apply(...args);
+        }
+      }
+    });
+    const result = await transaction.recover(expected.context);
+    check();
+    if (foreign && differentScore && result.reason === "FC27_STREAMLINED_PROGRESS_CHANGED") {
+      await journal.isolate(expected);
+      return { isolated: true };
+    }
+    if (result.status !== "recovered") throw Error(result.reason ?? "FC27_STREAMLINED_RECOVERY_REQUIRED");
+    return { record: result.record };
+  }
+  async function recoverFc27Streamlined(root, {
+    get,
+    set,
+    lockManager,
+    now = () => Date.now(),
+    createPersistence = createFc27StreamlinedPersistence,
+    createReconciler = createFc27StreamlinedReconciler,
+    createCache = createFc27StreamlinedCache
+  } = {}) {
+    try {
+      const context = readFc27Context(root);
+      const persistence = createPersistence({ context, get, set, lockManager, now, readContext: () => readFc27Context(root) });
+      const record = await persistence.journal.read(context);
+      if (!record?.batches.some((batch) => ["pending", "unknown"].includes(batch.state))) return { status: "absent" };
+      const reconciler = createReconciler(root, { now, nativeReauth: true, requirePage: false });
+      const cache = await createCache(root, { now });
+      const transaction = createStreamlinedTransaction({ ...persistence, now, adapter: {
+        reconcile: (record2, batch) => reconciler.reconcile(record2, batch),
+        finalize: (record2, batch, evidence) => cache.apply(record2, batch, evidence)
+      } });
+      const result = await transaction.recover(context);
+      return {
+        status: result.status,
+        reason: result.reason,
+        setId: record.plan.challenge.setId,
+        challengeId: record.plan.challenge.id,
+        currentScore: result.record?.submittedScore,
+        targetScore: record.plan.challenge.targetScore
+      };
+    } catch (error2) {
+      return { status: "recovery-required", reason: /^FC27_[A-Z0-9_]+$/.test(error2?.message) ? error2.message : "FC27_STREAMLINED_RECOVERY_UNCONFIRMED" };
+    }
+  }
+
   // src/adapters/ea/fc27-streamlined-validation.js
   function createFc27StreamlinedValidator(root, {
     now = () => Date.now(),
@@ -53083,163 +53914,6 @@ ${detail.join(" \xB7 ")}`;
     } });
   }
 
-  // src/adapters/ea/fc27-streamlined-progress.js
-  var FC27_STREAMLINED_PROGRESS_HASH = "238c93154b271b36affb9e95eb5696d05471cc8d533294a0d0d8848c55e3b693";
-  var transientReadStatuses = /* @__PURE__ */ new Set([0, 408, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
-  var observedReadStatuses = /* @__PURE__ */ new Set([426, 512]);
-  var retryableRead = (code2) => transientReadStatuses.has(code2) || observedReadStatuses.has(code2);
-  var method6 = (object, key2) => {
-    for (let depth = 0; object && depth < 8; depth++, object = Object.getPrototypeOf(object)) {
-      const descriptor = Object.getOwnPropertyDescriptor(object, key2);
-      if (descriptor) return descriptor.value;
-    }
-    return void 0;
-  };
-  function createFc27StreamlinedProgressReader(root, { now = () => Date.now(), requirePage = true, onDiagnostic = () => {
-  } } = {}) {
-    let busy = false;
-    return Object.freeze({ async read(expected, { onProgress = () => {
-    }, stopped = () => false } = {}) {
-      if (busy) fail11("BUSY");
-      busy = true;
-      try {
-        const page = locateFc27StreamlinedPage(root), context = readFc27Context(root);
-        if (!same6(context, expected?.context) || requirePage && (!page || page.setId !== expected.setId || page.challengeId !== expected.id)) fail11("CONTEXT_CHANGED");
-        const projection = requirePage ? page : {
-          set: {
-            id: expected.setId,
-            repeats: expected.repeats,
-            repeatabilityMode: expected.repeatabilityMode,
-            endTime: expected.endTime
-          },
-          vm: { getSelectionLimit: () => expected.selectionLimit }
-        };
-        const dao = root.services?.SBC?.sbcDAO, read = method6(dao, "getChallengesForSet");
-        if (typeof read !== "function") fail11("PROGRESS_READ_UNVERIFIED");
-        const bytes = new globalThis.TextEncoder().encode(Function.prototype.toString.call(read));
-        const hash = Array.from(new Uint8Array(await root.crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
-        if (hash !== FC27_STREAMLINED_PROGRESS_HASH) fail11("PROGRESS_READ_UNVERIFIED");
-        const assert = () => {
-          if (stopped()) fail11("CANCELLED");
-          const current2 = locateFc27StreamlinedPage(root);
-          if (requirePage && (!current2 || current2.controller !== page.controller || current2.setId !== expected.setId || current2.challengeId !== expected.id) || !same6(readFc27Context(root), context) || root.services?.SBC?.sbcDAO !== dao || method6(dao, "getChallengesForSet") !== read) fail11("CONTEXT_CHANGED");
-        };
-        assert();
-        return await new Promise((resolve2, reject) => {
-          let owner, observable, retryTimer, done = false, attempts = 0;
-          const release = () => {
-            const current2 = observable, currentOwner = owner;
-            observable = null;
-            owner = null;
-            try {
-              current2?.unobserve(currentOwner);
-            } catch {
-            }
-          };
-          const readError = (code2, status, nativeCode) => Object.assign(Error(`FC27_STREAMLINED_${code2}`), {
-            ...integer7(status, 0, 599) ? { httpStatus: status } : {},
-            attempt: attempts,
-            attemptLimit: 3,
-            ...integer7(nativeCode, 0, 1e9) ? { localReason: `FC27_NATIVE_ERROR_${nativeCode}` } : {}
-          });
-          const finish = (error2, value) => {
-            if (done) return;
-            done = true;
-            clearTimeout(timer);
-            clearTimeout(retryTimer);
-            clearInterval(stopTimer);
-            release();
-            if (error2) reject(error2);
-            else resolve2(value);
-          };
-          const timer = setTimeout(() => finish(readError("PROGRESS_READ_TIMEOUT")), 15e3);
-          const stopTimer = setInterval(() => {
-            try {
-              assert();
-            } catch (error2) {
-              finish(error2);
-            }
-          }, 100);
-          const request = () => {
-            if (done) return;
-            const attempt = ++attempts;
-            let settled2 = false;
-            try {
-              assert();
-              owner = {};
-              observable = read.call(dao, expected.setId);
-              observable.observe(owner, (_sender, reply) => {
-                if (done || settled2 || attempt !== attempts) return;
-                settled2 = true;
-                try {
-                  assert();
-                  const status = ownData(reply, "status"), nativeCode = ownData(ownData(reply, "error"), "code");
-                  if (ownData(reply, "success") !== true || status !== 200) {
-                    if (attempts < 3 && retryableRead(status) && (nativeCode == null || retryableRead(nativeCode))) {
-                      const waitMs = (observedReadStatuses.has(status) || observedReadStatuses.has(nativeCode) ? 3e3 : 1500) * attempts;
-                      const row = {
-                        phase: "progress-backoff",
-                        status: "waiting",
-                        httpStatus: status,
-                        attempt: attempts,
-                        attemptLimit: 3,
-                        waitMs,
-                        ...integer7(nativeCode, 0, 1e9) ? { localReason: `FC27_NATIVE_ERROR_${nativeCode}` } : {}
-                      };
-                      release();
-                      try {
-                        onProgress(row);
-                      } catch {
-                      }
-                      try {
-                        Promise.resolve(onDiagnostic(row)).catch(() => {
-                        });
-                      } catch {
-                      }
-                      retryTimer = setTimeout(request, waitMs);
-                      return;
-                    }
-                    finish(readError("PROGRESS_READ_FAILED", status, nativeCode));
-                    return;
-                  }
-                  const value = ownData(ownData(reply, "response"), "challenges");
-                  const raw = ownData(value, "_collection") ?? value;
-                  if (!raw || typeof raw !== "object") fail11("PROGRESS_READ_UNVERIFIED");
-                  const keys2 = Object.getOwnPropertyNames(raw).filter((key2) => key2 !== "length");
-                  if (keys2.length > 100) fail11("PROGRESS_READ_UNVERIFIED");
-                  const rows = keys2.map((key2) => ownData(raw, key2));
-                  if (rows.some((row) => !integer7(ownData(row, "id"), 1) || ownData(row, "setId") !== expected.setId) || new Set(rows.map((row) => row.id)).size !== rows.length) fail11("PROGRESS_READ_UNVERIFIED");
-                  const selected = rows.find((row) => row.id === expected.id);
-                  if (!selected) fail11("PROGRESS_READ_UNVERIFIED");
-                  const timesCompleted = ownData(selected, "timesCompleted");
-                  if (timesCompleted != null && !integer7(timesCompleted)) fail11("PROGRESS_COUNT_UNVERIFIED");
-                  const challenge = projectFc27StreamlinedChallenge({ ...projection, challenge: selected }, context);
-                  finish(null, {
-                    fresh: true,
-                    observedAt: now(),
-                    challenge,
-                    timesCompleted: timesCompleted ?? null,
-                    attempts,
-                    freshFields: ["status", "targetScore", "submittedScore", "eligibility", "eligibilityOperation"],
-                    setMetadataFresh: false,
-                    rewardConfirmed: false
-                  });
-                } catch (error2) {
-                  finish(error2);
-                }
-              });
-            } catch (error2) {
-              finish(error2);
-            }
-          };
-          request();
-        });
-      } finally {
-        busy = false;
-      }
-    } });
-  }
-
   // src/adapters/ea/fc27-streamlined-contribution.js
   var FC27_STREAMLINED_CONTRIBUTION_METHODS = Object.freeze([
     ["dao.submitPlayers", "2efe4777e8d6191db7d7058ce020b75fb4c524b3775d6dc24d860a662bb7c4a3"],
@@ -53360,115 +54034,6 @@ ${detail.join(" \xB7 ")}`;
         cancelActive?.();
       }
     });
-  }
-
-  // src/streamlined/completion.js
-  function streamlinedResetProof(receipt, expected, current2, timesCompleted) {
-    if (receipt?.schema !== 1 || receipt.status !== "accepted" || receipt.challengeCompleted !== true || receipt.challengeId !== expected?.id || receipt.setId !== expected.setId || !integer7(expected.targetScore, 1) || !integer7(receipt.submittedScore, expected.targetScore) || !integer7(receipt.challengeAwardCount, 0, 100) || !integer7(receipt.setAwardCount, 0, 100) || receipt.challengeAwardCount + receipt.setAwardCount === 0 || current2?.id !== expected.id || current2.setId !== expected.setId || current2.submittedScore !== 0 || current2.targetScore !== expected.targetScore || !same6(current2.context, expected.context) || ![receipt.previousTimesCompleted, timesCompleted].every((value) => value == null || integer7(value))) return null;
-    const previous = receipt.previousTimesCompleted;
-    if (integer7(previous) && integer7(timesCompleted)) {
-      if (timesCompleted === previous + 1) return "challenge-count";
-      if (timesCompleted !== previous) return null;
-    }
-    if (current2.status === "COMPLETED") return "receipt-completed-state";
-    if (["UNLIMITED", "LIMITED", "REFRESH"].includes(expected.repeatabilityMode) && ["NOT_STARTED", "IN_PROGRESS"].includes(current2.status)) return "receipt-reset-state";
-    return null;
-  }
-
-  // src/adapters/ea/fc27-streamlined-reconciliation.js
-  function createFc27StreamlinedReconciler(root, {
-    now = () => Date.now(),
-    createTransport = createFc27ClubReadTransport,
-    createStorage = createFc27StreamlinedStorageReader,
-    createProgress = createFc27StreamlinedProgressReader,
-    nativeReauth = false,
-    requirePage = true
-  } = {}) {
-    let busy = false;
-    return Object.freeze({ async reconcile(record, batch) {
-      if (busy) fail11("BUSY");
-      busy = true;
-      try {
-        validateStreamlinedJournal(record, readFc27Context(root));
-        if (!same6(record.batches[batch?.index], batch) || !["pending", "unknown"].includes(batch.state)) fail11("JOURNAL_INVALID");
-        if (!batch.receipt) fail11("RECEIPT_REQUIRED");
-        const page = locateFc27StreamlinedPage(root), expected = record.plan.challenge;
-        const assert = () => {
-          const current3 = locateFc27StreamlinedPage(root);
-          if (requirePage && (!page || !current3 || current3.controller !== page.controller || current3.setId !== expected.setId || current3.challengeId !== expected.id) || !same6(readFc27Context(root), record.context)) fail11("CONTEXT_CHANGED");
-        };
-        assert();
-        const effectivePile = (ref) => ref.executionPile ?? ref.pile;
-        const clubRefs = batch.refs.filter((ref) => effectivePile(ref) === "club");
-        const transport = clubRefs.length ? await createTransport(root, { nativeReauth }) : null;
-        const ids2 = [...new Set(clubRefs.map((ref) => ref.definitionId))], seen = /* @__PURE__ */ new Set();
-        let requests = 0;
-        for (let offset = 0; offset < ids2.length; offset += 50) {
-          const definitionIds = ids2.slice(offset, offset + 50);
-          for (let start = 0; ; start += 250) {
-            assert();
-            if (start >= 2e4) fail11("INVENTORY_LIMIT");
-            const rows = await transport.readPage({ start, count: 250, definitionIds });
-            assert();
-            if (!Array.isArray(rows) || rows.length > 250) fail11("FRESH_ENTITY_UNVERIFIED");
-            for (const row of rows) {
-              if (!row || !integer7(row.id, 1) || !integer7(row.definitionId, 1) || seen.has(row.id) || batch.refs.some((ref) => ref.id === row.id && ref.definitionId !== row.definitionId)) fail11("FRESH_ENTITY_UNVERIFIED");
-              seen.add(row.id);
-              if (batch.refs.some((ref) => ref.id === row.id)) fail11("MATERIAL_STILL_PRESENT");
-            }
-            if (rows.length < 250) break;
-          }
-        }
-        requests += transport?.getRequestCount() ?? 0;
-        if (batch.refs.some((ref) => effectivePile(ref) === "storage")) {
-          const storage = await createStorage(root, { nativeReauth });
-          assert();
-          const rows = await storage.read();
-          assert();
-          if (!Array.isArray(rows) || rows.length > 2e4) fail11("FRESH_ENTITY_UNVERIFIED");
-          for (const row of rows) {
-            if (!row || !integer7(row.id, 1) || !integer7(row.definitionId, 1) || row.pile !== "storage" || seen.has(row.id) || batch.refs.some((ref) => ref.id === row.id && ref.definitionId !== row.definitionId)) fail11("FRESH_ENTITY_UNVERIFIED");
-            seen.add(row.id);
-            if (batch.refs.some((ref) => ref.id === row.id)) fail11("MATERIAL_STILL_PRESENT");
-          }
-          requests += storage.getRequestCount();
-        }
-        const progress = await createProgress(root, { now, requirePage }).read(expected);
-        assert();
-        if (progress?.fresh !== true || !integer7(progress.observedAt) || now() < progress.observedAt || now() - progress.observedAt > 15e3 || !progress.challenge) fail11("PROGRESS_READ_UNVERIFIED");
-        const current2 = progress.challenge;
-        const changed = { ...expected, status: current2.status, submittedScore: current2.submittedScore, remainingScore: current2.remainingScore };
-        if (!same6(current2, changed)) fail11("PROGRESS_CHANGED");
-        const cycleReset = current2.submittedScore === 0 && batch.receipt.challengeCompleted;
-        const resetProof = cycleReset ? streamlinedResetProof(batch.receipt, expected, current2, progress.timesCompleted) : null;
-        if (cycleReset && !resetProof) {
-          throw Object.assign(Error("FC27_STREAMLINED_CYCLE_RESET_UNVERIFIED"), {
-            mismatch: batch.receipt.submittedScore < expected.targetScore ? "completion-score-below-target" : integer7(batch.receipt.previousTimesCompleted) && integer7(progress.timesCompleted) && progress.timesCompleted !== batch.receipt.previousTimesCompleted && progress.timesCompleted !== batch.receipt.previousTimesCompleted + 1 ? "cycle-count-conflict" : "cycle-state-conflict",
-            cycleCountBefore: batch.receipt.previousTimesCompleted,
-            cycleCountAfter: progress.timesCompleted
-          });
-        }
-        if (!cycleReset && current2.submittedScore !== batch.receipt.submittedScore) fail11("PROGRESS_CHANGED");
-        return {
-          fresh: true,
-          context: record.context,
-          setId: expected.setId,
-          challengeId: expected.id,
-          observedAt: progress.observedAt,
-          submittedScore: current2.submittedScore,
-          absent: structuredClone(batch.refs),
-          challenge: current2,
-          timesCompleted: progress.timesCompleted,
-          operationConfirmed: true,
-          cycleResetConfirmed: cycleReset,
-          cycleResetProof: resetProof,
-          rewardConfirmed: false,
-          requests: requests + (progress.attempts ?? 1)
-        };
-      } finally {
-        busy = false;
-      }
-    } });
   }
 
   // src/adapters/ea/fc27-streamlined-materialize.js
@@ -54018,70 +54583,6 @@ ${detail.join(" \xB7 ")}`;
     });
   }
 
-  // src/adapters/ea/fc27-streamlined-cache.js
-  var FC27_STREAMLINED_CACHE_METHODS = Object.freeze([
-    ["methods.evict", "acd7929f9787fbed3b9a6054e91bcb233bc3a6b108bf196ad2351703fefe9d65"],
-    ["methods.removeFromSbc", "11fa8a557c49a4e26eacdf4f2ee9e9b3dd13de5e9599d27ba9e88e9737e9abe1"],
-    ["methods.resetSquads", "f128540456b6809e245749138960535f8b5946f8d6774960586f9804ac2bf0d8"],
-    ["methods.dirty", "9059b7d8d555643b025c9c6f2e956436da952e3e857720bdce9b4bff70e1de53"]
-  ]);
-  async function createFc27StreamlinedCache(root, { now = () => Date.now() } = {}) {
-    const context = readFc27Context(root), service = root.services?.SBC, squad = root.services?.Squad;
-    const methods = {
-      evict: service?._evictSubmittedItems,
-      removeFromSbc: service?.removeItemsById,
-      resetSquads: squad?.resetSquadsCache,
-      dirty: root.events?.markClubCacheDirty
-    };
-    const verified = await verifyFc27Methods({ methods, crypto: root.crypto }, FC27_STREAMLINED_CACHE_METHODS);
-    const assert = () => {
-      verified();
-      if (!same6(readFc27Context(root), context) || root.services?.SBC !== service || root.services?.Squad !== squad || service._evictSubmittedItems !== methods.evict || service.removeItemsById !== methods.removeFromSbc || squad.resetSquadsCache !== methods.resetSquads || root.events?.markClubCacheDirty !== methods.dirty) fail11("CACHE_RUNTIME_CHANGED");
-    };
-    const item2 = (pile, id16) => {
-      const repo = ownData(ownData(root.repositories, "Item"), pile);
-      const collection = ownData(ownData(repo, "items"), "_collection");
-      if (pile === "club" && (!collection || typeof collection !== "object")) fail11("CACHE_UNVERIFIED");
-      const storage = pile === "storage" ? ownData(repo, "_collection") : void 0;
-      if (repo && !collection && !storage) fail11("CACHE_UNVERIFIED");
-      return ownData(collection ?? storage, String(id16));
-    };
-    const validateRefs = (refs3, { preMaterialize = false } = {}) => {
-      if (!Array.isArray(refs3) || new Set(refs3.map((ref) => ref.id)).size !== refs3.length || refs3.some((ref) => !integer7(ref.id, 1) || !integer7(ref.definitionId, 1) || !["club", "storage", "unassigned", "transfer"].includes(ref.pile) || ["unassigned", "transfer"].includes(ref.pile) && ref.executionPile !== "club" || ["club", "storage"].includes(ref.pile) && ref.executionPile !== void 0)) fail11("CACHE_UNVERIFIED");
-      if (!refs3.length) return;
-      for (const ref of refs3) {
-        const pile = ref.executionPile ?? ref.pile;
-        if (preMaterialize && ["unassigned", "transfer"].includes(ref.pile)) continue;
-        const cached = item2(pile, ref.id);
-        if (cached && (ownData(cached, "id") !== ref.id || ownData(cached, "definitionId") !== ref.definitionId) || item2(pile === "club" ? "storage" : "club", ref.id)) fail11("CACHE_IDENTITY_CHANGED");
-      }
-    };
-    const dirty = () => {
-      assert();
-      methods.dirty.call(root.events, "FC27 Streamlined SBC");
-      if (ownData(ownData(ownData(root.info, "base"), "clubCache"), "localDirty") !== true) fail11("CACHE_UNVERIFIED");
-    };
-    return Object.freeze({
-      assert,
-      prepare(refs3) {
-        assert();
-        validateRefs(refs3, { preMaterialize: true });
-      },
-      dirty,
-      apply(record, batch, evidence) {
-        assert();
-        validateStreamlinedJournal(record, context);
-        if (!same6(record.batches[batch?.index], batch) || !["pending", "unknown"].includes(batch.state) || !batch.receipt || evidence?.fresh !== true || evidence.operationConfirmed !== true || !same6(evidence.context, context) || evidence.setId !== record.plan.challenge.setId || evidence.challengeId !== record.plan.challenge.id || !same6(evidence.absent, batch.refs) || !integer7(evidence.observedAt) || evidence.observedAt > now() || now() - evidence.observedAt > 15e3 || evidence.submittedScore !== batch.receipt.submittedScore) fail11("CACHE_EVIDENCE_REQUIRED");
-        validateRefs(batch.refs);
-        dirty();
-        methods.evict.call(service, batch.refs.map((ref) => ref.id));
-        assert();
-        if (batch.refs.some((ref) => item2("club", ref.id) || item2("storage", ref.id))) fail11("CACHE_RECONCILIATION_UNCONFIRMED");
-        return true;
-      }
-    });
-  }
-
   // src/adapters/ea/fc27-streamlined-page.js
   var FC27_STREAMLINED_PAGE_METHODS = Object.freeze([
     ["methods.hub", "81e6a860e8929e73fc8cc62db59442b9b45eb8aae900562ac808bd362cc83e80"],
@@ -54174,12 +54675,7 @@ ${detail.join(" \xB7 ")}`;
         prepare2(batch.refs);
         const current2 = projectFc27StreamlinedChallenge(page, context), fresh = evidence?.challenge;
         const completed = batch.receipt?.challengeCompleted === true;
-        if (!fresh || !same6(fresh.context, context) || !integer7(evidence.timesCompleted) && !(completed && evidence.timesCompleted === null) || !same6(current2, { ...fresh, status: current2.status, submittedScore: current2.submittedScore, remainingScore: current2.remainingScore }) || !same6({
-          ...record.plan.challenge,
-          status: fresh.status,
-          submittedScore: fresh.submittedScore,
-          remainingScore: fresh.remainingScore
-        }, fresh)) fail11("PAGE_PROGRESS_UNVERIFIED");
+        if (!fresh || !same6(fresh.context, context) || !integer7(evidence.timesCompleted) && evidence.timesCompleted !== null || !same6(current2, { ...fresh, status: current2.status, submittedScore: current2.submittedScore, remainingScore: current2.remainingScore }) || !matchesStreamlinedReadback(record.plan.challenge, fresh, batch.receipt)) fail11("PAGE_PROGRESS_UNVERIFIED");
         if (evidence.cycleResetConfirmed === true || completed && fresh.submittedScore === 0) {
           if (evidence.cycleResetConfirmed !== true || !streamlinedResetProof(batch.receipt, record.plan.challenge, fresh, evidence.timesCompleted)) fail11("PAGE_PROGRESS_UNVERIFIED");
         }
@@ -54190,8 +54686,9 @@ ${detail.join(" \xB7 ")}`;
         } else {
           if (current2.submittedScore !== (batch.startingScore ?? record.submittedScore) && current2.submittedScore !== fresh.submittedScore) fail11("PAGE_PROGRESS_CHANGED");
           const total = page.set.totalSubmittedScore + fresh.submittedScore - current2.submittedScore;
-          if (!integer7(total) || total < fresh.submittedScore || evidence.timesCompleted !== page.challenge.timesCompleted) fail11("PAGE_PROGRESS_UNVERIFIED");
-          set = { totalSubmittedScore: total };
+          const reliable = integer7(total) && total >= fresh.submittedScore && integer7(evidence.timesCompleted) && evidence.timesCompleted === page.challenge.timesCompleted;
+          if (!reliable && !(batch.receipt?.challengeCompleted === false && fresh.status === "IN_PROGRESS" && fresh.submittedScore < fresh.targetScore && fresh.submittedScore === batch.receipt.submittedScore && fresh.submittedScore === evidence.submittedScore)) fail11("PAGE_PROGRESS_UNVERIFIED");
+          set = reliable ? { totalSubmittedScore: total } : {};
         }
         assert();
         cache.apply(record, batch, evidence);
@@ -54225,347 +54722,6 @@ ${detail.join(" \xB7 ")}`;
         return true;
       }
     });
-  }
-
-  // src/streamlined/transaction.js
-  function createStreamlinedTransaction({ adapter, journal, lock, now = () => Date.now(), onDiagnostic = () => {
-  } }) {
-    let running = false, stopping = false;
-    const safeReason11 = (error2) => /^FC27_[A-Z0-9_]+$/.test(error2?.message) ? error2.message : "FC27_STREAMLINED_TRANSACTION_UNCONFIRMED";
-    const responseReason = (reason) => [
-      "EA_CONTRIBUTION_RESPONSE_CONFLICT",
-      "EA_CONTRIBUTION_RESPONSE_UNVERIFIED",
-      "EA_SQUAD_CONFLICT",
-      "EA_CONTRIBUTION_REJECTED"
-    ].includes(reason) ? `FC27_STREAMLINED_${reason}` : safeReason11({ message: reason });
-    const failureDetail = (error2) => {
-      const detail = { reason: safeReason11(error2) };
-      if (integer7(error2?.httpStatus, 0, 599)) detail.httpStatus = error2.httpStatus;
-      if (typeof error2?.localReason === "string" && /^FC27_NATIVE_ERROR_\d{1,10}$/.test(error2.localReason)) detail.localReason = error2.localReason;
-      if (detail.reason.startsWith("FC27_STREAMLINED_MATERIALIZE_")) {
-        if (integer7(error2?.definitionId, 1)) detail.definitionId = error2.definitionId;
-        if (integer7(error2?.offset, 0, 29)) detail.offset = error2.offset;
-        if (["transfer", "unassigned"].includes(error2?.source)) detail.source = error2.source;
-      }
-      for (const key2 of ["attempt", "attemptLimit"]) if (integer7(error2?.[key2], 1, 3)) detail[key2] = error2[key2];
-      if (typeof error2?.methodPath === "string" && /^[A-Za-z][A-Za-z0-9_.]{0,159}$/.test(error2.methodPath)) detail.methodPath = error2.methodPath;
-      if (typeof error2?.observedHash === "string" && (/^[a-f0-9]{64}$/.test(error2.observedHash) || error2.observedHash === "oversized")) detail.observedHash = error2.observedHash;
-      if (typeof error2?.expectedHash === "string" && /^[a-f0-9]{64}$/.test(error2.expectedHash)) detail.expectedHash = error2.expectedHash;
-      if (["completion-score-below-target", "cycle-count-conflict", "cycle-state-conflict", "purchase-history-overlap"].includes(error2?.mismatch)) detail.mismatch = error2.mismatch;
-      for (const key2 of ["cycleCountBefore", "cycleCountAfter"]) if (integer7(error2?.[key2], 0, 1e9)) detail[key2] = error2[key2];
-      if (detail.reason === "FC27_STREAMLINED_FRESH_ENTITY_UNVERIFIED" && error2?.evidence?.phase === "selected-club-read") {
-        detail.mismatch = "selected-club-read";
-        for (const [source, target] of [
-          ["rows", "responseCount"],
-          ["unexpectedVersion", "foreignCount"],
-          ["wrongPile", "wrongPileCount"],
-          ["identityMismatch", "identityMismatchCount"],
-          ["factoryMismatch", "factoryMismatchCount"]
-        ]) {
-          if (integer7(error2.evidence[source], 0, 250)) detail[target] = error2.evidence[source];
-        }
-      }
-      if (detail.reason === "FC27_STREAMLINED_MATERIAL_MISSING" && ["selected-club-read", "selected-storage-read"].includes(error2?.evidence?.phase)) {
-        detail.mismatch = error2.evidence.phase;
-        if (integer7(error2.evidence.definitionId, 1)) detail.definitionId = error2.evidence.definitionId;
-        for (const [source, target] of [
-          ["selectedCount", "selectedCount"],
-          ["missingCount", "missingCount"],
-          ["stockMissingCount", "stockMissingCount"],
-          ["purchasedMissingCount", "purchasedMissingCount"]
-        ]) {
-          if (integer7(error2.evidence[source], 0, 250)) detail[target] = error2.evidence[source];
-        }
-        if (error2.evidence.exactFallback === true) detail.exactFallback = true;
-      }
-      return detail;
-    };
-    const diagnose = (phase, status, record, batch, detail = {}) => {
-      try {
-        Promise.resolve(onDiagnostic({
-          phase,
-          status,
-          count: batch?.refs?.length,
-          currentScore: record?.submittedScore,
-          targetScore: record?.plan?.challenge?.targetScore,
-          ...typeof detail === "function" ? detail() : detail
-        })).catch(() => {
-        });
-      } catch {
-      }
-    };
-    const observe = async (record, batch) => {
-      let phase = "readback", confirmed;
-      try {
-        const evidence = await adapter.reconcile(record, batch);
-        const receipt = batch.receipt;
-        const reset = receipt?.challengeCompleted === true && receipt.submittedScore >= record.plan.challenge.targetScore && evidence?.cycleResetConfirmed === true && evidence.submittedScore === 0;
-        const submittedScore = reset ? receipt.submittedScore : evidence?.submittedScore;
-        if (evidence?.fresh !== true || !same6(evidence.context, record.context) || evidence.setId !== record.plan.challenge.setId || evidence.challengeId !== record.plan.challenge.id || !integer7(evidence.observedAt) || now() < evidence.observedAt || now() - evidence.observedAt > 15e3 || !Array.isArray(evidence.absent) || !same6(evidence.absent, batch.refs) || !integer7(submittedScore) || submittedScore <= record.submittedScore || submittedScore > record.submittedScore + batch.refs.reduce((sum2, ref) => sum2 + ref.points, 0) || receipt && receipt.submittedScore !== submittedScore || evidence.operationConfirmed !== true) fail11("RECONCILIATION_REQUIRED");
-        confirmed = { ...evidence, submittedScore, finalizationReason: null };
-        diagnose("readback", "verified", record, batch, {
-          currentScore: submittedScore,
-          ...["challenge-count", "receipt-completed-state", "receipt-reset-state"].includes(evidence.cycleResetProof) ? { mismatch: evidence.cycleResetProof, cycleCountBefore: receipt?.previousTimesCompleted, cycleCountAfter: evidence.timesCompleted } : {}
-        });
-        phase = "finalization";
-        if (typeof adapter.finalize === "function" && await adapter.finalize(record, batch, confirmed) !== true) fail11("FINALIZATION_REQUIRED");
-        return confirmed;
-      } catch (error2) {
-        diagnose(phase, "blocked", record, batch, () => ({
-          ...failureDetail(error2),
-          ...confirmed ? { currentScore: confirmed.submittedScore } : {}
-        }));
-        if (phase === "finalization") return { ...confirmed, finalizationReason: safeReason11(error2) };
-        throw error2;
-      }
-    };
-    const finalizationPending = (record, evidence) => ({
-      status: "recovery-required",
-      reason: evidence.finalizationReason,
-      record,
-      // Display-only verified progress. The durable batch stays unknown until
-      // local maintenance/checkpoint completes; this never authorizes more work.
-      confirmation: {
-        submittedScore: evidence.submittedScore,
-        targetScore: record.plan.challenge.targetScore,
-        completed: evidence.submittedScore >= record.plan.challenge.targetScore,
-        finalizationPending: true
-      }
-    });
-    const execute = async (plan, approval, { onProgress = () => {
-    }, stopped = () => false, restartRejected = false } = {}) => {
-      if (running) return { status: "blocked", reason: "FC27_STREAMLINED_BUSY" };
-      running = true;
-      stopping = false;
-      const shouldStop = () => stopping || stopped();
-      let release, record, activeBatch, phase = "preflight";
-      const report = (phase2, index) => {
-        try {
-          onProgress({
-            phase: phase2,
-            index,
-            total: approval.batchIndices.length,
-            submittedScore: record?.submittedScore ?? plan.challenge.submittedScore,
-            targetScore: plan.challenge.targetScore
-          });
-        } catch {
-        }
-      };
-      try {
-        assertStreamlinedPlan(plan);
-        if (adapter?.capabilities?.contributionVerified !== true) fail11("WRITE_CONTRACT_UNVERIFIED");
-        if (approval?.approved !== true || approval.fingerprint !== plan.fingerprint || !Array.isArray(approval.batchIndices) || !approval.batchIndices.length || new Set(approval.batchIndices).size !== approval.batchIndices.length || approval.batchIndices.some((i, n) => !integer7(i, 0, plan.batches.length - 1) || n && i <= approval.batchIndices[n - 1]) || plan.status === "partial" && approval.allowPartial !== true) fail11("APPROVAL_REQUIRED");
-        release = await lock.acquire(plan.context);
-        if (typeof release !== "function") fail11("BUSY");
-        record = await journal.read(plan.context);
-        if (restartRejected === true && canRestartStreamlinedRejectedWave(record, plan)) {
-          record = await journal.begin(plan, { restartRejected: true, expectedRevision: record.revision });
-        } else if (restartRejected === true && canReplaceStreamlinedRejectedWave(record, plan)) {
-          record = await journal.begin(plan, { replaceRejected: true, expectedRevision: record.revision });
-        }
-        const replaceRemainder = record?.plan.fingerprint !== plan.fingerprint && canReplaceStreamlinedRemainder(record, plan);
-        if (!record || record.plan.fingerprint !== plan.fingerprint && (isUnsentStreamlinedJournal(record) || !hasStreamlinedRemainder(record) && record.batches.every((b) => ["confirmed", "rejected"].includes(b.state)) || replaceRemainder)) {
-          record = await journal.begin(plan, { replaceRemainder });
-        }
-        if (record.plan.fingerprint !== plan.fingerprint) {
-          const foreign = record.plan.challenge.setId !== plan.challenge.setId || record.plan.challenge.id !== plan.challenge.id || record.plan.challenge.targetScore !== plan.challenge.targetScore;
-          throw Object.assign(
-            Error(foreign ? "FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED" : "FC27_STREAMLINED_RECOVERY_REQUIRED"),
-            { recovery: streamlinedContributionRecovery(record) }
-          );
-        }
-        if (record.batches.some((b) => ["pending", "unknown"].includes(b.state))) fail11("RECOVERY_REQUIRED");
-        if (record.batches.some((b) => b.progressChanged) && record.submittedScore < plan.challenge.targetScore) fail11("PROGRESS_CHANGED");
-        const finishReplacements = async (index) => {
-          const batch = record.batches[index];
-          if (shouldStop() || !pendingStreamlinedReplacement(record, batch)) return;
-          phase = "replacement";
-          await adapter.replaceConsumed(record, batch, { stopped: shouldStop, onProgress: (row) => onProgress({
-            ...row,
-            index,
-            total: approval.batchIndices.length,
-            submittedScore: record.submittedScore,
-            targetScore: plan.challenge.targetScore
-          }) });
-          batch.replacementsConfirmed = true;
-          record = await journal.write(plan.context, record, record.revision);
-        };
-        for (const index of approval.batchIndices) {
-          let batch = record.batches[index];
-          activeBatch = batch;
-          if (batch.state === "confirmed") {
-            await finishReplacements(index);
-            continue;
-          }
-          if (batch.state !== "waiting") fail11("REPLAN_REQUIRED");
-          if (shouldStop() || record.submittedScore >= plan.challenge.targetScore) break;
-          phase = "validation";
-          report("validation", index);
-          if (await adapter.verify(plan, batch, record.submittedScore, {
-            stopped: shouldStop,
-            onProgress: (row) => {
-              try {
-                onProgress({ ...row, index, total: approval.batchIndices.length });
-              } catch {
-              }
-            }
-          }) !== true) fail11("MATERIAL_CHANGED");
-          if (shouldStop()) break;
-          phase = "checkpoint";
-          record.batches[index].state = "pending";
-          record.batches[index].startingScore = record.submittedScore;
-          record = await journal.write(plan.context, record, record.revision);
-          batch = record.batches[index];
-          let reply;
-          report("contribution", index);
-          phase = "dispatch";
-          if (shouldStop()) {
-            record.batches[index].state = "waiting";
-            delete record.batches[index].startingScore;
-            record = await journal.write(plan.context, record, record.revision);
-            return { status: "stopped", record };
-          }
-          try {
-            reply = await adapter.contribute(plan, batch, { stopped: shouldStop });
-          } catch (error2) {
-            diagnose("dispatch", "unknown", record, batch, () => failureDetail(error2));
-            reply = { status: "unknown" };
-          }
-          diagnose("response", "unknown", record, batch, () => ({
-            status: ["accepted", "rejected", "unknown"].includes(reply?.status) ? reply.status : "unknown",
-            ...integer7(reply?.code, 100, 599) ? { httpStatus: reply.code } : {},
-            ...reply?.reason ? { reason: responseReason(reply.reason) } : {}
-          }));
-          if (reply?.status === "rejected") {
-            const cancelled = shouldStop() && reply.reason === "FC27_STREAMLINED_CANCELLED";
-            record.batches[index].state = cancelled ? "waiting" : "rejected";
-            if (cancelled) delete record.batches[index].startingScore;
-            record = await journal.write(plan.context, record, record.revision);
-            if (cancelled) return { status: "stopped", record };
-            return { status: "rejected", reason: reply.reason, record };
-          }
-          phase = "receipt";
-          if (reply?.status === "accepted" && reply.schema !== void 0) {
-            try {
-              record.batches[index].receipt = projectStreamlinedReceipt(reply, {
-                setId: plan.challenge.setId,
-                challengeId: plan.challenge.id,
-                previousScore: record.submittedScore,
-                maxScore: record.submittedScore + batch.refs.reduce((sum2, ref) => sum2 + ref.points, 0),
-                itemIds: batch.refs.map((ref) => ref.id)
-              });
-            } catch {
-              diagnose("receipt", "invalid", record, batch, { reason: "FC27_STREAMLINED_RECEIPT_INVALID" });
-              record.batches[index].state = "unknown";
-              record = await journal.write(plan.context, record, record.revision);
-              return { status: "recovery-required", reason: "FC27_STREAMLINED_RECEIPT_INVALID", record };
-            }
-            diagnose("receipt", "verified", record, batch, { httpStatus: record.batches[index].receipt.code });
-            phase = "checkpoint";
-            try {
-              record = await journal.write(plan.context, record, record.revision);
-            } catch (error2) {
-              if (error2?.message !== "FC27_STREAMLINED_JOURNAL_WRITE_FAILED") throw error2;
-              record = await journal.write(plan.context, record, record.revision);
-            }
-            batch = record.batches[index];
-          }
-          phase = "readback";
-          try {
-            report("reconciliation", index);
-            const evidence = await observe(record, batch);
-            if (evidence.finalizationReason) {
-              record.batches[index].state = "unknown";
-              record = await journal.write(plan.context, record, record.revision);
-              return finalizationPending(record, evidence);
-            }
-            const expected = record.submittedScore + batch.refs.reduce((sum2, ref) => sum2 + ref.points, 0);
-            record.batches[index].state = "confirmed";
-            record.batches[index].progressChanged = evidence.submittedScore !== expected;
-            record.submittedScore = evidence.submittedScore;
-            record.rewardState = evidence.rewardConfirmed === true ? "confirmed" : "unknown";
-          } catch (error2) {
-            record.batches[index].state = "unknown";
-            record = await journal.write(plan.context, record, record.revision);
-            return { status: "recovery-required", ...failureDetail(error2), record };
-          }
-          phase = "checkpoint";
-          record = await journal.write(plan.context, record, record.revision);
-          report("confirmed", index);
-          await finishReplacements(index);
-          if (record.batches[index].progressChanged && record.submittedScore < plan.challenge.targetScore) {
-            return { status: "replan-required", reason: "FC27_STREAMLINED_PROGRESS_CHANGED", record };
-          }
-        }
-        return { status: shouldStop() ? "stopped" : record.submittedScore >= plan.challenge.targetScore ? "completed" : "partial", record };
-      } catch (error2) {
-        if (shouldStop() && phase === "validation" && error2?.message === "FC27_STREAMLINED_CANCELLED") return { status: "stopped", record };
-        diagnose(phase, "blocked", record, activeBatch, () => ({
-          ...failureDetail(error2),
-          ...error2.recovery ? error2.recovery : {}
-        }));
-        return {
-          status: "blocked",
-          ...failureDetail(error2),
-          ...error2.recovery ? { recovery: error2.recovery } : {},
-          ...phase === "validation" && error2.message === "FC27_STREAMLINED_MATERIAL_MISSING" && Array.isArray(error2.missingStockIds) ? { missingStockIds: error2.missingStockIds } : {},
-          ...phase === "replacement" ? { replacementPending: true } : {},
-          ...["validation", "replacement"].includes(phase) && record?.plan?.fingerprint === plan.fingerprint ? { record } : {}
-        };
-      } finally {
-        try {
-          await release?.();
-        } finally {
-          running = false;
-        }
-      }
-    };
-    const recover = async (context, target = null) => {
-      if (running) return { status: "blocked", reason: "FC27_STREAMLINED_BUSY" };
-      running = true;
-      let release, record, batch;
-      try {
-        release = await lock.acquire(context);
-        if (typeof release !== "function") fail11("BUSY");
-        record = await journal.read(context);
-        if (!record) return { status: "absent" };
-        if (target && (record.plan.challenge.setId !== target.setId || record.plan.challenge.id !== target.challengeId || target.targetScore !== void 0 && record.plan.challenge.targetScore !== target.targetScore)) {
-          if (isUnsentStreamlinedJournal(record) || !hasStreamlinedRemainder(record) && record.batches.every((b) => ["confirmed", "rejected"].includes(b.state))) {
-            return { status: "absent" };
-          }
-          return {
-            status: "recovery-required",
-            reason: "FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED",
-            recovery: streamlinedContributionRecovery(record)
-          };
-        }
-        batch = record.batches.find((b) => ["pending", "unknown"].includes(b.state));
-        if (!batch) return { status: "observed", record };
-        const evidence = await observe(record, batch);
-        if (evidence.finalizationReason) return finalizationPending(record, evidence);
-        batch.progressChanged = evidence.submittedScore !== record.submittedScore + batch.refs.reduce((sum2, ref) => sum2 + ref.points, 0);
-        batch.state = "confirmed";
-        record.submittedScore = evidence.submittedScore;
-        if (batch.progressChanged && record.submittedScore < record.plan.challenge.targetScore) {
-          const saved = await journal.write(context, record, record.revision);
-          return { status: "replan-required", reason: "FC27_STREAMLINED_PROGRESS_CHANGED", record: saved };
-        }
-        record.rewardState = evidence.rewardConfirmed === true ? "confirmed" : "unknown";
-        return { status: "recovered", record: await journal.write(context, record, record.revision) };
-      } catch (error2) {
-        diagnose("recovery", "recovery-required", record, batch, () => failureDetail(error2));
-        return { status: "recovery-required", ...failureDetail(error2) };
-      } finally {
-        try {
-          await release?.();
-        } finally {
-          running = false;
-        }
-      }
-    };
-    return Object.freeze({ execute, recover, stop: () => {
-      stopping = true;
-    } });
   }
 
   // src/streamlined/recovery-isolation.js
@@ -55925,7 +56081,22 @@ ${detail.join(" \xB7 ")}`;
           ...saved?.entries.filter((entry) => ["consumed", "missing", "buy-pending", "bought", "move-pending"].includes(entry.state)).map((entry) => entry.itemId) ?? [],
           ...current2?.batches.filter((batch) => ["pending", "unknown", "confirmed"].includes(batch.state)).flatMap((batch) => batch.refs.map((ref) => ref.id)) ?? []
         ] });
-        if (current2?.batches.some((batch) => ["pending", "unknown"].includes(batch.state))) {
+        const pending3 = current2?.batches.find((batch) => ["pending", "unknown"].includes(batch.state));
+        if (current2 && isStreamlinedExternalSelection(current2.plan) && !current2.plan.execution && current2.plan.items.every((item2) => item2.source === "inventory" && !item2.purchaseReceipt) && (pending3 ? pending3.receipt?.status === "accepted" && !pending3.receipt.challengeCompleted && pending3.receipt.submittedScore < current2.plan.challenge.targetScore : streamlinedContributionRetirementReason(current2) === null) && (!saved || !streamlinedPurchaseNeedsRecovery(saved) || await marketJournal.isRetired(saved))) {
+          await materializationJournal.assertSettled();
+          await assertStreamlinedOtherTransactions(get, context);
+          if (!same6(readFc27Context(root), context)) fail11("CONTEXT_CHANGED");
+          if (epoch2 !== cancelEpoch) fail11("CANCELLED");
+          const external2 = {
+            ...streamlinedContributionRecovery(current2),
+            foreign: !cancellationTarget(current2.plan, challenge),
+            receiptScore: pending3?.receipt.submittedScore ?? current2.submittedScore
+          };
+          const reserved = preview().reserved;
+          cancellation = { saved, current: current2, external: external2, challenge };
+          return { canCancel: true, external: external2, reserved };
+        }
+        if (pending3) {
           return preview("FC27_STREAMLINED_HISTORY_CONTRIBUTION_PENDING");
         }
         if (!saved || !cancellationTarget(saved, challenge) || saved.completed) return null;
@@ -55957,8 +56128,7 @@ ${detail.join(" \xB7 ")}`;
         if (typeof release !== "function") fail11("BUSY");
         try {
           const saved = await marketJournal.read(context), current2 = await persistence.journal.read(context);
-          if (!same6(saved, expected.saved) || !same6(current2, expected.current) || await marketJournal.isRetired(saved)) fail11("CANCEL_PLAN_CHANGED");
-          if (!cancellationTarget(saved, challenge) || !canCancelStreamlinedPurchase(saved, current2)) fail11("CANCEL_PLAN_CHANGED");
+          if (!same6(saved, expected.saved) || !same6(current2, expected.current)) fail11("CANCEL_PLAN_CHANGED");
           await assertStreamlinedOtherTransactions(get, context);
           await materializationJournal.assertSettled();
           const check = () => {
@@ -55967,6 +56137,37 @@ ${detail.join(" \xB7 ")}`;
             checkTarget();
           };
           check();
+          if (expected.external) {
+            if (!cancellationTarget(expected, challenge) || saved && streamlinedPurchaseNeedsRecovery(saved) && !await marketJournal.isRetired(saved)) fail11("CANCEL_PLAN_CHANGED");
+            const journal = createStreamlinedJournal({ get, now, set: (key2, value) => {
+              check();
+              return set(key2, value);
+            } });
+            let settled2 = current2;
+            if (expected.external.pendingWriteCount) {
+              const refresh = !expected.external.foreign && challenge.submittedScore !== expected.external.receiptScore;
+              const result = await reconcileExternalCancellation(root, {
+                now,
+                journal,
+                check,
+                expected: current2,
+                foreign: expected.external.foreign,
+                maintenance: refresh ? await createMaintenance(root, { now }) : null
+              });
+              check();
+              if (result.isolated) {
+                cancellation = null;
+                return { status: "cancelled", isolated: true, reason: "FC27_STREAMLINED_EXTERNAL_ISOLATED" };
+              }
+              settled2 = result.record;
+            }
+            check();
+            if (hasStreamlinedRemainder(settled2)) await journal.retire(settled2);
+            check();
+            cancellation = null;
+            return { status: "cancelled", reason: "FC27_STREAMLINED_PLAN_CANCELLED" };
+          }
+          if (!saved || await marketJournal.isRetired(saved) || !cancellationTarget(saved, challenge) || !canCancelStreamlinedPurchase(saved, current2)) fail11("CANCEL_PLAN_CHANGED");
           const guarded = createStreamlinedPurchaseJournal({
             get,
             assertHeld: check,
@@ -56333,41 +56534,6 @@ ${detail.join(" \xB7 ")}`;
     });
   }
 
-  // src/adapters/browser/fc27-streamlined-recovery.js
-  async function recoverFc27Streamlined(root, {
-    get,
-    set,
-    lockManager,
-    now = () => Date.now(),
-    createPersistence = createFc27StreamlinedPersistence,
-    createReconciler = createFc27StreamlinedReconciler,
-    createCache = createFc27StreamlinedCache
-  } = {}) {
-    try {
-      const context = readFc27Context(root);
-      const persistence = createPersistence({ context, get, set, lockManager, now, readContext: () => readFc27Context(root) });
-      const record = await persistence.journal.read(context);
-      if (!record?.batches.some((batch) => ["pending", "unknown"].includes(batch.state))) return { status: "absent" };
-      const reconciler = createReconciler(root, { now, nativeReauth: true, requirePage: false });
-      const cache = await createCache(root, { now });
-      const transaction = createStreamlinedTransaction({ ...persistence, now, adapter: {
-        reconcile: (record2, batch) => reconciler.reconcile(record2, batch),
-        finalize: (record2, batch, evidence) => cache.apply(record2, batch, evidence)
-      } });
-      const result = await transaction.recover(context);
-      return {
-        status: result.status,
-        reason: result.reason,
-        setId: record.plan.challenge.setId,
-        challengeId: record.plan.challenge.id,
-        currentScore: result.record?.submittedScore,
-        targetScore: record.plan.challenge.targetScore
-      };
-    } catch (error2) {
-      return { status: "recovery-required", reason: /^FC27_[A-Z0-9_]+$/.test(error2?.message) ? error2.message : "FC27_STREAMLINED_RECOVERY_UNCONFIRMED" };
-    }
-  }
-
   // src/adapters/ea/fc27-streamlined-transfer-read.js
   async function refreshFc27StreamlinedTransfer(root, check) {
     check();
@@ -56424,7 +56590,7 @@ ${detail.join(" \xB7 ")}`;
     lockManager: unsafeWindow.navigator.locks,
     liveEnabled: true
   };
-  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.141" });
+  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.142" });
   var bootFailures = [];
   var safeBoot = (label, action, fallback = null) => {
     try {
@@ -56895,8 +57061,8 @@ ${detail.join(" \xB7 ")}`;
   var acceptancePanel = safeBoot("acceptance-panel", () => mountFc27AcceptancePanel({
     document: unsafeWindow.document,
     hostId: "fcat-fc27-production",
-    title: `FC Automation Tool ${"27.0.141"}`,
-    version: "27.0.141",
+    title: `FC Automation Tool ${"27.0.142"}`,
+    version: "27.0.142",
     liveEnabled: dependencies.liveEnabled,
     galleryCatalog,
     galleryAccountScope: galleryProgress.scope,

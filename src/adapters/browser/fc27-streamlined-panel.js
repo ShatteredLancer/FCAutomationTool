@@ -416,14 +416,25 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
   on('close', close); dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
   on('local', () => loadScope(false)); on('global', () => loadScope(true)); on('stop', () => session.stop());
   const offerCancellation = async serial => {
-    if (serial !== opened || externalMode || !origin || !session.inspectCancellation) return;
+    if (serial !== opened || !origin || !session.inspectCancellation) return;
     let checked;
     try { checked = await session.inspectCancellation(); }
     catch (error) { checked = { reason: safeReason(error) }; }
-    if (serial !== opened || externalMode || !same(origin, read())) return;
+    if (serial !== opened || !same(origin, read())) return;
     node('cancel-plan').hidden = !checked?.canCancel;
+    node('cancel-plan').textContent = checked?.external?.foreign ? '核对并取消旧贡献' : '取消当前计划';
     node('cancel-note').hidden = !!checked?.draftOnly || !checked?.canCancel && !checked?.reason;
-    if (checked?.previewOnly) {
+    if (checked?.external) {
+      const old = checked.external;
+      node('cancel-note').textContent = (old.foreign ? '另一题' : '本题') + `的外部卡计划（Set ${old.setId} / 子题 ${old.challengeId}），回执 ${number(old.receiptScore)} 分。`
+        + (old.pendingWriteCount ? '先只读核对。' : '')
+        + (old.foreign && old.pendingWriteCount ? '卡已消耗但积分不符时，隔离旧题和相关卡片。' : '')
+        + '取消将放弃剩余贡献及补位移卡，不会再耗卡。';
+      if (node('archive-history').dataset.kind === 'contribution') {
+        node('archive-history').hidden = true; node('history-note').hidden = true;
+        if (old.foreign) node('status').textContent = '旧贡献任务尚未结束。可点击“核对并取消旧贡献”，再重新规划。';
+      }
+    } else if (checked?.previewOnly) {
       renderTarget(checked.challenge);
       node('cancel-note').textContent = '可取消并重新计算。原记录将保留，核对前新方案仅供预览。';
     } else if (checked?.canCancel && !checked.draftOnly) {
@@ -444,12 +455,25 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     if (busy || node('cancel-plan').hidden || !same(origin, read())) return;
     const serial = opened; setBusy(true);
     try {
+      node('status').textContent = '正在核对旧记录，不会购买、移卡或贡献…';
       const outcome = await session.cancelPlan();
       if (serial !== opened) return;
       node('status').textContent = streamlinedExecutionMessage(outcome.reason);
       if (outcome.status !== 'cancelled') return;
       clearRendered(); shown = null; selected.clear(); node('result').replaceChildren(); node('contribute').hidden = true;
       node('review-stock').hidden = true; resetProgress();
+      if (externalMode) {
+        node('external-prepare').hidden = true;
+        node('status').textContent = outcome.previewOnly ? '已退出预览，旧记录尚未核实。可刷新列表重新选卡，核实前不能贡献。'
+          : '计划已取消，已确认的积分保留。请点击“刷新列表”重新选卡。';
+      }
+      if (outcome.isolated) {
+        node('status').textContent = '旧题积分与回执不同，已隔离旧题及相关卡片，未标记成功。本题可' + (externalMode ? '刷新列表重新选卡。' : '重新生成方案。');
+      } else if (outcome.external && outcome.previewOnly) {
+        node('status').textContent = '已退出预览，旧贡献未能核实：' + streamlinedExecutionMessage(outcome.localReason);
+      } else if (outcome.external?.foreign) {
+        node('status').textContent = '旧贡献已核对并结束，当前题积分未变。请点击' + (externalMode ? '“刷新列表”重新选卡。' : '“生成方案”重新规划。');
+      }
       renderTarget(outcome.challenge);
       try { renderSetOverview(session.readSetOverview?.() ?? null); } catch { renderSetOverview(null); }
     } catch (error) { if (serial === opened) node('status').textContent = streamlinedExecutionMessage(safeReason(error)); }
@@ -488,7 +512,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
         isBusy: () => busy, onSelection: keys => { node('external-prepare').disabled = busy || !keys.length; } });
       node('status').textContent = '选择球员后查看完整贡献顺序；此处不移动、不购买、不贡献。';
     } catch (error) { if (serial === opened) node('status').textContent = streamlinedExecutionMessage(safeReason(error)); }
-    finally { setBusy(false); }
+    finally { await finishAction(serial); }
   };
   externalEntry.addEventListener('click', async event => {
     if (!event.isTrusted || disposed || busy) return;
@@ -798,7 +822,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
         : streamlinedExecutionMessage(result.reason);
       if (result.historyAction) showOutcome(result);
     } catch (error) { if (serial === opened) node('status').textContent = streamlinedExecutionMessage(safeReason(error)); }
-    finally { setBusy(false); }
+    finally { await finishAction(serial); }
   });
   const solve = async (additionalBudget, { includeTransfer = false } = {}) => {
     if (busy || !origin || !same(origin, read())) return;
@@ -851,6 +875,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     if (result.reason === 'FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED' && !result.record) resetProgress();
     const canArchive = result.historyAction?.canArchive === true && typeof session.archiveHistory === 'function';
     const archiveBlocked = result.historyAction?.canArchive === false && result.historyAction.kind === 'contribution';
+    node('archive-history').dataset.kind = result.historyAction?.kind ?? '';
     node('archive-history').hidden = !canArchive; node('history-note').hidden = !canArchive && !archiveBlocked;
     if (archiveBlocked) {
       const labels = {
