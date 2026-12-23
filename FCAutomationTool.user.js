@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC Automation Tool
 // @namespace    https://github.com/ShatteredLancer/FCAutomationTool
-// @version      27.0.142
+// @version      27.0.143
 // @description  FC27 traditional SBC preparation, confirmed single submission and recovery.
 // @homepageURL  https://github.com/ShatteredLancer/FCAutomationTool
 // @supportURL   https://github.com/ShatteredLancer/FCAutomationTool/issues
@@ -31,7 +31,7 @@
   };
   try {
     root = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-    state = { version: "27.0.142", at: Date.now(), status: 'started',
+    state = { version: "27.0.143", at: Date.now(), status: 'started',
       readyState: document.readyState, top: window.top === window,
       grants: { unsafeWindow: typeof unsafeWindow !== 'undefined',
         get: typeof GM_getValue === 'function', set: typeof GM_setValue === 'function',
@@ -18667,6 +18667,145 @@ dialog.fcat-purchase-dialog::backdrop{background:#0009}
     }
   }
 
+  // src/runtime/compact-storage.js
+  var FORMAT2 = "fcat-gzip-json-v1";
+  var MAX_BYTES2 = 32 * 1024 * 1024;
+  var MIN_BYTES2 = 32 * 1024;
+  var storedJsonBytes = (value) => new globalThis.TextEncoder().encode(JSON.stringify(value)).byteLength;
+  var invalid2 = () => {
+    throw Error("FCAT_STORAGE_COMPRESSION_INVALID");
+  };
+  async function collect2(stream, limit) {
+    const reader = stream.getReader(), chunks = [];
+    let length = 0;
+    try {
+      for (; ; ) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        length += value.byteLength;
+        if (length > limit) invalid2();
+        chunks.push(value);
+      }
+    } catch (error2) {
+      await reader.cancel().catch(() => {
+      });
+      throw error2;
+    } finally {
+      reader.releaseLock();
+    }
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return bytes;
+  }
+  async function encodeStoredValue(value) {
+    if (value == null || typeof globalThis.CompressionStream !== "function") return value;
+    const bytes = new globalThis.TextEncoder().encode(JSON.stringify(value));
+    if (bytes.length < MIN_BYTES2 || bytes.length > MAX_BYTES2) return value;
+    const compressed = await collect2(new globalThis.Blob([bytes]).stream().pipeThrough(new globalThis.CompressionStream("gzip")), MAX_BYTES2);
+    let binary = "";
+    for (let i = 0; i < compressed.length; i += 8192) binary += String.fromCharCode(...compressed.subarray(i, i + 8192));
+    const packed = { fcatStorage: FORMAT2, bytes: bytes.length, data: globalThis.btoa(binary) };
+    return storedJsonBytes(packed) < bytes.length ? packed : value;
+  }
+  async function decodeStoredValue(value) {
+    if (!value || typeof value !== "object" || !Object.hasOwn(value, "fcatStorage")) return value;
+    if (value.fcatStorage !== FORMAT2 || !Number.isSafeInteger(value.bytes) || value.bytes < 1 || value.bytes > MAX_BYTES2 || typeof value.data !== "string" || value.data.length > Math.ceil(MAX_BYTES2 / 3) * 4 || value.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value.data) || typeof globalThis.DecompressionStream !== "function") invalid2();
+    const binary = globalThis.atob(value.data), bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    const unpacked = await collect2(new globalThis.Blob([bytes]).stream().pipeThrough(new globalThis.DecompressionStream("gzip")), value.bytes);
+    if (unpacked.length !== value.bytes) invalid2();
+    return JSON.parse(new globalThis.TextDecoder("utf-8", { fatal: true }).decode(unpacked));
+  }
+  function createCompactStorage({ get, set }) {
+    return Object.freeze({
+      get: async (key2, fallback) => decodeStoredValue(await get(key2, fallback)),
+      set: async (key2, value) => set(key2, await encodeStoredValue(value))
+    });
+  }
+
+  // src/gallery/cache-budget.js
+  var GALLERY_DERIVED_MAX_BYTES = 2 * 1024 * 1024;
+  var GALLERY_DERIVED_MAX_ENTRIES = 1e4;
+  var TOTAL_BYTES = 8 * 1024 * 1024;
+  function galleryDerivedCacheKey(key2) {
+    if (typeof key2 !== "string") return null;
+    const prefix = "fcat-fc27-gallery-score:";
+    if (key2.startsWith(prefix)) {
+      try {
+        const scope2 = JSON.parse(key2.slice(prefix.length));
+        return typeof scope2 === "string" && scope2.length > 0 && scope2.length <= 2048 ? { kind: "score", scope: scope2 } : null;
+      } catch {
+        return null;
+      }
+    }
+    const match = /^fcat-fc27-gallery-mapping:27:(futgg|fodder):(.{1,2048})$/.exec(key2);
+    return match ? { kind: "mapping", source: match[1], scope: match[2] } : null;
+  }
+  function boundGalleryCache(record, field, maxCount) {
+    const rows = record[field], sizes = rows.map((row) => storedJsonBytes(row));
+    const base = storedJsonBytes({ ...record, [field]: [] });
+    if (base > GALLERY_DERIVED_MAX_BYTES) throw Error("FC27_GALLERY_CACHE_TOO_LARGE");
+    let total = base + sizes.reduce((a, b) => a + b, 0) + Math.max(0, rows.length - 1);
+    let start = 0;
+    while (rows.length - start > maxCount || total > GALLERY_DERIVED_MAX_BYTES) {
+      if (start === rows.length) break;
+      total -= sizes[start++] + (start < rows.length ? 1 : 0);
+    }
+    record[field] = rows.slice(start);
+    return rows.slice(0, start);
+  }
+  async function trimGalleryDerivedCaches({ list: list3, get, set, keepKey = null } = {}) {
+    if (typeof list3 !== "function") return 0;
+    const keys2 = await list3();
+    if (!Array.isArray(keys2) || keys2.length > 1e5) return 0;
+    const candidates = [];
+    for (const key2 of keys2) {
+      const meta = galleryDerivedCacheKey(key2);
+      if (!meta) continue;
+      const raw = await get(key2, null);
+      if (raw == null) continue;
+      let value;
+      try {
+        value = await decodeStoredValue(raw);
+      } catch {
+        continue;
+      }
+      if (value?.schema !== 1 || value.scope !== meta.scope || meta.kind === "score" && (value.engine !== 1 || !Array.isArray(value.entries)) || meta.kind === "mapping" && (value.season !== "27" || value.source !== meta.source || !Array.isArray(value.rows))) continue;
+      candidates.push({ key: key2, raw, size: storedJsonBytes({ [key2]: `o${JSON.stringify(raw)}` }) });
+    }
+    let total = candidates.reduce((sum2, row) => sum2 + row.size, 0), count3 = candidates.length, removed = 0;
+    for (const row of candidates) {
+      if (total <= TOTAL_BYTES && count3 <= 8) break;
+      if (row.key === keepKey) continue;
+      if (JSON.stringify(await get(row.key, null)) !== JSON.stringify(row.raw)) continue;
+      await set(row.key, null);
+      total -= row.size;
+      count3--;
+      removed++;
+    }
+    return removed;
+  }
+  var tail = Promise.resolve();
+  function createGalleryCacheStorage({ get, set, list: list3 }) {
+    const compact = createCompactStorage({ get, set });
+    return { get: compact.get, set: (key2, value) => {
+      const write = tail.catch(() => {
+      }).then(async () => {
+        await compact.set(key2, value);
+        try {
+          await trimGalleryDerivedCaches({ get, set, list: list3, keepKey: key2 });
+        } catch {
+        }
+      });
+      tail = write.catch(() => {
+      });
+      return write;
+    } };
+  }
+
   // src/gallery/score-queue.js
   var scoreFields = [
     "eaId",
@@ -18788,7 +18927,7 @@ dialog.fcat-purchase-dialog::backdrop{background:#0009}
         if (entry?.key !== key2) {
           entry = { id: id16, key: key2, scope: scope2, input, priority, pending: true, summary: { status: "calculating" } };
           entries2.set(id16, entry);
-          while (entries2.size > 256) entries2.delete(entries2.keys().next().value);
+          while (entries2.size > GALLERY_DERIVED_MAX_ENTRIES) entries2.delete(entries2.keys().next().value);
         }
         entry.priority = Math.max(entry.priority, priority);
         start();
@@ -23166,7 +23305,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
   }
 
   // src/gallery/fodder-planning-reference.js
-  var invalid2 = () => {
+  var invalid3 = () => {
     throw Error("FC27_FODDER_REFERENCE_INVALID");
   };
   var integer18 = (n, min = 0, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && n >= min && n <= max;
@@ -23181,30 +23320,30 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     return reference?.source === "fodder" && reference.basis === "empty-collection-public-reference" && ["pc", "console"].includes(reference.platform) && reference.forecastOnly === true && integer18(reference.fetchedAt) && integer18(reference.expiresAt) && integer18(reference.capturedAt) && reference.fetchedAt <= reference.capturedAt && reference.capturedAt < reference.expiresAt && reference.capturedAt <= now;
   }
   function captureFodderForecastSnapshot(snapshot, now = Date.now()) {
-    if (snapshot?.source !== "fodder" || snapshot.basis !== "empty-collection-public-reference" || !["pc", "console"].includes(snapshot.platform) || !Array.isArray(snapshot.sets) || !integer18(now) || !integer18(snapshot.fetchedAt) || !integer18(snapshot.expiresAt) || snapshot.fetchedAt > now || snapshot.expiresAt <= now) invalid2();
+    if (snapshot?.source !== "fodder" || snapshot.basis !== "empty-collection-public-reference" || !["pc", "console"].includes(snapshot.platform) || !Array.isArray(snapshot.sets) || !integer18(now) || !integer18(snapshot.fetchedAt) || !integer18(snapshot.expiresAt) || snapshot.fetchedAt > now || snapshot.expiresAt <= now) invalid3();
     return { ...structuredClone(snapshot), forecastOnly: true, capturedAt: now };
   }
   function isCapturedFodderForecastTarget(target, now = Date.now()) {
     return target?.forecastPriceBasis === "fodder-public-estimate" && target.priceSnapshot == null && isCapturedFodderForecast(target.publicReference, now) && target.forecastPriceCapturedAt === target.publicReference.capturedAt;
   }
   function normalizeFodderPlanningReference(index, input, { platform, fetchedAt } = {}) {
-    if (!["pc", "console"].includes(platform) || !integer18(fetchedAt) || !Array.isArray(input?.sets) || input.sets.length > 4096) invalid2();
+    if (!["pc", "console"].includes(platform) || !integer18(fetchedAt) || !Array.isArray(input?.sets) || input.sets.length > 4096) invalid3();
     const catalog = normalizeGalleryCatalog("fodder", index), sets2 = [], seen = /* @__PURE__ */ new Set();
     const definitions = new Map(catalog.categories.flatMap((category) => category.sets.map((set) => [key(category.slug, set.slug), set])));
     for (const row of input.sets) {
       const id16 = key(row?.category, row?.slug), set = definitions.get(id16);
-      if (!set || seen.has(id16) || row.required !== set.requiredCards || row.count !== 0 || row.total !== 0 || row.full !== false || !Array.isArray(row.grades) || row.grades.length !== 5) invalid2();
+      if (!set || seen.has(id16) || row.required !== set.requiredCards || row.count !== 0 || row.total !== 0 || row.full !== false || !Array.isArray(row.grades) || row.grades.length !== 5) invalid3();
       seen.add(id16);
       const grades3 = [], names = /* @__PURE__ */ new Set();
       for (const grade of row.grades) {
         const definition2 = set.grades.find((g) => g.name === grade?.grade);
-        if (!definition2 || names.has(grade.grade) || grade.tokens !== (definition2.rewards[0]?.value ?? 0)) invalid2();
+        if (!definition2 || names.has(grade.grade) || grade.tokens !== (definition2.rewards[0]?.value ?? 0)) invalid3();
         names.add(grade.grade);
         if (grade.cost === null) {
           grades3.push({ grade: grade.grade, cost: null, ids: [] });
           continue;
         }
-        if (!integer18(grade.cost, 1, 1e9) || !integer18(grade.total, 0, 1e10) || !Array.isArray(grade.ids) || grade.ids.length < set.requiredCards || grade.ids.length > 2e3 || grade.ids.some((id17) => !integer18(id17, 1)) || new Set(grade.ids).size !== grade.ids.length || !Array.isArray(grade.prices) || grade.prices.length !== grade.ids.length || grade.prices.some((price3) => !integer18(price3, 150, 15e6)) || grade.prices.reduce((sum2, price3) => sum2 + price3, 0) !== grade.cost) invalid2();
+        if (!integer18(grade.cost, 1, 1e9) || !integer18(grade.total, 0, 1e10) || !Array.isArray(grade.ids) || grade.ids.length < set.requiredCards || grade.ids.length > 2e3 || grade.ids.some((id17) => !integer18(id17, 1)) || new Set(grade.ids).size !== grade.ids.length || !Array.isArray(grade.prices) || grade.prices.length !== grade.ids.length || grade.prices.some((price3) => !integer18(price3, 150, 15e6)) || grade.prices.reduce((sum2, price3) => sum2 + price3, 0) !== grade.cost) invalid3();
         grades3.push({ grade: grade.grade, cost: grade.cost, total: grade.total, ids: [...grade.ids], prices: [...grade.prices] });
       }
       sets2.push({ key: id16, set, grades: grades3 });
@@ -23260,15 +23399,15 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       fetchedAt = Math.min(fetchedAt, reference.fetchedAt);
       for (const grade of reference.grades) {
         if (grade.cost == null) continue;
-        if (!Array.isArray(grade.prices) || grade.prices.length !== grade.ids.length || grade.prices.some((price3) => !integer18(price3, 150, 15e6))) invalid2();
+        if (!Array.isArray(grade.prices) || grade.prices.length !== grade.ids.length || grade.prices.some((price3) => !integer18(price3, 150, 15e6))) invalid3();
         grade.ids.forEach((id16, i) => {
-          if (!integer18(id16, 1)) invalid2();
+          if (!integer18(id16, 1)) invalid3();
           if (prices[id16] != null && prices[id16] !== grade.prices[i]) conflicts.add(id16);
           prices[id16] = Math.max(prices[id16] ?? 0, grade.prices[i]);
         });
       }
     }
-    if (platforms.size > 1) invalid2();
+    if (platforms.size > 1) invalid3();
     return targets.map((target) => {
       const valid3 = usable(target.publicReference);
       return {
@@ -35180,144 +35319,6 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     } catch {
       return { ...report, status: "failed", failed: report.failed + 1 };
     }
-  }
-
-  // src/runtime/compact-storage.js
-  var FORMAT2 = "fcat-gzip-json-v1";
-  var MAX_BYTES2 = 32 * 1024 * 1024;
-  var MIN_BYTES2 = 32 * 1024;
-  var storedJsonBytes = (value) => new globalThis.TextEncoder().encode(JSON.stringify(value)).byteLength;
-  var invalid3 = () => {
-    throw Error("FCAT_STORAGE_COMPRESSION_INVALID");
-  };
-  async function collect2(stream, limit) {
-    const reader = stream.getReader(), chunks = [];
-    let length = 0;
-    try {
-      for (; ; ) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        length += value.byteLength;
-        if (length > limit) invalid3();
-        chunks.push(value);
-      }
-    } catch (error2) {
-      await reader.cancel().catch(() => {
-      });
-      throw error2;
-    } finally {
-      reader.releaseLock();
-    }
-    const bytes = new Uint8Array(length);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return bytes;
-  }
-  async function encodeStoredValue(value) {
-    if (value == null || typeof globalThis.CompressionStream !== "function") return value;
-    const bytes = new globalThis.TextEncoder().encode(JSON.stringify(value));
-    if (bytes.length < MIN_BYTES2 || bytes.length > MAX_BYTES2) return value;
-    const compressed = await collect2(new globalThis.Blob([bytes]).stream().pipeThrough(new globalThis.CompressionStream("gzip")), MAX_BYTES2);
-    let binary = "";
-    for (let i = 0; i < compressed.length; i += 8192) binary += String.fromCharCode(...compressed.subarray(i, i + 8192));
-    const packed = { fcatStorage: FORMAT2, bytes: bytes.length, data: globalThis.btoa(binary) };
-    return storedJsonBytes(packed) < bytes.length ? packed : value;
-  }
-  async function decodeStoredValue(value) {
-    if (!value || typeof value !== "object" || !Object.hasOwn(value, "fcatStorage")) return value;
-    if (value.fcatStorage !== FORMAT2 || !Number.isSafeInteger(value.bytes) || value.bytes < 1 || value.bytes > MAX_BYTES2 || typeof value.data !== "string" || value.data.length > Math.ceil(MAX_BYTES2 / 3) * 4 || value.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value.data) || typeof globalThis.DecompressionStream !== "function") invalid3();
-    const binary = globalThis.atob(value.data), bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-    const unpacked = await collect2(new globalThis.Blob([bytes]).stream().pipeThrough(new globalThis.DecompressionStream("gzip")), value.bytes);
-    if (unpacked.length !== value.bytes) invalid3();
-    return JSON.parse(new globalThis.TextDecoder("utf-8", { fatal: true }).decode(unpacked));
-  }
-  function createCompactStorage({ get, set }) {
-    return Object.freeze({
-      get: async (key2, fallback) => decodeStoredValue(await get(key2, fallback)),
-      set: async (key2, value) => set(key2, await encodeStoredValue(value))
-    });
-  }
-
-  // src/gallery/cache-budget.js
-  var GALLERY_DERIVED_MAX_BYTES = 2 * 1024 * 1024;
-  var TOTAL_BYTES = 8 * 1024 * 1024;
-  function galleryDerivedCacheKey(key2) {
-    if (typeof key2 !== "string") return null;
-    const prefix = "fcat-fc27-gallery-score:";
-    if (key2.startsWith(prefix)) {
-      try {
-        const scope2 = JSON.parse(key2.slice(prefix.length));
-        return typeof scope2 === "string" && scope2.length > 0 && scope2.length <= 2048 ? { kind: "score", scope: scope2 } : null;
-      } catch {
-        return null;
-      }
-    }
-    const match = /^fcat-fc27-gallery-mapping:27:(futgg|fodder):(.{1,2048})$/.exec(key2);
-    return match ? { kind: "mapping", source: match[1], scope: match[2] } : null;
-  }
-  function boundGalleryCache(record, field, maxCount) {
-    const rows = record[field], sizes = rows.map((row) => storedJsonBytes(row));
-    const base = storedJsonBytes({ ...record, [field]: [] });
-    if (base > GALLERY_DERIVED_MAX_BYTES) throw Error("FC27_GALLERY_CACHE_TOO_LARGE");
-    let total = base + sizes.reduce((a, b) => a + b, 0) + Math.max(0, rows.length - 1);
-    let start = 0;
-    while (rows.length - start > maxCount || total > GALLERY_DERIVED_MAX_BYTES) {
-      if (start === rows.length) break;
-      total -= sizes[start++] + (start < rows.length ? 1 : 0);
-    }
-    record[field] = rows.slice(start);
-    return rows.slice(0, start);
-  }
-  async function trimGalleryDerivedCaches({ list: list3, get, set, keepKey = null } = {}) {
-    if (typeof list3 !== "function") return 0;
-    const keys2 = await list3();
-    if (!Array.isArray(keys2) || keys2.length > 1e5) return 0;
-    const candidates = [];
-    for (const key2 of keys2) {
-      const meta = galleryDerivedCacheKey(key2);
-      if (!meta) continue;
-      const raw = await get(key2, null);
-      if (raw == null) continue;
-      let value;
-      try {
-        value = await decodeStoredValue(raw);
-      } catch {
-        continue;
-      }
-      if (value?.schema !== 1 || value.scope !== meta.scope || meta.kind === "score" && (value.engine !== 1 || !Array.isArray(value.entries)) || meta.kind === "mapping" && (value.season !== "27" || value.source !== meta.source || !Array.isArray(value.rows))) continue;
-      candidates.push({ key: key2, raw, size: storedJsonBytes({ [key2]: `o${JSON.stringify(raw)}` }) });
-    }
-    let total = candidates.reduce((sum2, row) => sum2 + row.size, 0), count3 = candidates.length, removed = 0;
-    for (const row of candidates) {
-      if (total <= TOTAL_BYTES && count3 <= 8) break;
-      if (row.key === keepKey) continue;
-      if (JSON.stringify(await get(row.key, null)) !== JSON.stringify(row.raw)) continue;
-      await set(row.key, null);
-      total -= row.size;
-      count3--;
-      removed++;
-    }
-    return removed;
-  }
-  var tail = Promise.resolve();
-  function createGalleryCacheStorage({ get, set, list: list3 }) {
-    const compact = createCompactStorage({ get, set });
-    return { get: compact.get, set: (key2, value) => {
-      const write = tail.catch(() => {
-      }).then(async () => {
-        await compact.set(key2, value);
-        try {
-          await trimGalleryDerivedCaches({ get, set, list: list3, keepKey: key2 });
-        } catch {
-        }
-      });
-      tail = write.catch(() => {
-      });
-      return write;
-    } };
   }
 
   // src/adapters/browser/fc27-storage-maintenance.js
@@ -48116,7 +48117,7 @@ ${version ?? ""}`;
         const task = (async () => {
           try {
             const value = await get(storageKey(scope2), null);
-            if (!value || value.schema !== schema || value.engine !== engine || value.scope !== scope2 || !Array.isArray(value.entries) || value.entries.length > 256 || storedJsonBytes(value) > maxBytes2 || !value.entries.every(valid2)) return /* @__PURE__ */ new Map();
+            if (!value || value.schema !== schema || value.engine !== engine || value.scope !== scope2 || !Array.isArray(value.entries) || value.entries.length > GALLERY_DERIVED_MAX_ENTRIES || storedJsonBytes(value) > maxBytes2 || !value.entries.every(valid2)) return /* @__PURE__ */ new Map();
             return new Map(value.entries.map((row) => [row.id, clone5(row)]));
           } catch {
             return /* @__PURE__ */ new Map();
@@ -48142,7 +48143,7 @@ ${version ?? ""}`;
               bucket.set(row.id, clone5(row));
             }
             const record = { schema, engine, scope: scope2, entries: [...bucket.values()] };
-            for (const first of boundGalleryCache(record, "entries", 256)) bucket.delete(first.id);
+            for (const first of boundGalleryCache(record, "entries", GALLERY_DERIVED_MAX_ENTRIES)) bucket.delete(first.id);
             await set(storageKey(scope2), record);
             return true;
           } catch {
@@ -56590,7 +56591,7 @@ ${detail.join(" \xB7 ")}`;
     lockManager: unsafeWindow.navigator.locks,
     liveEnabled: true
   };
-  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.142" });
+  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.143" });
   var bootFailures = [];
   var safeBoot = (label, action, fallback = null) => {
     try {
@@ -57061,8 +57062,8 @@ ${detail.join(" \xB7 ")}`;
   var acceptancePanel = safeBoot("acceptance-panel", () => mountFc27AcceptancePanel({
     document: unsafeWindow.document,
     hostId: "fcat-fc27-production",
-    title: `FC Automation Tool ${"27.0.142"}`,
-    version: "27.0.142",
+    title: `FC Automation Tool ${"27.0.143"}`,
+    version: "27.0.143",
     liveEnabled: dependencies.liveEnabled,
     galleryCatalog,
     galleryAccountScope: galleryProgress.scope,

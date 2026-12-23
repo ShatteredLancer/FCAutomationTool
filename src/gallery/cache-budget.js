@@ -1,6 +1,10 @@
 import { createCompactStorage, decodeStoredValue, storedJsonBytes } from '../runtime/compact-storage.js';
 
 export const GALLERY_DERIVED_MAX_BYTES = 2 * 1024 * 1024;
+// Catalog normalization permits up to 10,000 sets. Score rows are also
+// constrained by the byte budget below, but must not be count-rejected before
+// that budget has a chance to retain as many as fit.
+export const GALLERY_DERIVED_MAX_ENTRIES = 10000;
 const TOTAL_BYTES = 8 * 1024 * 1024;
 // Optional calculation checkpoints only. Collection/ever-owned history,
 // preferences, locks, approvals and ALL transaction journals are excluded.

@@ -1,5 +1,6 @@
 import { GALLERY_SCORE_ENGINE, summarizeGalleryScoreSteps } from './scoring.js';
 import { runGalleryPlan } from './cooperative-plan.js';
+import { GALLERY_DERIVED_MAX_ENTRIES } from './cache-budget.js';
 
 const scoreFields = ['eaId', 'gradingScore', 'collected', 'overall', 'nationEaId', 'clubEaId',
   'leagueEaId', 'playerEaId', 'rarityEaId', 'firstOwned', 'holographic', 'positions', 'weakFoot', 'skillMoves'];
@@ -80,7 +81,10 @@ export function createGalleryScoreQueue({ onUpdate = () => {}, now = () => perfo
       let entry = entries.get(id);
       if (entry?.key !== key) {
         entry = { id, key, scope, input, priority, pending: true, summary: {status:'calculating'} }; entries.set(id, entry);
-        while (entries.size > 256) entries.delete(entries.keys().next().value);
+        // Keep every set in the active catalog addressable. A 256-entry LRU
+        // here makes a catalog with 257 sets endlessly evict and re-enqueue
+        // the just-finished score during homepage aggregation.
+        while (entries.size > GALLERY_DERIVED_MAX_ENTRIES) entries.delete(entries.keys().next().value);
       }
       entry.priority = Math.max(entry.priority, priority);
       start(); return entry.summary;

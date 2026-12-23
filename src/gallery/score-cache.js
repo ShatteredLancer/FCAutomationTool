@@ -1,6 +1,6 @@
 // Presentation cache only. Neither a saved score nor a cache hit authorizes EA writes.
 import { storedJsonBytes } from '../runtime/compact-storage.js';
-import { boundGalleryCache, createGalleryCacheStorage, GALLERY_DERIVED_MAX_BYTES } from './cache-budget.js';
+import { boundGalleryCache, createGalleryCacheStorage, GALLERY_DERIVED_MAX_BYTES, GALLERY_DERIVED_MAX_ENTRIES } from './cache-budget.js';
 const schema = 1;
 const engine = 1;
 const maxBytes = GALLERY_DERIVED_MAX_BYTES;
@@ -24,7 +24,7 @@ export function createGalleryScoreCache({ get, set, list } = {}) {
         try {
           const value = await get(storageKey(scope), null);
           if (!value || value.schema !== schema || value.engine !== engine || value.scope !== scope
-            || !Array.isArray(value.entries) || value.entries.length > 256 || storedJsonBytes(value) > maxBytes
+            || !Array.isArray(value.entries) || value.entries.length > GALLERY_DERIVED_MAX_ENTRIES || storedJsonBytes(value) > maxBytes
             || !value.entries.every(valid)) return new Map();
           return new Map(value.entries.map(row => [row.id, clone(row)]));
         } catch { return new Map(); }
@@ -46,7 +46,7 @@ export function createGalleryScoreCache({ get, set, list } = {}) {
           if (!bucket) return false;
           for (const row of rows) if (valid(row)) { bucket.delete(row.id); bucket.set(row.id, clone(row)); }
           const record = { schema, engine, scope, entries: [...bucket.values()] };
-          for (const first of boundGalleryCache(record, 'entries', 256)) bucket.delete(first.id);
+          for (const first of boundGalleryCache(record, 'entries', GALLERY_DERIVED_MAX_ENTRIES)) bucket.delete(first.id);
           await set(storageKey(scope), record); return true;
         } catch { return false; }
       });

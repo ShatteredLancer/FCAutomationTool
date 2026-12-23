@@ -11,7 +11,7 @@ export async function exerciseGalleryResponsive(context) {
     entryPoints: ['src/adapters/browser/fc27-acceptance-panel.js'], bundle: true, write: false,
     format: 'iife', globalName: 'GalleryResponsive', target: 'chrome120' });
   const raw = futggGallery(), base = raw.data.categories[0].sets[0];
-  raw.data.categories[0].sets = Array.from({length:127}, (_,i) => ({...base,
+  raw.data.categories[0].sets = Array.from({length:257}, (_,i) => ({...base,
     id:1000+i, slug:`set-${i}`, name:`Set ${i}`, requiredCards:11}));
   raw.data.categories.push({id:2, slug:'pending', name:'Pending data', sets:[
     {...base, id:2000, categoryId:2, slug:'missing', name:'Missing pool'},
@@ -59,7 +59,9 @@ export async function exerciseGalleryResponsive(context) {
     assert.equal(await host.locator('.gallery-set').count(),0,'entry must not rebuild cached set cards');
     await page.waitForFunction(()=>Number(globalThis.document.getElementById('responsive').shadowRoot
       .querySelector('.gallery-category-score progress')?.value)>0);
-    assert.match(await host.locator('.gallery-category-score').first().innerText(), /已计分 \d+\/127/,
+    await page.waitForFunction(()=>globalThis.document.getElementById('responsive').shadowRoot
+      .querySelector('.gallery-category-score span')?.textContent.includes('已计分 257/257'), undefined, {timeout:30000});
+    assert.match(await host.locator('.gallery-category-score').first().innerText(), /已计分 257\/257/,
       'category home must show background scoring without opening a category');
     await page.waitForFunction(()=>JSON.parse(globalThis.document.getElementById('responsive').shadowRoot
       .querySelectorAll('.gallery-category-score')[1]?.dataset.scoreCounts ?? '{}').unavailable === 1);
@@ -74,14 +76,14 @@ export async function exerciseGalleryResponsive(context) {
     await page.screenshot({path:'artifacts/fc27-browser/gallery-category-scoring-narrow.png'});
     await page.setViewportSize({width:1280,height:800});
     await host.locator('#gallery-categories button').first().click();
-    await page.waitForFunction(()=>globalThis.document.getElementById('responsive').shadowRoot.querySelectorAll('.gallery-summary').length===127);
+    await page.waitForFunction(()=>globalThis.document.getElementById('responsive').shadowRoot.querySelectorAll('.gallery-summary').length===257);
     await page.waitForFunction(()=>[...globalThis.document.getElementById('responsive').shadowRoot.querySelectorAll('.gallery-set-total')]
       .some(row=>/^[\d,]+$/.test(row.textContent)));
-    assert.equal(await host.locator('.gallery-set').count(),127);
+    assert.equal(await host.locator('.gallery-set').count(),257);
     await host.locator('#gallery-back').click();
     await page.waitForFunction(()=>globalThis.document.getElementById('responsive').shadowRoot
-      .querySelector('.gallery-category-score span')?.textContent.includes('已计分 127/127'));
-    assert.match(await host.locator('.gallery-category-score').first().innerText(), /已计分 127\/127/,
+      .querySelector('.gallery-category-score span')?.textContent.includes('已计分 257/257'));
+    assert.match(await host.locator('.gallery-category-score').first().innerText(), /已计分 257\/257/,
       'returning from a category must refresh its aggregate score count');
     await host.locator('#gallery-categories button').first().click();
     // Switching away must interrupt pending work; returning reuses completed
@@ -98,6 +100,6 @@ export async function exerciseGalleryResponsive(context) {
     const maxGap=await page.evaluate(()=>{globalThis.clearInterval(globalThis.galleryHeartbeat);return globalThis.maxGalleryGap;});
     assert.ok(maxGap<750,`Gallery main-thread heartbeat stalled ${Math.round(maxGap)}ms`);
     await host.locator('#tab-settings').click();
-    console.log(`Offline Gallery responsiveness passed: 127 cached sets, 100 versions/set, Settings roundtrip, score reuse; max heartbeat gap ${Math.round(maxGap)}ms.`);
+    console.log(`Offline Gallery responsiveness passed: 257 cached sets, 100 versions/set, Settings roundtrip, score reuse; max heartbeat gap ${Math.round(maxGap)}ms.`);
   } finally {await page.close();}
 }

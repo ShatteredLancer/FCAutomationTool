@@ -1,5 +1,7 @@
 # FC Automation Tool
 
+27.0.143 修复 Gallery 集合超过 256 时首页计分无法稳定完成的问题。[版本说明](docs/releases/27.0.143.md)
+
 27.0.140 积分 SBC：低于最低买价不查市场，库存不足时可一键纳入转会列表重新预览。[版本说明](docs/releases/27.0.140.md)
 
 27.0.139 积分 SBC：生成方案前核对转会卡的 Club 同版本，跳过冲突并保留已确认积分、已购记录和预算。[版本说明](docs/releases/27.0.139.md)
@@ -72,7 +74,7 @@ FC27 只读首版：
 
 <https://github.com/ShatteredLancer/FCAutomationTool/releases/download/v0.8.60/DailyLoopRunner.user.js>
 
-For current main, install [FCAutomationTool 27.0.140](https://raw.githubusercontent.com/ShatteredLancer/FCAutomationTool/refs/heads/main/FCAutomationTool.user.js). It retains the FC27 installation identity and GM storage, without migrating FC26 Runner/Acceptance journals or approvals. Disable old Runner, Preview, Acceptance and Hot Reload scripts; keep FSU Local **26.09.12**. See [development notes](docs/DEVELOPMENT.md) for installation verification. FSU remains independent. A main update is not a new GitHub Release; `releases/latest` can remain on an older tag.
+For current main, install [FCAutomationTool 27.0.143](https://raw.githubusercontent.com/ShatteredLancer/FCAutomationTool/refs/heads/main/FCAutomationTool.user.js). It retains the FC27 installation identity and GM storage, without migrating FC26 Runner/Acceptance journals or approvals. Disable old Runner, Preview, Acceptance and Hot Reload scripts; keep FSU Local **26.09.12**. See [development notes](docs/DEVELOPMENT.md) for installation verification. FSU remains independent. A main update is not a new GitHub Release; `releases/latest` can remain on an older tag.
 
 Tampermonkey 首次显示权限确认时，检查脚本来源、版本和网络域名后再安装。旧的 `FC26 Daily Loop Runner - Validation` 与生产版属于不同脚本；安装生产版前请禁用或删除旧脚本。
 

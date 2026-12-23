@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { summarizeGalleryScore, summarizeGalleryScoreSteps } from '../../src/gallery/scoring.js';
 import { createGalleryScoreQueue } from '../../src/gallery/score-queue.js';
 import { createGalleryScoreCache } from '../../src/gallery/score-cache.js';
+import { decodeStoredValue } from '../../src/runtime/compact-storage.js';
 
 const input = () => ({ set: {id:'futgg:1',requiredCards:11,grades:[{name:'D',threshold:10}]},
   catalog: {source:'futgg',tags:[{id:1,name:'rare',bonusType:'ITEM_SCORE_PERCENTAGE',thresholdType:'ITEM_COUNT',
@@ -46,6 +47,29 @@ it('prioritizes an opened collection over queued homepage collections', async ()
   expect(completed).toEqual(['futgg:2', 'futgg:1', 'futgg:3']);
   queue.dispose();
 });
+it.each([257, 300, 500])('keeps all %i current-catalog scores available while the homepage refreshes its aggregate', async size => {
+  const values = Array.from({length:size}, (_, index) => {
+    const value = input();
+    value.set.id = `futgg:${index + 1}`;
+    value.progress.setId = index + 1;
+    return value;
+  });
+  let queue, updates = 0;
+  queue = createGalleryScoreQueue({ schedule: async () => {}, onUpdate: () => {
+    updates++;
+    // The category homepage performs this peek/read pass after each result.
+    // If a just-finished row was evicted, the pass re-enqueues it and can
+    // evict the next row, so every collection must remain addressable.
+    if (updates <= size) for (const value of values) {
+      if (!queue.peek('account-a', value.set.id)) queue.read('account-a', value, { priority: 0 });
+    }
+  } });
+  for (const value of values) queue.read('account-a', value, { priority: 0 });
+  await queue.idle();
+  expect(updates).toBe(size);
+  expect(values.every(value => Number.isFinite(queue.peek('account-a', value.set.id)?.low?.total))).toBe(true);
+  queue.dispose();
+});
 it('invalidates equal-sized projections when scoring inputs change', async () => {
   const update=vi.fn(), queue=createGalleryScoreQueue({schedule:async()=>{},onUpdate:update});
   const original=input(); queue.read('account-a',original); await queue.idle();
@@ -79,6 +103,24 @@ it('restores exact scores across reload without repeating the selection search',
   queue.read('a', renamed); await queue.idle();
   expect(ticks).toBe(0); expect(queue.read('a', renamed)).toEqual(summarizeGalleryScore(renamed));
   queue.read('b', renamed); await queue.idle(); expect(ticks).toBeGreaterThan(100); queue.dispose();
+});
+
+it('persists more than 256 score rows when they fit the existing byte budget', async () => {
+  const records = new Map(), get = async key => records.get(key), set = async (key, value) => records.set(key, structuredClone(value));
+  const values = Array.from({length:257}, (_, index) => {
+    const value = input(); value.set.id = `futgg:${index + 1}`; value.progress.setId = index + 1;
+    value.progress.rows = value.progress.rows.slice(0, 11); return value;
+  });
+  const first = createGalleryScoreQueue({cache:createGalleryScoreCache({get,set}),schedule:async()=>{}});
+  values.forEach(value => first.read('account-a', value, {priority:0})); await first.idle(); first.dispose();
+  const saved = await decodeStoredValue([...records.values()][0]);
+  expect(saved.entries).toHaveLength(257);
+  let ticks = 0;
+  const restored = createGalleryScoreQueue({cache:createGalleryScoreCache({get,set}),now:()=>++ticks,schedule:async()=>{}});
+  values.forEach(value => restored.read('account-a', value, {priority:0})); await restored.idle();
+  expect(ticks).toBe(0);
+  expect(values.every(value => Number.isFinite(restored.peek('account-a', value.set.id)?.low?.total))).toBe(true);
+  restored.dispose();
 });
 
 it.each(['firstOwned', 'gradingScore', 'collected', 'holographic'])('never restores a score after %s changes', async field => {
