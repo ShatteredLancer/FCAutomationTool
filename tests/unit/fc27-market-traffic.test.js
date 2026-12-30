@@ -18,6 +18,18 @@ it('counts every dispatched search including empty, rejected and thrown response
  await expect(f.gate.run('search',()=>{},()=>{throw Error('network timeout');})).rejects.toThrow('timeout');
  expect((await f.gate.inspect()).gate.hour).toBe(3);
 });
+it.each([426,461,478])('does not turn a thrown Trader bid business code %s into a global 403 throttle',async code=>{
+ const f=await fixture(),error=Object.assign(Error('native bid failed'),{status:403,error:{code}});
+ await expect(f.gate.run('buy',()=>{},mark=>{mark();throw error;},{exactDispatch:true,taskTraderBuyResponse:true}))
+  .rejects.toMatchObject({notSent:false});
+ expect((await f.gate.inspect()).ledger.stopped).toBeNull();
+ expect((await f.gate.inspect()).writes.buy).toBe(1);
+});
+it.each([[401,461,'authentication'],[403,458,'captcha'],[403,461,null]])('classifies nested thrown bid replies without losing business codes (%s/%s)',async(status,code,stopped)=>{
+ const f=await fixture(),error=Object.assign(Error('native bid failed'),{response:{status,error:{code}}});
+ await expect(f.gate.run('buy',()=>{},()=>{throw error;},{taskTraderBuyResponse:true})).rejects.toBe(error);
+ expect((await f.gate.inspect()).ledger.stopped).toBe(stopped);
+});
 it('never sends if persistence cannot be verified and conservatively retains sent reservations on receipt-save failure',async()=>{
  const f=await fixture(),send=vi.fn();let writes=0;
  const gate=createFc27MarketTraffic({...f.options,set:async(k,v)=>{if(++writes===1)return;await f.options.set(k,v);}});

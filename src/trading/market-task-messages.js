@@ -1,4 +1,5 @@
 export const marketTaskMessages = Object.freeze({
+  MARKET_SEARCH_SNAPSHOT_UNAVAILABLE: '无法完整核对搜索前的仓库快照，已暂停该任务且未购买。请导出诊断并检查插件兼容性；不会反复搜索空转。',
   TASKS_SELL_SELECTION_INVALID: '自动出售需要明确的评分范围（1–99，最低不高于最高）和仓库范围。',
   MARKET_SELL_SCAN_UNAVAILABLE: '持仓扫描未完成或资料不完整；没有把缓存当成全部库存，请核对后重启。',
   MARKET_SELL_SELECTION_INVALID: '自动出售规则已变化，请重新打开任务核对。',
@@ -72,6 +73,20 @@ export const marketTaskMessages = Object.freeze({
   MARKET_CAPTCHA: 'EA 要求验证，已暂停所有任务。',
   MARKET_PROVIDER_FAILED: '执行未完成，请检查诊断记录。',
 });
+
+export function marketTaskPurchaseFeedback(row) {
+  const result = row?.lastPurchase;
+  if (!result) return '';
+  const label = result.kind === 'bid' ? '出价' : '买卡';
+  const code = Number.isSafeInteger(result.errorCode) ? `（EA ${result.errorCode}）` : '';
+  if (result.status === 'confirmed') return result.kind === 'bid' ? '最近出价：EA 已接受，尚未确认赢得' : '最近买卡：已确认成交';
+  if (result.status === 'not-sent') return `最近${label}：请求未发送`;
+  if (result.status !== 'rejected') return `最近${label}：回执待核对${code}`;
+  const descriptions = { 'lost-bid': '竞购失败 lostBidError', authentication: '会话失效', captcha: '需要验证',
+    'rate-limit': '请求过多', 'market-locked': '市场锁定', 'insufficient-funds': '金币不足',
+    'destination-full': '目标仓库已满', 'purchase-denied': 'EA 拒绝，具体原因未知' };
+  return `最近${label}：${descriptions[result.category] ?? 'EA 拒绝'}${code} · 本轮失败 ${row.purchaseFailures ?? 0} 次`;
+}
 
 export function marketTaskFailureReason(error) {
   const code = error?.message ?? '';

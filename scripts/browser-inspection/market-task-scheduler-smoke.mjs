@@ -181,7 +181,9 @@ export async function exerciseMarketTaskScheduler(context, directory) {
     await page.evaluate(() => globalThis.marketSchedulerUI.panel.open());
     await view.locator('#toast').getByText(/任务已加载/).waitFor();
     await view.locator('[data-action=stop][data-id="task-1"]').click();
-    await view.locator('[data-action=detail][data-id="task-1"]').locator('..').locator('..').getByText('1 / 0 / 0', { exact: true }).waitFor();
+    const purchaseCounts = view.locator('[data-action=detail][data-id="task-1"]').locator('..').locator('..').locator('td').nth(2);
+    await purchaseCounts.getByText('最近买卡：已确认成交', { exact: true }).waitFor();
+    assert.equal(await purchaseCounts.evaluate(node => node.firstChild?.textContent), '1 / 0 / 0');
     assert.deepEqual(await page.evaluate(() => globalThis.marketSchedulerUI.calls.map(c => c.kind)), ['search', 'search', 'buy']);
     await view.locator('#reloadTasks').click(); await view.locator('#toast').getByText(/任务已加载/).waitFor();
     assert.match(await view.locator('#market-coordination-status').innerText(), /持仓 1/);

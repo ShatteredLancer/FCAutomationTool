@@ -10,7 +10,7 @@ import {mountFc27TradingView} from './fc27-trading-view.js';
 import {bindCurrencyArrows,currencyInputStyles} from './fc27-listing-currency.js';
 import {marketSearchGate,marketOccupancy,marketTaskEvidence} from '../../trading/market-coordination.js';
 import {marketTaskReport} from '../../trading/market-task-report.js';
-import {marketTaskMessages,marketTaskFailureReason} from '../../trading/market-task-messages.js';
+import {marketTaskMessages,marketTaskFailureReason,marketTaskPurchaseFeedback} from '../../trading/market-task-messages.js';
 import {marketTaskAutoLists} from '../../trading/market-task-policy.js';
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -98,6 +98,8 @@ export function mountFc27MarketTasks({document,parent,tab,service,legacyService=
    if(task.sellSelection)row.querySelector('small').textContent=saleSummary(task)+` · 挂牌 ${task.settings.sellValue}${task.settings.sellRule==='reference'?'%':''}`;
    const auctions=liveEvidence(task)?.auctions??Object.fromEntries(['leading','outbid','won','lost'].map(k=>[k,(coordination?.ledger.auctions??[]).filter(a=>a.taskId===task.id&&a.state===k).length]));
    if(Object.values(auctions).some(Boolean)){const note=document.createElement('small');note.textContent=`竞拍中 ${auctions.leading} · 被超价 ${auctions.outbid} · 赢得 ${auctions.won} · 落标 ${auctions.lost}`;row.children[2].append(note);}
+   const purchase=marketTaskPurchaseFeedback(runtimeRow(task));
+   if(purchase){const note=document.createElement('small');note.textContent=purchase;row.children[2].append(note);}
    const rating=runtimeRow(task)?.candidateScope?.currentRating;if(rating){const note=document.createElement('small');note.textContent=`当前评分 ${rating}`;row.children[1].append(note);}
   }
   if(syncSettings)for(const key of Object.keys(defaultTradingPublicSettings()))$(key).value=String(snapshot.store.settings[key]??'');

@@ -10,10 +10,11 @@ import { defaultTradingTaskSettings } from '../../src/trading/task-model.js';
 import { createFc27MarketTraffic } from '../../src/adapters/browser/fc27-market-traffic.js';
 import { registerFc27MarketTraffic } from '../../src/adapters/ea/fc27-market-traffic.js';
 import listingIncident from '../fixtures/trading-list-rejection-20261116.json';
+import lostBidIncident from '../fixtures/market-task-lost-bid-20261227.json';
 
 async function fixture(mode = 'sell', shared = false, rating = 84) {
   const f = marketNativeRuntime(), data = new Map(), context = { scope: traditionalJournalScope(readFc27Context(f.root)), season: '27', platform: 'pc' };
-  const get = async (key, fallback) => structuredClone(data.get(key) ?? fallback), set = async (key, value) => {
+  const get = async (key, fallback) => { await f.hooks.get?.(key); return structuredClone(data.get(key) ?? fallback); }, set = async (key, value) => {
     await f.hooks.persist?.(key, value); data.set(key, structuredClone(value));
   };
   const locks = { request: async (name, _options, callback) => callback({ name, mode: 'exclusive' }) };
@@ -56,7 +57,7 @@ async function batchFixture(afterBuy = 'list', settings = {}) {
   let snapshot = await f.store.saveTask({ ...f.snapshot, id: task.id, input: { name, mode, players, owned, excluded,
     settings: { ...task.settings, afterBuy, perVersion: 3, ...settings } } });
   snapshot = await f.store.saveSettings({ ...snapshot, settings: { ...snapshot.store.settings, perSearch: 3 } });
-  f.makeCard(103, 901, 'market', 700); f.makeCard(101, 901, 'market', 500); f.makeCard(102, 901, 'market', 600);
+  f.makeCard(101, 901, 'market', 500); f.makeCard(102, 901, 'market', 600); f.makeCard(103, 901, 'market', 700);
   let ticks = 0, overflow = null;
   f.runtime.subscribe(s => {
     // Presentation exceptions are intentionally isolated by the runtime. End a
@@ -213,12 +214,12 @@ it('continues the remaining batch after an explicit lost auction without rebiddi
   const ledger = (await f.coordinator.inspect()).ledger;
   expect(ledger.intents.filter(i => i.kind === 'buy').map(i => i.phase)).toEqual(['confirmed','rejected','confirmed']);
 });
-it.each(['unknown','authentication','denied','throttle'])('does not drain or continue when the second batch purchase is %s', async failure => {
+it.each(['unknown','authentication','captcha'])('does not drain or continue when the second batch purchase is %s', async failure => {
   const f = await batchFixture(); let armed = false;
   f.hooks.persist = (_key, value) => {
     if (!armed && value.ledger?.holdings.length === 1) {
       armed = true; f.hooks.bid = () => failure === 'unknown' ? { success: false, status: 500, data: { itemIds: [102] } }
-        : { success: false, status: { authentication:401, denied:403, throttle:429 }[failure] };
+        : { success: false, status: failure==='authentication'?401:403, error:{code:failure==='authentication'?401:458} };
     }
   };
   await f.runtime.run({ approved: true, snapshot: f.snapshot, taskIds: ['sell'] });
@@ -302,14 +303,82 @@ it.each(['full','budget'])('stops immediate hold-only buying at %s without listi
 });
 it.each([false,true])('buys the first search hit in the same turn with no intervening inventory read or pacing (shared=%s)', async shared => {
   const f=await fixture('filter',shared); const card=f.makeCard(101,901);
-  let hitAt,hitIndex,dispatchAt,between,stopped=false;
+  let hitAt,hitIndex,dispatchAt,between;
   f.hooks.search=()=>{hitAt=f.now();hitIndex=f.calls.length;return {success:true,status:200,data:{items:[card]}};};
-  f.hooks.bid=()=>{dispatchAt=f.now();between=f.calls.slice(hitIndex,-1);return {success:false,status:403};};
-  f.runtime.subscribe(s=>{if(!stopped&&s.tasks[0]?.state==='paused'){stopped=true;}});
+  f.hooks.bid=()=>{dispatchAt=f.now();between=f.calls.slice(hitIndex,-1);f.runtime.pauseAll();return {success:false,status:403};};
   await f.runtime.run({approved:true,snapshot:f.snapshot,taskIds:['sell']});
   expect(f.calls.filter(c=>c[0]==='bid')).toHaveLength(1);
   expect(between).toEqual([]);expect(dispatchAt-hitAt).toBe(0);
   expect((await f.coordinator.inspect()).ledger.intents[0].phase).toBe('rejected');
+});
+it.each([false,true])('does not repeat Club or other-journal reads between a search hit and its first buy (Club filter=%s)', async clubMissingOnly => {
+  const f=await fixture('filter',true),card=f.makeCard(101,901),baseInventory=f.inventoryFactory;
+  f.createNative.mockImplementation(options=>createFc27MarketTaskNative({...options,...f,inventoryFactory:()=>({
+    ...baseInventory(),async inspectDefinitions(){f.calls.push(['read','club-definitions']);f.advance(250);},
+  })}));
+  const {id,name,mode,players,owned,excluded,settings}=f.snapshot.store.tasks[0];
+  const snapshot=await f.store.saveTask({...f.snapshot,id,input:{name,mode,players,owned,excluded,settings:{...settings,clubMissingOnly}}});
+  const journalReads=[];let hitAt,hitIndex,dispatchAt,between;
+  const isOtherJournal=key=>!key.startsWith('fcat-fc27-market-');
+  f.hooks.get=key=>{if(isOtherJournal(key)){journalReads.push(key);f.advance(100);}};
+  f.hooks.search=()=>{hitAt=f.now();hitIndex=f.calls.length;journalReads.length=0;return {success:true,status:200,data:{items:[card]}};};
+  f.hooks.bid=()=>{dispatchAt=f.now();between=f.calls.slice(hitIndex,-1);f.hooks.get=null;f.runtime.pauseAll();return {success:false,status:403,error:{code:461}};};
+  await f.runtime.run({approved:true,snapshot,taskIds:['sell']});
+  expect(f.calls.filter(c=>c[0]==='bid')).toHaveLength(1);expect(between).toEqual([]);
+  expect(journalReads).toEqual([]);expect(dispatchAt-hitAt).toBeLessThan(500);
+  expect(f.calls.filter(c=>c[1]==='club-definitions').length>0).toBe(clubMissingOnly);
+});
+it('reuses a same-turn fresh two-pile snapshot when EA returns repository values as iterators', async () => {
+  const f=await fixture('filter',true), card=f.makeCard(101,901);
+  const getTransfer=f.root.repositories.Item.getTransferItems,getUnassigned=f.root.repositories.Item.getUnassignedItems;
+  f.root.repositories.Item.getTransferItems=()=>new Map(getTransfer().map(item=>[item.id,item])).values();
+  f.root.repositories.Item.getUnassignedItems=()=>new Map(getUnassigned().map(item=>[item.id,item])).values();
+  let hitAt,hitIndex,dispatchAt,between;
+  f.hooks.search=()=>{
+    hitAt=f.now();hitIndex=f.calls.length;
+    return {success:true,status:200,data:{items:[card]}};
+  };
+  f.hooks.bid=()=>{dispatchAt=f.now();between=f.calls.slice(hitIndex,-1);f.runtime.pauseAll();return {success:false,status:403,error:{code:461},data:{itemIds:[]}};};
+  await f.runtime.run({approved:true,snapshot:f.snapshot,taskIds:['sell']});
+  expect(f.calls.filter(c=>c[0]==='bid')).toHaveLength(1);
+  expect(between).toEqual([]);expect(dispatchAt-hitAt).toBe(0);
+  expect((await f.coordinator.inspect()).ledger.intents[0].phase).toBe('rejected');
+});
+it('does not refresh and then pay for an old hit when its search snapshot is unavailable',async()=>{
+  const f=await fixture('filter',true);f.makeCard(101,901);
+  const isDirty=f.root.repositories.Item.isDirty;
+  f.root.repositories.Item.isDirty=pile=>pile===5?true:isDirty(pile);
+  f.hooks.search=()=>({success:true,status:200,data:{items:[f.market[0]]}});
+  await f.runtime.run({approved:true,snapshot:f.snapshot,taskIds:['sell']});
+  expect(f.calls.filter(c=>c[0]==='bid')).toEqual([]);
+  expect(f.calls.filter(c=>c[0]==='search')).toHaveLength(1);
+  expect(f.runtime.inspect().tasks[0]).toMatchObject({state:'paused',reason:'MARKET_SEARCH_SNAPSHOT_UNAVAILABLE'});
+  const searchIndex=f.calls.findIndex(c=>c[0]==='search');
+  expect(f.calls.slice(searchIndex+1).filter(c=>c[0]==='read')).toEqual([]);
+  expect(f.diagnosticLog.record.mock.calls.map(([e])=>e)).toContainEqual(expect.objectContaining({
+    transportPhase:'hit-snapshot',localReason:'FC27_MARKET_SEARCH_SNAPSHOT_UNAVAILABLE'}));
+});
+it.each(['natural-expiry','dirty','same-count-change','balance','expired'])('checks the same-turn native short-TTL snapshot without a second read: %s',async change=>{
+ const f=await fixture('filter',true),repo=f.root.repositories.Item;
+ repo.transfer={expiryTimestamp:0};repo.unassigned={expiryTimestamp:0};
+ repo.isDirty=pile=>repo[pile===5?'transfer':'unassigned'].expiryTimestamp<f.now();
+ repo.setDirty=pile=>{repo[pile===5?'transfer':'unassigned'].expiryTimestamp=0;};
+ f.hooks.refreshed=pile=>{repo[pile].expiryTimestamp=f.now()+1000;};
+ const card=f.makeCard(101,901);let hitAt,hitIndex,dispatchAt;
+ f.hooks.search=()=>{
+  hitAt=f.now();hitIndex=f.calls.length;f.advance(1200);
+  if(change==='dirty')repo.setDirty(6);
+  if(change==='same-count-change')repo.getTransferItems()[0].definitionId=999;
+  if(change==='balance')f.setCoins(5000);
+  if(change==='expired')f.advance(16000);
+  return {success:true,status:200,data:{items:[card]}};
+ };
+ f.hooks.bid=()=>{dispatchAt=f.now();f.runtime.pauseAll();return {success:false,status:403,error:{code:461}};};
+ f.runtime.subscribe(s=>{if(hitAt!==undefined&&s.tasks.some(t=>t.reason==='MARKET_SEARCH_HIT_CHANGED'))f.runtime.pauseAll();});
+ await f.runtime.run({approved:true,snapshot:f.snapshot,taskIds:['sell']});
+ expect(f.calls.slice(hitIndex).filter(c=>c[0]==='read')).toEqual([]);
+ expect(f.calls.filter(c=>c[0]==='bid')).toHaveLength(change==='natural-expiry'?1:0);
+ if(change==='natural-expiry')expect(dispatchAt-hitAt).toBe(1200);
 });
 it.each(['stop','dirty','inventory','expired','storage-failure'])('blocks a hit changed at the durable buy intent: %s', async change => {
   const f=await fixture('filter',true);f.makeCard(101,901);let changed=false,stopped=false;
@@ -365,6 +434,65 @@ it('preserves an ambiguous buy receipt and never retries the same offer',async()
   expect(f.calls.filter(c=>c[0]==='bid')).toHaveLength(1);
   expect((await f.coordinator.inspect()).ledger.intents[0].phase).toBe('pending');
 });
+it('preserves a real post-buy read 401 rather than replacing it with the successful bid classification',async()=>{
+ const f=await fixture('filter',true);f.makeCard(101,901);
+ f.hooks.persist=(_key,value)=>{
+  if(value.ledger?.intents?.some(i=>i.kind==='buy'&&i.phase==='pending'))f.hooks.readUnassignedStatus=401;
+ };
+ await f.runtime.run({approved:true,snapshot:f.snapshot,taskIds:['sell']});
+ expect(f.calls.filter(c=>c[0]==='bid')).toHaveLength(1);
+ expect((await f.coordinator.inspect()).ledger.intents[0].phase).toBe('pending');
+ expect(f.runtime.inspect().tasks[0]).toMatchObject({state:'paused',reason:'MARKET_AUTHENTICATION'});
+ expect((await f.traffic.inspect()).ledger.stopped).toBe('authentication');
+});
+it.each(['direct','nested','http-status'])('retains a thrown 403/461 buy as unknown without permission/throttle misclassification (%s)',async shape=>{
+ const f=await fixture('filter',true);f.makeCard(101,901);
+ const reply={status:403,error:{code:461}};
+ const error=Object.assign(Error('synthetic native failure'),shape==='nested'?{response:reply}
+  :shape==='http-status'?{httpStatus:403,error:{code:461}}:reply);
+ f.hooks.bid=()=>{throw error;};
+ await f.runtime.run({approved:true,snapshot:f.snapshot,taskIds:['sell']});
+ expect(f.calls.filter(c=>c[0]==='bid')).toHaveLength(1);
+ expect((await f.traffic.inspect()).ledger.stopped).toBeNull();
+ expect((await f.coordinator.inspect()).ledger.intents[0].phase).toBe('pending');
+ expect(f.runtime.inspect()).toMatchObject({errors:[{code:461,count:1}],tasks:[{state:'review',reason:'MARKET_RESPONSE_UNCONFIRMED'}]});
+ await f.runtime.recover();
+ expect(f.calls.filter(c=>c[0]==='bid')).toHaveLength(1);
+});
+it('exports buy preflight, durable intent and dispatch preparation timings independently',async()=>{
+ const f=await fixture('filter',true),card=f.makeCard(101,901);
+ let hit=false,persisted=false;
+ f.hooks.search=()=>{hit=true;return {success:true,status:200,data:{items:[card]}};};
+ f.hooks.persist=(key,value)=>{
+  if(hit&&!persisted&&!key.endsWith(':traffic')&&value.ledger?.intents.some(i=>i.kind==='buy'&&i.phase==='pending')){
+   persisted=true;f.advance(125);
+  }
+ };
+ f.hooks.bid=()=>{f.runtime.pauseAll();return {success:false,status:403,error:{code:461}};};
+ await f.runtime.run({approved:true,snapshot:f.snapshot,taskIds:['sell']});
+ const events=f.diagnosticLog.record.mock.calls.map(([e])=>e);
+ expect(events.some(e=>e.event==='task-timing')).toBe(false);
+ expect(events).toContainEqual(expect.objectContaining({event:'task-native',phase:'buy',
+  transportPhase:'before-dispatch',durationMs:125,preflightMs:0,intentPersistMs:125,sendPrepareMs:0,dispatchGateMs:0}));
+});
+it('does not let a slow before-dispatch diagnostic delay the first EA request',async()=>{
+ const f=await fixture('filter',true);f.makeCard(101,901);let searchAt=null,bidAt=null;
+ f.hooks.search=()=>{searchAt=f.now();return {success:true,status:200,data:{items:[f.market[0]]}};};
+ f.hooks.bid=()=>{bidAt=f.now();f.runtime.pauseAll();return {success:false,status:403,error:{code:461}};};
+ f.diagnosticLog.record.mockImplementation(event=>{
+  if(event.event==='task-native'&&event.phase==='buy'&&event.transportPhase==='before-dispatch')f.advance(8000);
+ });
+ await f.runtime.run({approved:true,snapshot:f.snapshot,taskIds:['sell']});
+ expect(bidAt-searchAt).toBe(0);
+ expect(f.runtime.inspect().tasks[0]).toMatchObject({purchaseFailures:1,lastPurchase:{category:'lost-bid',errorCode:461}});
+});
+it('tries eligible unsorted auction results in Enhancer Trader order',async()=>{
+ const f=await fixture('filter',true);f.makeCard(103,901,'market',700);f.makeCard(101,901,'market',500);
+ f.hooks.bid=()=>{f.runtime.pauseAll();return {success:false,status:403,error:{code:461}};};
+ await f.runtime.run({approved:true,snapshot:f.snapshot,taskIds:['sell']});
+ expect(f.calls.filter(c=>c[0]==='bid')).toEqual([['bid',103,700]]);
+ expect(f.runtime.inspect().tasks[0]).toMatchObject({purchaseFailures:1,lastPurchase:{status:'rejected',category:'lost-bid',errorCode:461}});
+});
 it.each([false,true])('composes production protections/store/provider/native through selected Transfer sale (common gate=%s)', async shared => {
   const f = await fixture('sell',shared); expect(f.createNative).not.toHaveBeenCalled(); expect(f.calls).toEqual([]);
   f.runtime.subscribe(s => { if (s.evidence?.some(e => e.counts[1] === 1) && s.tasks.some(t => ['queued', 'running'].includes(t.state))) f.runtime.pauseAll(); });
@@ -390,12 +518,14 @@ it.each([false,true])('runs filter through the production composition and exact 
   if(shared)expect((await f.traffic.inspect()).gate.hour).toBe(1);
 });
 
-it('retains distinct HTTP and EA rejection codes and buys a new offer without rebidding the lost auction', async () => {
+it.each(lostBidIncident.observedAttempts)('matches Trader lost-bid behavior for the redacted 27.0.142 incident (%s ms before dispatch)', async attempt => {
   const f = await fixture('filter', true); f.makeCard(101, 901);
   const next = f.makeCard(102, 901); let searches = 0;
   f.hooks.search = () => ({success:true,status:200,data:{items:++searches === 1 ? [f.market[0]] : [next]}});
+  // The EA enum name must not override Enhancer Trader's explicit 461 mapping.
   f.root.UtasErrorCode = { PERMISSION_DENIED: 461 };
-  f.hooks.bid = () => { f.hooks.bid = null; f.advance(20000); return { success: false, status: 403, error: { code: 461, message: 'private-server-detail' }, data: { itemIds: [] } }; };
+  f.hooks.bid = () => { f.hooks.bid = null; f.advance(attempt.eaResponseMs); return { success: false, status: attempt.httpStatus,
+    error: { code: attempt.eaErrorCode, message: 'private-server-detail' }, data: { itemIds: [] } }; };
   let finished=false;
   f.runtime.subscribe(s => {
     if (!finished && s.evidence?.some(e => e.counts[0] === 1)) { finished=true; f.runtime.pauseAll(); }
@@ -403,27 +533,39 @@ it('retains distinct HTTP and EA rejection codes and buys a new offer without re
   });
   await f.runtime.run({ approved: true, snapshot: f.snapshot, taskIds: ['sell'] });
   const events = f.diagnosticLog.record.mock.calls.map(([event]) => event).filter(e => e.event === 'task-native');
+  expect(f.calls.filter(c => c[0] === 'bid')).toEqual([['bid', 101, 600], ['bid', 102, 600]]);
+  expect(events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ phase: 'buy', transportPhase: 'before-dispatch', durationMs: 0 }),
+    expect.objectContaining({ phase: 'buy', transportPhase: 'native-response', httpStatus: attempt.httpStatus,
+      errorCode: attempt.eaErrorCode, errorName: lostBidIncident.enhancerTraderReference.lostBidError,
+      durationMs: attempt.eaResponseMs, localReason: 'FC27_MARKET_LOST_BID' }),
+  ]));
   expect(events).toEqual(expect.arrayContaining([
     expect.objectContaining({ phase: 'buy', transportPhase: 'before-dispatch', definitionId: 901, actualPrice: 600 }),
     expect.objectContaining({ phase: 'buy', transportPhase: 'native-response', httpStatus: 403, errorCode: 461,
-      definitionId: 901, actualPrice: 600, localReason: 'FC27_MARKET_PERMISSION_DENIED' }),
+      definitionId: 901, actualPrice: 600, localReason: 'FC27_MARKET_LOST_BID' }),
   ]));
-  expect(JSON.stringify(events)).not.toMatch(/private-server-detail|itemId|tradeId/);
-  expect(f.calls.filter(c => c[0] === 'bid')).toEqual([['bid', 101, 600], ['bid', 102, 600]]);
+  expect(JSON.stringify(events)).not.toMatch(/private-server-detail|itemId|tradeId|PERMISSION_DENIED/);
   expect(f.calls.some(c => ['move', 'list'].includes(c[0]))).toBe(false);
   const ledger = (await f.coordinator.inspect()).ledger;
   expect(ledger.stopped).toBeNull(); expect(ledger.intents.map(i=>i.phase)).toEqual(['rejected','confirmed']);
+  expect(f.runtime.inspect().errors).toEqual([{code:461,count:1}]);
   expect((await f.traffic.inspect()).ledger.stopped).toBeNull();
 });
-it.each([undefined,403,999])('pauses an unexplained 403/%s without calling it throttling', async code => {
-  const f=await fixture('filter',true);f.makeCard(101,901);
-  f.hooks.bid=()=>({success:false,status:403,error:{code}});
+it.each([undefined,403,999,426,461,478,470,473,429,512,521,494])('continues after a definite 403/%s refusal with the default Trader error policy', async code => {
+  const f=await fixture('filter',true),first=f.makeCard(101,901),next=f.makeCard(102,901);
+  let searches=0,finished=false;
+  f.hooks.search=()=>({success:true,status:200,data:{items:++searches===1?[first]:[next]}});
+  f.hooks.bid=()=>{f.hooks.bid=null;return {success:false,status:403,error:{code},data:{itemIds:[]}};};
+  f.runtime.subscribe(s=>{
+    if(!finished&&s.evidence?.some(e=>e.counts[0]===1)){finished=true;f.runtime.pauseAll();}
+    const at=s.tasks.find(t=>t.state==='waiting'&&t.nextAt>f.now())?.nextAt;if(at)f.advance(at-f.now());
+  });
   await f.runtime.run({approved:true,snapshot:f.snapshot,taskIds:['sell']});
-  expect(f.runtime.inspect().tasks[0].reason).toBe('MARKET_PURCHASE_DENIED');
-  expect(f.runtime.inspect().traffic.ledger.stopped).toBe('manual');
-  expect((await f.traffic.inspect()).ledger.stopped).toBe('manual');
-  expect((await f.coordinator.inspect()).ledger.intents[0].phase).toBe('rejected');
-  expect(f.calls.filter(c=>c[0]==='bid')).toHaveLength(1);
+  expect(f.runtime.inspect().traffic.ledger.stopped).toBeNull();
+  expect((await f.traffic.inspect()).ledger.stopped).toBeNull();
+  expect((await f.coordinator.inspect()).ledger.intents.map(i=>i.phase)).toEqual(['rejected','confirmed']);
+  expect(f.calls.filter(c=>c[0]==='bid')).toEqual([['bid',101,600],['bid',102,600]]);
 });
 it.each([false,true])('renews an unlimited task lease after native pacing crosses sixty seconds (common gate=%s)', async shared => {
   const f = await fixture('filter', shared); f.makeCard(101, 901);

@@ -32,7 +32,7 @@ const marketTaskReasons = new Set(['MARKET_PROVIDER_FAILED','MARKET_AUTHENTICATI
   'TASKS_AUTHORIZATION_CHANGED','TASKS_CONTEXT_CHANGED','TASKS_NOT_FOUND']);
 
 const STRING_FIELDS = Object.freeze(['area', 'event', 'source', 'phase', 'transportPhase', 'status', 'reason', 'localReason', 'route', 'mismatch', 'priceSource', 'objective', 'requestedObjective', 'endpoint', 'incumbentRejectReason']);
-const NUMBER_FIELDS = Object.freeze(['startPrice','buyNow','durationSeconds','minimumPrice','maximumPrice','httpStatus', 'errorCode', 'batchSize', 'count', 'spent', 'reservedCoins', 'approvedBudget', 'remainingBudget', 'retryAt', 'durationMs', 'deadlineMs', 'capturedAt', 'processingMs', 'schedulingMs',
+const NUMBER_FIELDS = Object.freeze(['executionLockMs','preflightMs','intentPersistMs','sendPrepareMs','dispatchGateMs','startPrice','buyNow','durationSeconds','minimumPrice','maximumPrice','httpStatus', 'errorCode', 'batchSize', 'count', 'spent', 'reservedCoins', 'approvedBudget', 'remainingBudget', 'retryAt', 'durationMs', 'deadlineMs', 'capturedAt', 'processingMs', 'schedulingMs',
   'referenceInspectedCount','referenceCompletedCount','referencePendingCount','referenceVerifiedCount','optimizationPendingCount',
   'validationMs','microSteps','checkpointCount','reconciledCount','portfolioCount','comparisonCount',
   'pendingWriteCount', 'unconsumedPurchaseCount', 'contributedCount', 'confirmedBatches', 'waitingBatches', 'initialScore', 'plannedScore', 'setId', 'challengeId', 'requests', 'firstListMs',
@@ -93,6 +93,8 @@ function sanitizeEntry(input, now) {
       : boundedString(input[key]);
     if (value !== null) entry[key] = value;
   }
+  if (['lostBidError','sessionExpiredError','captchaTriggeredError','tooManyRequestError','marketLockedError',
+    'popup.error.auctionInsufficientCoins','popup.error.item.DestinationFull'].includes(input.errorName)) entry.errorName = input.errorName;
   for (const key of NUMBER_FIELDS) {
     const value = input[key];
     if (Number.isSafeInteger(value) && value >= 0) entry[key] = value;

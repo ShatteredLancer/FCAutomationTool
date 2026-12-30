@@ -1,7 +1,7 @@
 import { emptyMarketCoordination, readMarketCoordination, marketSearchGate, reserveMarketSearch, settleMarketSearch, MARKET_COORDINATION_BYTES } from '../../trading/market-coordination.js';
 import { tradingTaskContext, tradingPublicSettings } from '../../trading/task-model.js';
 import { marketCoordinationKey } from './fc27-market-coordinator.js';
-import { marketTaskBuyResponse } from '../../trading/market-task-buy-response.js';
+import { marketTaskBuyResponse, marketTaskBuyError } from '../../trading/market-task-buy-response.js';
 
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const fail=(reason,at=null)=>{throw Object.assign(Error(`MARKET_TRAFFIC_${reason}`),{retryAt:at});};
@@ -47,7 +47,7 @@ export function createFc27MarketTraffic({context,get,set,locks,readSettings,now=
  return Object.freeze({inspect,
   async signal(reason){if(!['authentication','captcha','throttle','manual'].includes(reason))fail('INVALID');const c=capture();return locked(c,async()=>{const v=await read(c);v.ledger.stopped=reason;await save(c,v);});},
   async observe(result){const reason=stopOf(result);if(reason)await this.signal(reason);return result;},
-  async run(kind,check,operation,{wait=true,exactDispatch=false,taskBuyResponse=false,taskListing=false,taskListingMove=false}={}){
+  async run(kind,check,operation,{wait=true,exactDispatch=false,taskBuyResponse=false,taskTraderBuyResponse=false,taskListing=false,taskListingMove=false}={}){
    if(!kinds.includes(kind)||typeof check!=='function'||typeof operation!=='function')fail('INVALID');
    const c=capture();let waitingSince=now(),dispatched=false;
    try {
@@ -70,7 +70,16 @@ export function createFc27MarketTraffic({context,get,set,locks,readSettings,now=
      current(c);
      if(kind==='search')settleMarketSearch(value.ledger,requestId,sent?'sent':'not-sent');
      else if(!sent)value.writes[kind]--;
-     const stopped=(kind==='buy'&&taskBuyResponse ? marketTaskBuyResponse(result).stop : stopOf(result))??stopOf(error);
+     // Trader's business code is authoritative for a received bid response:
+     // HTTP 403 + EA 461 is lostBidError, not a permission/throttle stop.
+     // Exceptions keep the same business classification without being promoted
+     // to receipts. Unknown writes are retained by the transaction coordinator.
+     const stopped=kind==='buy'&&taskTraderBuyResponse
+       ? (error?marketTaskBuyError(error):marketTaskBuyResponse(result,{trader:true})).stop
+       : error?stopOf(error)
+       : kind==='buy'&&taskBuyResponse
+         ? marketTaskBuyResponse(result).stop
+         : stopOf(result);
      if(stopped)value.ledger.stopped=stopped;
      await save(c,value);
      if(error)throw error;

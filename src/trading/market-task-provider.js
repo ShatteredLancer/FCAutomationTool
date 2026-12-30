@@ -337,11 +337,11 @@ export function createMarketTaskProvider({ context, native, loadQuotes, assertCu
       }
       const result = await native.preflight({ task, settings, action, ledger, executionScope }); bound(action, task, settings); return result;
     },
-    async send({ action, requestId, beforeDispatch, beforeRequest, executionScope }) {
+    async send({ action, requestId, beforeDispatch, beforeRequest, executionScope, timings }) {
       const saved = bound(action);
       // The final callback is passed through to the *native* call. Calling it
       // before an awaited pacing/permit step would restore the cancellation bug.
-      return native.send({ ...saved, action, requestId, executionScope, beforeRequest: async () => { bound(action); await beforeRequest?.(); bound(action); },
+      return native.send({ ...saved, action, requestId, executionScope, timings, beforeRequest: async () => { bound(action); await beforeRequest?.(); bound(action); },
         beforeDispatch: () => { bound(action); beforeDispatch(); } });
     },
     async accept({ action, response, ledger }) {
@@ -373,7 +373,7 @@ export function createMarketTaskProvider({ context, native, loadQuotes, assertCu
               || !Number.isSafeInteger(o.coins) || o.coins < 150 || o.coins > (o.kind==='bid'?action.maxBid:action.maxBuy) || seen.has(key)
               || ledger.intents.some(i => ['buy','bid'].includes(i.kind) && i.tradeId === o.tradeId)) return false;
             seen.add(key); return true;
-          }).sort((a, b) => a.coins - b.coins).slice(0, action.limit).map(o => ({ itemId: o.itemId, definitionId: o.definitionId,
+          }).slice(0, action.limit).map(o => ({ itemId: o.itemId, definitionId: o.definitionId,
             tradeId: o.tradeId, coins: o.coins, ...(o.kind?{kind:o.kind}:{}), quotes: action.quotes, expiresAt: action.expiresAt }));
         } else c.offers = [];
         return { acceptedCount: c.offers.length };

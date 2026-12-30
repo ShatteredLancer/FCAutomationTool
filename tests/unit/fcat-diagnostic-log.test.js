@@ -48,12 +48,14 @@ it('retains separate native buy rejection codes and public price facts without p
   const t = harness();
   await t.log.record({ area: 'trading', event: 'task-native', phase: 'buy', transportPhase: 'native-response',
     method: 'service.bid', status: 'rejected', httpStatus: 403, errorCode: 461,
-    localReason: 'FC27_MARKET_PERMISSION_DENIED', definitionId: 224232, actualPrice: 6500, capturedAt: 900, durationMs: 120,
+    errorName: 'lostBidError', localReason: 'FC27_MARKET_LOST_BID', definitionId: 224232, actualPrice: 6500, capturedAt: 900, durationMs: 120,
+    privateValue: 'do not export',
     itemId: 123, tradeId: 'private-auction', message: 'private-message', response: { token: 'private-token' } });
   const out = await t.log.exportPayload();
   expect(out.criticalEntries.at(-1)).toMatchObject({ httpStatus: 403, errorCode: 461, actualPrice: 6500,
-    localReason: 'FC27_MARKET_PERMISSION_DENIED', capturedAt: 900, durationMs: 120, method: 'service.bid' });
+    errorName: 'lostBidError', localReason: 'FC27_MARKET_LOST_BID', capturedAt: 900, durationMs: 120, method: 'service.bid' });
   expect(JSON.stringify(out)).not.toMatch(/private-|itemId|tradeId|message|token/);
+  expect(out.criticalEntries.at(-1).errorName).toBe('lostBidError');
 });
 
 it('retains session-check failure codes without balance, authentication or task payloads', async () => {

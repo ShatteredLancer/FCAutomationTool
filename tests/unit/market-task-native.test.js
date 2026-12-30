@@ -623,7 +623,7 @@ describe('market task native port with synthetic EA services', () => {
     expect(f.calls.filter(c => c[0] === 'list')).toEqual([]);
   });
   it.each([401, 429, 461])('keeps native negative code %s and removes the losing offer instead of rebidding', async status => {
-    const f = await fixture(); f.makeCard(101, 901); f.hooks.bid = () => ({ success: false, status, data: { itemIds: [] } });
+    const f = await fixture(); f.makeCard(101, 901); f.hooks.bid = () => ({ success: false, status, error: status===461?{code:461}:undefined, data: { itemIds: [] } });
     await f.step(); const result = await f.step();
     expect(result.response).toMatchObject({ status: 'rejected', code: status });
     expect(f.ledger.intents[0].phase).toBe('rejected');

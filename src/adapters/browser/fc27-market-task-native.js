@@ -98,11 +98,13 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
     if(assertProtected(result.candidate.item,result.candidate)!==true)fail('HOLDING_PROTECTED');
     return result;
   };
+  const refreshedPiles = new Map();
   const refresh = async (pile, recovery = false) => {
     await pace(); assert(); repository.setDirty(pile === 'transfer' ? 5 : 6);
     const result = await bounded(() => pile === 'transfer' ? trade.refreshTransferItems() : trade.refreshPurchaseState());
     if(recovery)recoveryDiagnostic(`${pile}-read`,result);
     assert(); readable(result);
+    refreshedPiles.set(pile, { expiryTimestamp: repository[pile]?.expiryTimestamp, at: now() });
     lastOnlineAt = now();
   };
   const exact = row => {
@@ -145,28 +147,66 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
       || !Number.isSafeInteger(max) || !Number.isSafeInteger(used) || used < 0 || used > max) fail('SESSION_UNVERIFIED');
     return { ready: true, balance: cap.coins, freeSlots: max - used };
   };
-  const guards = async () => { assert(); await checkOtherTransactions(); assert(); };
-  const inspectClubOwnerships = async definitionIds => {
+  // The scheduler owns the cross-module native lock for the entire scope.
+  // Journals cannot be changed by another FCAT owner until that turn ends.
+  // Reuse only its successful check, while checking account/stop/runtime live.
+  const guardScopes = new WeakSet(), clubScopes = new WeakMap();
+  const guards = async scope => {
+    assert();
+    if (!scope || !guardScopes.has(scope)) {
+      await checkOtherTransactions(); assert();
+      if (scope) guardScopes.add(scope);
+    }
+    assert();
+  };
+  const inspectClubOwnerships = async (definitionIds, scope) => {
     const ids = [...new Set((definitionIds || []).map(Number).filter(id => Number.isSafeInteger(id) && id > 0))];
-    await guards();
+    await guards(scope);
+    const checked = scope && clubScopes.get(scope) || new Set();
+    const missing = ids.filter(id => !checked.has(id));
     if (typeof inventory.inspectDefinitions === 'function') {
-      for (let start = 0; start < ids.length; start += 50) {
-        await inventory.inspectDefinitions(ids.slice(start, start + 50));
-        await guards();
+      for (let start = 0; start < missing.length; start += 50) {
+        const batch = missing.slice(start, start + 50);
+        await inventory.inspectDefinitions(batch);
+        await guards(scope);
+        for (const id of batch) checked.add(id);
       }
     }
+    if (scope) clubScopes.set(scope, checked);
     assert();
     return trade.inspectDefinitionOwnerships(ids);
   };
   const searchSnapshots = new WeakMap();
+  // Materialize both arrays and iterable repository views before comparing
+  // their size with numItemsInCache. An unsupported view is never proof of an
+  // unchanged warehouse and must not fall back to buying an old search hit.
+  const snapshotItems = collection => {
+    try {
+      if (Array.isArray(collection)) return collection;
+      if (typeof collection?.values === 'function') return Array.from(collection.values());
+      if (typeof collection?.[Symbol.iterator] === 'function') return Array.from(collection);
+    } catch { /* An untrusted/incomplete iterator cannot authorize the fast path. */ }
+    return null;
+  };
   // Only the current native-lock turn can reuse this snapshot. Nothing is
   // persisted or carried to another turn, task, account or subsequent buy.
   const pileStamp = () => {
-    if (typeof repository.isDirty !== 'function' || repository.isDirty(5) !== false || repository.isDirty(6) !== false) return null;
-    const transfer=repository.getTransferItems(), unassigned=repository.getUnassignedItems();
-    if (!Array.isArray(transfer)||!Array.isArray(unassigned)
+    if (typeof repository.isDirty !== 'function') return null;
+    // EA represents both explicit invalidation and natural expiry as dirty.
+    // Only a successful fresh read with the SAME positive expiry timestamp
+    // may outlive that timestamp within this locked 15-second search turn.
+    // setDirty (timestamp 0), another read, or unsupported state invalidates it.
+    const expiries = [];
+    for (const [id, pile] of [[5,'transfer'],[6,'unassigned']]) {
+      const expiry = repository[pile]?.expiryTimestamp, proof = refreshedPiles.get(pile);
+      if (repository.isDirty(id) !== false && !(Number.isFinite(expiry) && expiry > 0
+        && proof?.expiryTimestamp === expiry && now() >= expiry && now() >= proof.at && now() - proof.at <= 15000)) return null;
+      expiries.push(expiry ?? null);
+    }
+    const transfer=snapshotItems(repository.getTransferItems()), unassigned=snapshotItems(repository.getUnassignedItems());
+    if (!transfer||!unassigned
       || transfer.length!==repository.numItemsInCache(5)||unassigned.length!==repository.numItemsInCache(6)) return null;
-    return JSON.stringify([capabilities(),root.MAX_NEW_ITEMS,...[transfer,unassigned].map(rows=>rows.map(item=>{
+    return JSON.stringify([capabilities(),root.MAX_NEW_ITEMS,expiries,...[transfer,unassigned].map(rows=>rows.map(item=>{
       const auction=item.getAuctionData?.();
       return [item.id,item.definitionId,item.pile,auction?.tradeId,auction?.tradeState,auction?.currentBid];
     }))]);
@@ -174,8 +214,16 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
   const hitSnapshot = (action,task,scope) => {
     const saved=scope&&searchSnapshots.get(scope);
     if(!['buy','bid'].includes(action.kind)||!saved)return null;
-    if(saved.used||saved.task!==JSON.stringify(task)||saved.definitionId!==action.definitionId
-      ||now()-saved.at>15000||now()<saved.at||saved.stamp!==pileStamp())fail('SEARCH_HIT_CHANGED');
+    const changed = saved.stamp===null ? 'UNAVAILABLE' : saved.used ? 'USED'
+      : saved.task!==JSON.stringify(task)||saved.definitionId!==action.definitionId ? 'CONTEXT'
+      : now()-saved.at>15000||now()<saved.at ? 'EXPIRED' : saved.stamp!==pileStamp() ? 'INVENTORY' : null;
+    if(changed){
+      try { Promise.resolve(onDiagnostic?.({area:'trading',event:'task-native',phase:action.kind,
+        transportPhase:'hit-snapshot',status:'blocked',definitionId:action.definitionId,
+        capturedAt:saved.at,durationMs:Math.max(0,now()-saved.at),localReason:`FC27_MARKET_SEARCH_SNAPSHOT_${changed}`})).catch(()=>{}); }
+      catch { /* Snapshot diagnostics cannot authorize or block a bid. */ }
+      fail(saved.stamp===null?'SEARCH_SNAPSHOT_UNAVAILABLE':'SEARCH_HIT_CHANGED');
+    }
     return saved;
   };
   const unknown = result => ({ status: 'unknown', receipt: null, ...errorResult(result) });
@@ -279,9 +327,10 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
         cost: Number.isSafeInteger(cost) && cost > 0 && cost <= 15000000 ? cost : null };
     },
     async preflight({ action, task, executionScope }) {
-      await guards();
-      if(marketBuyMode(task??{settings:{}})!=='bin')await auctions.ready();
       const hit=hitSnapshot(action,task,executionScope);
+      const guardScope = ['search','buy','bid'].includes(action.kind) ? executionScope : undefined;
+      await guards(guardScope);
+      if(marketBuyMode(task??{settings:{}})!=='bin')await auctions.ready();
       if (['move', 'list'].includes(action.kind)) {
         // Listing uses the current native entity, like Enhancer Bulk List.
         let result;try{result=action.kind==='list'||task?.mode==='sell'?cachedOwned(action):await owned(action);}catch(error){if(action.kind!=='move'||!action.wonAuction||!['MARKET_HOLDING_UNAVAILABLE','MARKET_HOLDING_PROTECTED'].includes(error.message))throw error;result=await wonOrigin(action);}
@@ -312,7 +361,7 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
       if ((task?.schedule || task && !marketTaskAutoLists(task)) && ['search','buy','bid','move'].includes(action.kind) && cap.freeSlots < 1) fail('TRANSFER_FULL');
       if (['buy','bid','search'].includes(action.kind)) {
         if (task?.settings?.clubMissingOnly === true) {
-          const ownerships = await inspectClubOwnerships([action.definitionId]);
+          const ownerships = await inspectClubOwnerships([action.definitionId], executionScope);
           const ownership = ownerships[action.definitionId] || { club: 0 };
           if (ownership?.club > 0) return { ready: true, skip: true, skipReason: 'MARKET_CLUB_VERSION_OWNED' };
         }
@@ -321,25 +370,28 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
         if (action.kind === 'buy' && trade.inspectPurchase(refFor(action)).status === 'loaded') fail('ITEM_OCCUPIED');
       }
       if (action.kind === 'move' && cap.freeSlots < 1) fail('FUNDS_OR_CAPACITY');
-      await guards();
+      await guards(guardScope);
       if(action.kind==='search'&&executionScope){
         const stamp=pileStamp();
-        if(stamp!==null)searchSnapshots.set(executionScope,{task:JSON.stringify(task),definitionId:action.definitionId,stamp,at:now(),used:false});
+        searchSnapshots.set(executionScope,{task:JSON.stringify(task),definitionId:action.definitionId,stamp,at:now(),used:false});
       }
       return cap;
     },
-    async send({ action, task, beforeDispatch, beforeRequest, executionScope }) {
+    async send({ action, task, beforeDispatch, beforeRequest, executionScope, timings }) {
+      const sendAt = now();
       const mode=marketBuyMode(task);
       if(action.kind==='bid'&&mode==='bin'||action.kind==='buy'&&mode==='bid')fail('BUY_RULE_CHANGED');
+      const hit=hitSnapshot(action,task,executionScope);
+      const guardScope = ['search','buy','bid'].includes(action.kind) ? executionScope : undefined;
       if (task?.settings?.clubMissingOnly === true && ['search', 'buy', 'bid'].includes(action.kind)) {
-        const ownerships = await inspectClubOwnerships([action.definitionId]);
+        const ownerships = await inspectClubOwnerships([action.definitionId], executionScope);
         if (ownerships[action.definitionId]?.club > 0) fail('CLUB_VERSION_OWNED');
       }
-      const hit=hitSnapshot(action,task,executionScope);
       const listingMove=action.kind==='move'&&task.mode==='sell';
       if(!hit&&action.kind!=='list'&&!listingMove)await pace();
-      await guards();
+      await guards(guardScope);
       const taskTrade = forTask(task.id), { adapter, dispatch } = taskTrade;
+      const gateAt = now();
       let dispatched = false, reply = null, blocked = null, dispatchAt = null, listedItem = null, oldListingId = null;
       const diagnostic = (transportPhase, value = null) => {
         if (!['buy', 'bid', 'move', 'list'].includes(action.kind)) return;
@@ -349,22 +401,27 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
           const httpStatus = Number.isSafeInteger(value?.status) ? value.status : null;
           const errorCode = Number.isSafeInteger(value?.error?.code) ? value.error.code
             : Number.isSafeInteger(value?.code) ? value.code : null;
-          const permissionDenied = errorCode !== null && errorCode === root.UtasErrorCode?.PERMISSION_DENIED;
+          const buyClassification = ['buy','bid'].includes(action.kind) && value !== null
+            ? marketTaskBuyResponse(value,{trader:true}) : null;
           Promise.resolve(onDiagnostic?.({ area: 'trading', event: 'task-native', phase: action.kind, transportPhase,
             method: `service.${action.kind === 'buy' ? 'bid' : action.kind}`, definitionId: action.definitionId,
             actualPrice: ['buy','bid'].includes(action.kind) ? action.coins : undefined,
             ...(action.kind === 'list' ? { startPrice: action.listing?.startPrice, buyNow: action.listing?.buyNow,
               durationSeconds: action.listing?.durationSeconds } : {}),
             capturedAt: ['buy','bid'].includes(action.kind) ? taskTrade.lastSearchAt : undefined,
-            durationMs: dispatchAt === null ? undefined : Math.max(0, now() - dispatchAt),
+            durationMs: value===null && ['buy','bid'].includes(action.kind) && taskTrade.lastSearchAt!==null
+              ? Math.max(0,now()-taskTrade.lastSearchAt) : dispatchAt === null ? undefined : Math.max(0, now() - dispatchAt),
+            ...(value === null && ['buy','bid'].includes(action.kind) ? { ...timings,
+              sendPrepareMs: Math.max(0,gateAt-sendAt), dispatchGateMs: Math.max(0,now()-gateAt) } : {}),
             status: value === null ? 'dispatch-approved' : value?.success === false ? 'rejected' : 'received',
-            httpStatus, errorCode, ...(permissionDenied ? { localReason: 'FC27_MARKET_PERMISSION_DENIED' } : {}) })).catch(() => {});
+            httpStatus, errorCode, ...(buyClassification?.errorName ? { errorName: buyClassification.errorName } : {}),
+            ...(buyClassification?.category==='lost-bid' ? { localReason: 'FC27_MARKET_LOST_BID' } : {}) })).catch(() => {});
         } catch { /* Diagnostics never alter a native dispatch or receipt. */ }
       };
       const options = { beforeRequest: async () => {
         await beforeRequest?.();
         if (task?.settings?.clubMissingOnly === true && ['search', 'buy', 'bid'].includes(action.kind)) {
-          const ownerships = await inspectClubOwnerships([action.definitionId]);
+          const ownerships = await inspectClubOwnerships([action.definitionId], executionScope);
           if (ownerships[action.definitionId]?.club > 0) fail('CLUB_VERSION_OWNED');
         }
       }, listingMove, beforeDispatch: item => {
@@ -402,8 +459,12 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
         beforeDispatch(); dispatched = true;
         if(hit)hit.used=true;
         if(hit||action.kind==='list'||listingMove)lastRequest=now();
-        dispatchAt = now(); diagnostic('before-dispatch');
-      }, onResponse: value => { reply = value; diagnostic('native-response', value); }, onBlocked: error => { blocked=error; } };
+        dispatchAt = now();
+      }, onResponse: value => {
+        reply = value;
+        if (action.kind === 'search') taskTrade.lastSearchAt = now();
+        diagnostic('native-response', value);
+      }, afterDispatch: () => diagnostic('before-dispatch'), onBlocked: error => { blocked=error; } };
       let result;
       if (action.kind === 'search') {
         if(mode!=='bin'){
@@ -420,12 +481,11 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
             if(item.definitionId!==action.definitionId||item.getAuctionData?.()?.isActiveTrade?.()!==true)continue;
             marketItems.set(marketKey(task,offer),item);offers.push(offer);
           }
-          taskTrade.lastSearchAt=now();return {sent:dispatched,status:'confirmed',responseCount:items.length,offers};
+          return {sent:dispatched,status:'confirmed',responseCount:items.length,offers};
         }
         result = await dispatch(options, () => bounded(() => adapter.searchMarket({ definitionId: action.definitionId, maxBuyNow: action.maxBuy, page: 1 })));
         assert();if(blocked)throw blocked;
         const ok = result.status === 'completed' && result.response?.success === true && result.response.status >= 200 && result.response.status < 300;
-        if (ok) taskTrade.lastSearchAt = now();
         if (ok && (!Array.isArray(result.candidates) || result.candidates.length > 21)) return { sent: dispatched, status: 'unknown' };
         return { sent: dispatched, status: ok ? 'confirmed' : 'unknown', ...errorResult(result),
           responseCount: ok ? result.candidates.length : null,
@@ -454,7 +514,7 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
       if(!result&&reply)result={status:'completed',response:reply};
       assert();if(blocked)throw blocked;
       if (!dispatched) return { status: 'rejected', receipt: null, ...errorResult(result) };
-      const buyResponse = ['buy','bid'].includes(action.kind) ? marketTaskBuyResponse(reply) : null;
+      const buyResponse = ['buy','bid'].includes(action.kind) ? marketTaskBuyResponse(reply,{trader:true}) : null;
       if (buyResponse?.rejected) return { status: 'rejected', receipt: null, ...buyResponse };
       const evidence = reply?.data?.itemIds;
       const contradictory = evidence != null && (!Array.isArray(evidence) || evidence.length > 0);
@@ -481,8 +541,11 @@ export async function createFc27MarketTaskNative({ root, assertCurrent, assertPr
         return {status:'unknown',receipt:null,...errorResult(result)};
       }
       const checked = await reconcile({ ...action, ...(acknowledged ? { acknowledged: true } : {}) });
-      return { ...checked, ...(acknowledged ? { acknowledged: true } : {}), code: buyResponse?.code ?? checked.code ?? codeOf(result),
-        category: buyResponse?.category ?? checked.category ?? errorResult(result).category };
+      // A failed subsequent read has its own authentication/restriction code.
+      // The original bid's default continue policy must never hide that error.
+      const classification = checked.code != null || checked.category ? null : buyResponse;
+      return { ...checked, ...(classification ?? {}), ...(acknowledged ? { acknowledged: true } : {}), code: classification ? classification.code : checked.code ?? codeOf(result),
+        category: classification?.category ?? checked.category ?? errorResult(result).category };
     },
     reconcile,
     async readSales(holdings) {

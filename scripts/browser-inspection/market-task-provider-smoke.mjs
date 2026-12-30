@@ -111,7 +111,8 @@ export async function exerciseMarketTaskProvider(context) {
       return results;
     });
     for (const batch of batches) {
-      assert.deepEqual(batch.calls.slice(0,4),[['search',null],['buy','101'],['buy','102'],['buy','103']]);
+      // Enhancer Trader processes the EA result sequence, including unsorted prices.
+      assert.deepEqual(batch.calls.slice(0,4),[['search',null],['buy','103'],['buy','101'],['buy','102']]);
       assert.equal(batch.calls.filter(c=>c[0]==='search').length,1);
       if(batch.rejectList){
         assert.deepEqual(batch.phases,['transfer','held']);

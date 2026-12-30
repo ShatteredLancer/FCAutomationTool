@@ -46,8 +46,8 @@ export function marketNativeRuntime() {
         data: { items: market.filter(c => c.definitionId === criteria.defId[0] && c.auction.buyNowPrice <= criteria.maxBuy) } });
     }
     clearTransferMarketCache() {}
-    requestUnassignedItems() { calls.push(['read', 'unassigned']); dirty.delete(6); return observable({ success: true, status: 200, response: { items: unassigned } }); }
-    requestTransferItems() { calls.push(['read', 'transfer']); const status=hooks.readStatus ?? 200; dirty.delete(5); return observable({ success: true, status }); }
+    requestUnassignedItems() { calls.push(['read', 'unassigned']); const status=hooks.readUnassignedStatus??200; dirty.delete(6); hooks.refreshed?.('unassigned'); return observable({ success: status===200, status, response: { items: unassigned } }); }
+    requestTransferItems() { calls.push(['read', 'transfer']); const status=hooks.readStatus ?? 200; dirty.delete(5); hooks.refreshed?.('transfer'); return observable({ success: true, status }); }
     requestMarketData(card) { calls.push(['read','price-limits']);hooks.limits?.(card);return observable({ success: true, status: 200 }); }
     refreshAuctions(items) { calls.push(['read', 'auctions']); hooks.auctions?.(items); return observable({ success: true, status: 200 }); }
   }
@@ -72,5 +72,5 @@ export function marketNativeRuntime() {
     return { status: 'online', observedAt: time };
   } });
   return { root, calls, hooks, makeCard, club, transfer, unassigned, market, inventoryFactory, sessionReaderFactory, now: () => time,
-    sleep: async ms => { time += ms; if (hooks.sleep) await hooks.sleep(); }, advance: ms => { time += ms; } };
+    sleep: async ms => { time += ms; if (hooks.sleep) await hooks.sleep(); }, advance: ms => { time += ms; }, setCoins: value => { coins = value; } };
 }

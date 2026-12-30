@@ -1,0 +1,15 @@
+{
+  "source": "redacted-user-diagnostic",
+  "fcatVersion": "27.0.142",
+  "observedAttempts": [
+    { "searchToDispatchMs": 8548, "eaResponseMs": 666, "httpStatus": 403, "eaErrorCode": 461 },
+    { "searchToDispatchMs": 8293, "eaResponseMs": 672, "httpStatus": 403, "eaErrorCode": 461 },
+    { "searchToDispatchMs": 7846, "eaResponseMs": 659, "httpStatus": 403, "eaErrorCode": 461 }
+  ],
+  "enhancerTraderReference": {
+    "lostBidCodes": [426, 461, 478],
+    "lostBidError": "lostBidError",
+    "unconditionalStopCodes": [401, 458],
+    "defaultConfiguredStopCodes": []
+  }
+}

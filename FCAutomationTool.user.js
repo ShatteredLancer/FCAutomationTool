@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC Automation Tool
 // @namespace    https://github.com/ShatteredLancer/FCAutomationTool
-// @version      27.0.143
+// @version      27.0.144
 // @description  FC27 traditional SBC preparation, confirmed single submission and recovery.
 // @homepageURL  https://github.com/ShatteredLancer/FCAutomationTool
 // @supportURL   https://github.com/ShatteredLancer/FCAutomationTool/issues
@@ -31,7 +31,7 @@
   };
   try {
     root = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-    state = { version: "27.0.143", at: Date.now(), status: 'started',
+    state = { version: "27.0.144", at: Date.now(), status: 'started',
       readyState: document.readyState, top: window.top === window,
       grants: { unsafeWindow: typeof unsafeWindow !== 'undefined',
         get: typeof GM_getValue === 'function', set: typeof GM_setValue === 'function',
@@ -1222,13 +1222,37 @@
   }
 
   // src/trading/market-task-buy-response.js
-  function marketTaskBuyResponse(reply) {
+  function marketTaskBuyResponse(reply, { trader = false } = {}) {
     const numeric2 = (n) => Number.isSafeInteger(n) && n >= 100 && n <= 99999 ? n : null;
     const httpStatus = numeric2(reply?.status), errorCode2 = numeric2(reply?.error?.code);
-    const code2 = [401, 429].includes(httpStatus) ? httpStatus : errorCode2 ?? httpStatus;
+    const code2 = trader ? errorCode2 ?? ([401, 429].includes(httpStatus) ? httpStatus : null) : [401, 429].includes(httpStatus) ? httpStatus : errorCode2 ?? httpStatus;
     const ids2 = reply?.data?.itemIds;
     const contradictory = ids2 != null && (!Array.isArray(ids2) || ids2.length > 0);
-    const rejected = reply?.success === false && !contradictory && [400, 401, 403, 404, 409, 426, 429, 461, 470, 473, 478].includes(httpStatus);
+    const traderErrors = [401, 426, 429, 458, 461, 470, 473, 478, 494, 512, 521];
+    const rejected = reply?.success === false && !contradictory && ([400, 401, 403, 404, 409, 426, 429, 461, 470, 473, 478].includes(httpStatus) || trader && errorCode2 !== null && traderErrors.includes(errorCode2));
+    if (trader) {
+      let category2 = null, stop7 = null, errorName = null;
+      if (httpStatus === 401 || code2 === 401) {
+        category2 = "authentication";
+        stop7 = "authentication";
+      } else if (code2 === 458) {
+        category2 = "captcha";
+        stop7 = "captcha";
+      } else if ([426, 461, 478].includes(code2)) category2 = "lost-bid";
+      else if (code2 === 470) category2 = "insufficient-funds";
+      else if (code2 === 473) category2 = "destination-full";
+      else if ([429, 512, 521].includes(code2)) category2 = "rate-limit";
+      else if (code2 === 494) category2 = "market-locked";
+      else if (httpStatus === 403 || code2 === 403) category2 = "purchase-denied";
+      if ([426, 461, 478].includes(code2)) errorName = "lostBidError";
+      else if (code2 === 401) errorName = "sessionExpiredError";
+      else if (code2 === 458) errorName = "captchaTriggeredError";
+      else if ([429, 512, 521].includes(code2)) errorName = "tooManyRequestError";
+      else if (code2 === 494) errorName = "marketLockedError";
+      else if (code2 === 470) errorName = "popup.error.auctionInsufficientCoins";
+      else if (code2 === 473) errorName = "popup.error.item.DestinationFull";
+      return { code: code2, httpStatus, errorCode: errorCode2, category: category2, errorName, stop: stop7, rejected, traderResponse: true };
+    }
     let category = null, stop6 = null;
     if (httpStatus === 401 || errorCode2 === 401) {
       category = "authentication";
@@ -1247,6 +1271,13 @@
       stop6 = "manual";
     }
     return { code: code2, httpStatus, errorCode: errorCode2, category, stop: stop6, rejected };
+  }
+  function marketTaskBuyError(error2) {
+    const reply = error2?.response && typeof error2.response === "object" ? error2.response : error2;
+    return marketTaskBuyResponse({
+      status: reply?.status ?? reply?.httpStatus,
+      error: { code: reply?.error?.code ?? reply?.errorCode ?? reply?.code }
+    }, { trader: true });
   }
 
   // src/adapters/browser/fc27-market-traffic.js
@@ -1342,7 +1373,7 @@
         if (reason) await this.signal(reason);
         return result;
       },
-      async run(kind, check, operation, { wait = true, exactDispatch = false, taskBuyResponse = false, taskListing = false, taskListingMove = false } = {}) {
+      async run(kind, check, operation, { wait = true, exactDispatch = false, taskBuyResponse = false, taskTraderBuyResponse = false, taskListing = false, taskListingMove = false } = {}) {
         if (!kinds.includes(kind) || typeof check !== "function" || typeof operation !== "function") fail7("INVALID");
         const c = capture();
         let waitingSince = now(), dispatched = false;
@@ -1383,7 +1414,7 @@
               current2(c);
               if (kind === "search") settleMarketSearch(value.ledger, requestId, sent ? "sent" : "not-sent");
               else if (!sent) value.writes[kind]--;
-              const stopped = (kind === "buy" && taskBuyResponse ? marketTaskBuyResponse(result).stop : stopOf(result)) ?? stopOf(error2);
+              const stopped = kind === "buy" && taskTraderBuyResponse ? (error2 ? marketTaskBuyError(error2) : marketTaskBuyResponse(result, { trader: true })).stop : error2 ? stopOf(error2) : kind === "buy" && taskBuyResponse ? marketTaskBuyResponse(result).stop : stopOf(result);
               if (stopped) value.ledger.stopped = stopped;
               await save(c, value);
               if (error2) throw error2;
@@ -31305,6 +31336,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
 
   // src/trading/market-task-messages.js
   var marketTaskMessages = Object.freeze({
+    MARKET_SEARCH_SNAPSHOT_UNAVAILABLE: "\u65E0\u6CD5\u5B8C\u6574\u6838\u5BF9\u641C\u7D22\u524D\u7684\u4ED3\u5E93\u5FEB\u7167\uFF0C\u5DF2\u6682\u505C\u8BE5\u4EFB\u52A1\u4E14\u672A\u8D2D\u4E70\u3002\u8BF7\u5BFC\u51FA\u8BCA\u65AD\u5E76\u68C0\u67E5\u63D2\u4EF6\u517C\u5BB9\u6027\uFF1B\u4E0D\u4F1A\u53CD\u590D\u641C\u7D22\u7A7A\u8F6C\u3002",
     TASKS_SELL_SELECTION_INVALID: "\u81EA\u52A8\u51FA\u552E\u9700\u8981\u660E\u786E\u7684\u8BC4\u5206\u8303\u56F4\uFF081\u201399\uFF0C\u6700\u4F4E\u4E0D\u9AD8\u4E8E\u6700\u9AD8\uFF09\u548C\u4ED3\u5E93\u8303\u56F4\u3002",
     MARKET_SELL_SCAN_UNAVAILABLE: "\u6301\u4ED3\u626B\u63CF\u672A\u5B8C\u6210\u6216\u8D44\u6599\u4E0D\u5B8C\u6574\uFF1B\u6CA1\u6709\u628A\u7F13\u5B58\u5F53\u6210\u5168\u90E8\u5E93\u5B58\uFF0C\u8BF7\u6838\u5BF9\u540E\u91CD\u542F\u3002",
     MARKET_SELL_SELECTION_INVALID: "\u81EA\u52A8\u51FA\u552E\u89C4\u5219\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u4EFB\u52A1\u6838\u5BF9\u3002",
@@ -31379,6 +31411,26 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     MARKET_CAPTCHA: "EA \u8981\u6C42\u9A8C\u8BC1\uFF0C\u5DF2\u6682\u505C\u6240\u6709\u4EFB\u52A1\u3002",
     MARKET_PROVIDER_FAILED: "\u6267\u884C\u672A\u5B8C\u6210\uFF0C\u8BF7\u68C0\u67E5\u8BCA\u65AD\u8BB0\u5F55\u3002"
   });
+  function marketTaskPurchaseFeedback(row) {
+    const result = row?.lastPurchase;
+    if (!result) return "";
+    const label = result.kind === "bid" ? "\u51FA\u4EF7" : "\u4E70\u5361";
+    const code2 = Number.isSafeInteger(result.errorCode) ? `\uFF08EA ${result.errorCode}\uFF09` : "";
+    if (result.status === "confirmed") return result.kind === "bid" ? "\u6700\u8FD1\u51FA\u4EF7\uFF1AEA \u5DF2\u63A5\u53D7\uFF0C\u5C1A\u672A\u786E\u8BA4\u8D62\u5F97" : "\u6700\u8FD1\u4E70\u5361\uFF1A\u5DF2\u786E\u8BA4\u6210\u4EA4";
+    if (result.status === "not-sent") return `\u6700\u8FD1${label}\uFF1A\u8BF7\u6C42\u672A\u53D1\u9001`;
+    if (result.status !== "rejected") return `\u6700\u8FD1${label}\uFF1A\u56DE\u6267\u5F85\u6838\u5BF9${code2}`;
+    const descriptions = {
+      "lost-bid": "\u7ADE\u8D2D\u5931\u8D25 lostBidError",
+      authentication: "\u4F1A\u8BDD\u5931\u6548",
+      captcha: "\u9700\u8981\u9A8C\u8BC1",
+      "rate-limit": "\u8BF7\u6C42\u8FC7\u591A",
+      "market-locked": "\u5E02\u573A\u9501\u5B9A",
+      "insufficient-funds": "\u91D1\u5E01\u4E0D\u8DB3",
+      "destination-full": "\u76EE\u6807\u4ED3\u5E93\u5DF2\u6EE1",
+      "purchase-denied": "EA \u62D2\u7EDD\uFF0C\u5177\u4F53\u539F\u56E0\u672A\u77E5"
+    };
+    return `\u6700\u8FD1${label}\uFF1A${descriptions[result.category] ?? "EA \u62D2\u7EDD"}${code2} \xB7 \u672C\u8F6E\u5931\u8D25 ${row.purchaseFailures ?? 0} \u6B21`;
+  }
   function marketTaskFailureReason(error2) {
     const code2 = error2?.message ?? "";
     if (/^(MARKET|TASKS)_[A-Z_]+$/.test(code2)) return code2;
@@ -31806,6 +31858,12 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         if (Object.values(auctions).some(Boolean)) {
           const note = document.createElement("small");
           note.textContent = `\u7ADE\u62CD\u4E2D ${auctions.leading} \xB7 \u88AB\u8D85\u4EF7 ${auctions.outbid} \xB7 \u8D62\u5F97 ${auctions.won} \xB7 \u843D\u6807 ${auctions.lost}`;
+          row.children[2].append(note);
+        }
+        const purchase = marketTaskPurchaseFeedback(runtimeRow(task));
+        if (purchase) {
+          const note = document.createElement("small");
+          note.textContent = purchase;
           row.children[2].append(note);
         }
         const rating = runtimeRow(task)?.candidateScope?.currentRating;
@@ -40999,7 +41057,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     signal.addEventListener("abort", finish, { once: true });
   });
   var codeOf = (result) => Number.isSafeInteger(result?.code) && result.code >= 100 && result.code <= 99999 ? result.code : null;
-  var stopReason = (result) => result?.category === "captcha" ? "captcha" : result?.category === "throttle" ? "throttle" : result?.category === "purchase-denied" ? "manual" : ["offer-rejected", "insufficient-funds", "destination-full"].includes(result?.category) ? null : codeOf(result) === 401 ? "authentication" : [403, 427, 429, 512, 521, 426, 459].includes(codeOf(result)) || result?.category === "market-unavailable" ? "throttle" : null;
+  var stopReason = (result) => result?.traderResponse === true && Object.hasOwn(result, "stop") ? result.stop : result?.category === "captcha" ? "captcha" : result?.category === "throttle" ? "throttle" : result?.category === "purchase-denied" ? "manual" : ["lost-bid", "offer-rejected", "insufficient-funds", "destination-full"].includes(result?.category) ? null : codeOf(result) === 401 ? "authentication" : [403, 427, 429, 512, 521, 426, 459].includes(codeOf(result)) || result?.category === "market-unavailable" ? "throttle" : null;
   function createMarketTaskScheduler({
     taskStore,
     coordinator,
@@ -41045,6 +41103,8 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         state: row.state,
         reason: row.reason,
         nextAt: row.nextAt,
+        purchaseFailures: row.purchaseFailures ?? 0,
+        lastPurchase: row.lastPurchase ? { ...row.lastPurchase } : null,
         startedAt: row.startedAt,
         elapsedMs: elapsed(row),
         candidateScope: provider?.describe?.(row.id) ?? null,
@@ -41216,6 +41276,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       return fn(args);
     });
     const applyError = async (turn, result) => {
+      if (["confirmed", "observed", "skipped"].includes(result?.status)) return null;
       const code2 = codeOf(result);
       if (code2 !== null) errorCounts.set(code2, (errorCounts.get(code2) ?? 0) + 1);
       const reason = stopReason(result) ?? (errorPolicy.codes.includes(code2) && errorCounts.get(code2) >= errorPolicy.count ? "manual" : null);
@@ -41476,6 +41537,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
                 }
               }
               try {
+                const lockAt = now();
                 const round = await session2.turn([selected], async (turn) => {
                   if (turn.recoveryOnly) {
                     stateOf(selected, "review", "MARKET_RECOVERY_REQUIRED");
@@ -41492,8 +41554,10 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
                         }
                         phase = action.kind === "inventory" ? "inventory" : "preflight";
                         publish();
+                        const preflightAt = now();
                         const preflight = await provider.preflight({ task: fresh, settings, action: structuredClone(action), ledger: turn.inspect(), executionScope });
                         current2();
+                        const preflightMs = Math.max(0, now() - preflightAt);
                         if (!allowed(selected)) return;
                         if (await applyError(turn, preflight)) return;
                         if (preflight?.ready !== true) {
@@ -41584,6 +41648,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
                         }
                         phase = action.kind;
                         publish();
+                        const intentAt = now();
                         if (action.kind === "search") await turn.checkpoint((state) => reserveMarketSearch(state, { requestId, now: now(), settings, random, externalGate: Boolean(traffic) }));
                         else {
                           const funds = {
@@ -41598,6 +41663,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
                           if (["buy", "bid"].includes(command.kind)) reserveMarketWrite(turn.inspect(), command, funds);
                           await turn.checkpoint((state) => reserveMarketWrite(state, command, funds));
                         }
+                        const timings = { executionLockMs: Math.max(0, preflightAt - lockAt), preflightMs, intentPersistMs: Math.max(0, now() - intentAt) };
                         if (!allowed(selected) || !validAt(action)) {
                           await turn.checkpoint((state) => action.kind === "search" ? settleMarketSearch(state, requestId, "not-sent") : settleMarketWrite(state, requestId, { status: "rejected", receipt: null }));
                           if (allowed(selected)) stateOf(selected, "paused", "MARKET_ACTION_EXPIRED_OR_INVALID");
@@ -41635,15 +41701,15 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
                           clockBoundary(row);
                         };
                         try {
-                          response = await provider.send({ action: structuredClone(action), requestId, beforeDispatch, beforeRequest, executionScope });
+                          response = await provider.send({ action: structuredClone(action), requestId, beforeDispatch, beforeRequest, executionScope, timings });
                         } catch (error2) {
                           boundaryFailure = safeReason9(error2);
                           trafficRetryAt = error2.retryAt;
-                          response = { status: "unknown", receipt: null, code: codeOf(error2) };
+                          response = { status: "unknown", receipt: null, ...["buy", "bid"].includes(action.kind) ? marketTaskBuyError(error2) : { code: codeOf(error2) } };
                         }
                         if (guarded && !dispatched) {
                           response = { ...response, sent: false, status: "rejected", receipt: null };
-                          if (boundaryFailure === "MARKET_SEARCH_HIT_CHANGED") {
+                          if (["MARKET_SEARCH_HIT_CHANGED", "MARKET_SEARCH_SNAPSHOT_UNAVAILABLE"].includes(boundaryFailure)) {
                             provider.discardOffers?.(selected);
                           }
                           if (allowed(selected)) stateOf(selected, boundaryFailure === "MARKET_SEARCH_HIT_CHANGED" || boundaryFailure === "MARKET_CLUB_VERSION_OWNED" ? "queued" : boundaryFailure === "MARKET_TRAFFIC_WAIT" ? "waiting" : boundaryFailure === "MARKET_SCHEDULE_WINDOW_CLOSED" ? "queued" : "paused", boundaryFailure ?? "MARKET_NOT_SENT", boundaryFailure === "MARKET_TRAFFIC_WAIT" ? Math.max(now() + 1e3, trafficRetryAt ?? 0) : 0);
@@ -41658,13 +41724,23 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
                             receipt: response?.receipt ?? null,
                             ...response?.acknowledged === true ? { acknowledged: true } : {}
                           }));
+                          if (["buy", "bid"].includes(action.kind)) {
+                            const row = tasks.get(selected);
+                            row.lastPurchase = {
+                              kind: action.kind,
+                              status: !dispatched && guarded ? "not-sent" : status,
+                              category: response?.category ?? null,
+                              errorCode: codeOf(response)
+                            };
+                            if (dispatched && status === "rejected") row.purchaseFailures = (row.purchaseFailures ?? 0) + 1;
+                          }
                         }
                         if (task.schedule && action.kind === "move" && response?.status === "confirmed" && preflight.freeSlots === 1) await closeBuy(turn, selected);
                         const halted = await applyError(turn, response);
                         if (!halted && allowed(selected) && response?.status === "rejected" && ["move", "list"].includes(action.kind) && boundaryFailure === null) {
                           stateOf(selected, "paused", action.kind === "list" ? "MARKET_LIST_REJECTED" : "MARKET_MOVE_REJECTED");
                         }
-                        if (!halted && ["insufficient-funds", "destination-full"].includes(response?.category)) {
+                        if (!halted && response?.traderResponse !== true && ["insufficient-funds", "destination-full"].includes(response?.category)) {
                           stateOf(selected, "paused", response.category === "insufficient-funds" ? "MARKET_INSUFFICIENT_FUNDS" : "MARKET_DESTINATION_FULL");
                         }
                         if (!halted && (response?.status === "unknown" || action.kind === "search" && response?.sent !== true && allowed(selected) && !["MARKET_SCHEDULE_WINDOW_CLOSED", "MARKET_TRAFFIC_WAIT", "MARKET_CLUB_VERSION_OWNED"].includes(boundaryFailure))) {
@@ -41702,9 +41778,14 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
                       }
                     });
                   } catch (error2) {
+                    if (error2.message === "MARKET_SEARCH_SNAPSHOT_UNAVAILABLE") {
+                      provider.discardOffers?.(selected);
+                      if (allowed(selected)) stateOf(selected, "paused", error2.message);
+                      return;
+                    }
                     if (error2.message === "MARKET_SEARCH_HIT_CHANGED") {
                       provider.discardOffers?.(selected);
-                      stateOf(selected, "queued");
+                      if (allowed(selected)) stateOf(selected, "queued", "MARKET_SEARCH_HIT_CHANGED");
                       return;
                     }
                     if (await applyError(turn, error2)) return;
@@ -42725,13 +42806,14 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         bound(action, task, settings);
         return result;
       },
-      async send({ action, requestId, beforeDispatch, beforeRequest, executionScope }) {
+      async send({ action, requestId, beforeDispatch, beforeRequest, executionScope, timings }) {
         const saved = bound(action);
         return native.send({
           ...saved,
           action,
           requestId,
           executionScope,
+          timings,
           beforeRequest: async () => {
             bound(action);
             await beforeRequest?.();
@@ -42783,7 +42865,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
               if (!publicId(Number(o.itemId)) || String(Number(o.itemId)) !== o.itemId || o.definitionId !== action.definitionId || typeof o.tradeId !== "string" || !/^[1-9]\d{0,19}$/.test(o.tradeId) || !Number.isSafeInteger(o.coins) || o.coins < 150 || o.coins > (o.kind === "bid" ? action.maxBid : action.maxBuy) || seen.has(key2) || ledger.intents.some((i) => ["buy", "bid"].includes(i.kind) && i.tradeId === o.tradeId)) return false;
               seen.add(key2);
               return true;
-            }).sort((a, b) => a.coins - b.coins).slice(0, action.limit).map((o) => ({
+            }).slice(0, action.limit).map((o) => ({
               itemId: o.itemId,
               definitionId: o.definitionId,
               tradeId: o.tradeId,
@@ -42951,7 +43033,12 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         if (boundary !== permit) throw Error("MARKET_NOT_SENT");
         permit.beforeDispatch(args[0]);
         mark();
-        const result = service[name2](...args);
+        let result;
+        try {
+          result = service[name2](...args);
+        } finally {
+          permit.afterDispatch?.();
+        }
         const receive = (value) => {
           permit.onResponse(value);
           return value;
@@ -42970,7 +43057,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
           if (boundary !== permit) throw Error("MARKET_NOT_SENT");
         },
         (mark) => observeFc27TrafficResult(invoke(mark)),
-        { wait: false, exactDispatch: true, rawErrors: true, taskBuyResponse: name2 === "bid", taskListing: name2 === "list", taskListingMove: name2 === "move" && permit.listingMove === true }
+        { wait: false, exactDispatch: true, rawErrors: true, taskTraderBuyResponse: name2 === "bid", taskListing: name2 === "list", taskListingMove: name2 === "move" && permit.listingMove === true }
       ).catch((error2) => {
         permit.onBlocked?.(error2);
         throw error2;
@@ -43259,6 +43346,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       if (assertProtected(result.candidate.item, result.candidate) !== true) fail40("HOLDING_PROTECTED");
       return result;
     };
+    const refreshedPiles = /* @__PURE__ */ new Map();
     const refresh = async (pile, recovery = false) => {
       await pace();
       assert();
@@ -43267,6 +43355,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       if (recovery) recoveryDiagnostic(`${pile}-read`, result);
       assert();
       readable(result);
+      refreshedPiles.set(pile, { expiryTimestamp: repository[pile]?.expiryTimestamp, at: now() });
       lastOnlineAt = now();
     };
     const exact = (row) => {
@@ -43312,29 +43401,54 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
       if (!cap.runtimeReady || cap.canTrade !== true || !Number.isSafeInteger(cap.coins) || cap.coins < 0 || !Number.isSafeInteger(max) || !Number.isSafeInteger(used) || used < 0 || used > max) fail40("SESSION_UNVERIFIED");
       return { ready: true, balance: cap.coins, freeSlots: max - used };
     };
-    const guards = async () => {
+    const guardScopes = /* @__PURE__ */ new WeakSet(), clubScopes = /* @__PURE__ */ new WeakMap();
+    const guards = async (scope2) => {
       assert();
-      await checkOtherTransactions();
+      if (!scope2 || !guardScopes.has(scope2)) {
+        await checkOtherTransactions();
+        assert();
+        if (scope2) guardScopes.add(scope2);
+      }
       assert();
     };
-    const inspectClubOwnerships = async (definitionIds) => {
+    const inspectClubOwnerships = async (definitionIds, scope2) => {
       const ids2 = [...new Set((definitionIds || []).map(Number).filter((id16) => Number.isSafeInteger(id16) && id16 > 0))];
-      await guards();
+      await guards(scope2);
+      const checked = scope2 && clubScopes.get(scope2) || /* @__PURE__ */ new Set();
+      const missing = ids2.filter((id16) => !checked.has(id16));
       if (typeof inventory.inspectDefinitions === "function") {
-        for (let start = 0; start < ids2.length; start += 50) {
-          await inventory.inspectDefinitions(ids2.slice(start, start + 50));
-          await guards();
+        for (let start = 0; start < missing.length; start += 50) {
+          const batch = missing.slice(start, start + 50);
+          await inventory.inspectDefinitions(batch);
+          await guards(scope2);
+          for (const id16 of batch) checked.add(id16);
         }
       }
+      if (scope2) clubScopes.set(scope2, checked);
       assert();
       return trade.inspectDefinitionOwnerships(ids2);
     };
     const searchSnapshots = /* @__PURE__ */ new WeakMap();
+    const snapshotItems = (collection) => {
+      try {
+        if (Array.isArray(collection)) return collection;
+        if (typeof collection?.values === "function") return Array.from(collection.values());
+        if (typeof collection?.[Symbol.iterator] === "function") return Array.from(collection);
+      } catch {
+      }
+      return null;
+    };
     const pileStamp = () => {
-      if (typeof repository.isDirty !== "function" || repository.isDirty(5) !== false || repository.isDirty(6) !== false) return null;
-      const transfer = repository.getTransferItems(), unassigned = repository.getUnassignedItems();
-      if (!Array.isArray(transfer) || !Array.isArray(unassigned) || transfer.length !== repository.numItemsInCache(5) || unassigned.length !== repository.numItemsInCache(6)) return null;
-      return JSON.stringify([capabilities(), root.MAX_NEW_ITEMS, ...[transfer, unassigned].map((rows) => rows.map((item2) => {
+      if (typeof repository.isDirty !== "function") return null;
+      const expiries = [];
+      for (const [id16, pile] of [[5, "transfer"], [6, "unassigned"]]) {
+        const expiry = repository[pile]?.expiryTimestamp, proof = refreshedPiles.get(pile);
+        if (repository.isDirty(id16) !== false && !(Number.isFinite(expiry) && expiry > 0 && proof?.expiryTimestamp === expiry && now() >= expiry && now() >= proof.at && now() - proof.at <= 15e3)) return null;
+        expiries.push(expiry ?? null);
+      }
+      const transfer = snapshotItems(repository.getTransferItems()), unassigned = snapshotItems(repository.getUnassignedItems());
+      if (!transfer || !unassigned || transfer.length !== repository.numItemsInCache(5) || unassigned.length !== repository.numItemsInCache(6)) return null;
+      return JSON.stringify([capabilities(), root.MAX_NEW_ITEMS, expiries, ...[transfer, unassigned].map((rows) => rows.map((item2) => {
         const auction = item2.getAuctionData?.();
         return [item2.id, item2.definitionId, item2.pile, auction?.tradeId, auction?.tradeState, auction?.currentBid];
       }))]);
@@ -43342,7 +43456,25 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
     const hitSnapshot = (action, task, scope2) => {
       const saved = scope2 && searchSnapshots.get(scope2);
       if (!["buy", "bid"].includes(action.kind) || !saved) return null;
-      if (saved.used || saved.task !== JSON.stringify(task) || saved.definitionId !== action.definitionId || now() - saved.at > 15e3 || now() < saved.at || saved.stamp !== pileStamp()) fail40("SEARCH_HIT_CHANGED");
+      const changed = saved.stamp === null ? "UNAVAILABLE" : saved.used ? "USED" : saved.task !== JSON.stringify(task) || saved.definitionId !== action.definitionId ? "CONTEXT" : now() - saved.at > 15e3 || now() < saved.at ? "EXPIRED" : saved.stamp !== pileStamp() ? "INVENTORY" : null;
+      if (changed) {
+        try {
+          Promise.resolve(onDiagnostic?.({
+            area: "trading",
+            event: "task-native",
+            phase: action.kind,
+            transportPhase: "hit-snapshot",
+            status: "blocked",
+            definitionId: action.definitionId,
+            capturedAt: saved.at,
+            durationMs: Math.max(0, now() - saved.at),
+            localReason: `FC27_MARKET_SEARCH_SNAPSHOT_${changed}`
+          })).catch(() => {
+          });
+        } catch {
+        }
+        fail40(saved.stamp === null ? "SEARCH_SNAPSHOT_UNAVAILABLE" : "SEARCH_HIT_CHANGED");
+      }
       return saved;
     };
     const unknown = (result) => ({ status: "unknown", receipt: null, ...errorResult(result) });
@@ -43509,9 +43641,10 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         };
       },
       async preflight({ action, task, executionScope }) {
-        await guards();
-        if (marketBuyMode(task ?? { settings: {} }) !== "bin") await auctions.ready();
         const hit = hitSnapshot(action, task, executionScope);
+        const guardScope = ["search", "buy", "bid"].includes(action.kind) ? executionScope : void 0;
+        await guards(guardScope);
+        if (marketBuyMode(task ?? { settings: {} }) !== "bin") await auctions.ready();
         if (["move", "list"].includes(action.kind)) {
           let result;
           try {
@@ -43564,7 +43697,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         if ((task?.schedule || task && !marketTaskAutoLists(task)) && ["search", "buy", "bid", "move"].includes(action.kind) && cap.freeSlots < 1) fail40("TRANSFER_FULL");
         if (["buy", "bid", "search"].includes(action.kind)) {
           if (task?.settings?.clubMissingOnly === true) {
-            const ownerships = await inspectClubOwnerships([action.definitionId]);
+            const ownerships = await inspectClubOwnerships([action.definitionId], executionScope);
             const ownership = ownerships[action.definitionId] || { club: 0 };
             if (ownership?.club > 0) return { ready: true, skip: true, skipReason: "MARKET_CLUB_VERSION_OWNED" };
           }
@@ -43573,32 +43706,35 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
           if (action.kind === "buy" && trade.inspectPurchase(refFor(action)).status === "loaded") fail40("ITEM_OCCUPIED");
         }
         if (action.kind === "move" && cap.freeSlots < 1) fail40("FUNDS_OR_CAPACITY");
-        await guards();
+        await guards(guardScope);
         if (action.kind === "search" && executionScope) {
           const stamp2 = pileStamp();
-          if (stamp2 !== null) searchSnapshots.set(executionScope, { task: JSON.stringify(task), definitionId: action.definitionId, stamp: stamp2, at: now(), used: false });
+          searchSnapshots.set(executionScope, { task: JSON.stringify(task), definitionId: action.definitionId, stamp: stamp2, at: now(), used: false });
         }
         return cap;
       },
-      async send({ action, task, beforeDispatch, beforeRequest, executionScope }) {
+      async send({ action, task, beforeDispatch, beforeRequest, executionScope, timings }) {
+        const sendAt = now();
         const mode = marketBuyMode(task);
         if (action.kind === "bid" && mode === "bin" || action.kind === "buy" && mode === "bid") fail40("BUY_RULE_CHANGED");
+        const hit = hitSnapshot(action, task, executionScope);
+        const guardScope = ["search", "buy", "bid"].includes(action.kind) ? executionScope : void 0;
         if (task?.settings?.clubMissingOnly === true && ["search", "buy", "bid"].includes(action.kind)) {
-          const ownerships = await inspectClubOwnerships([action.definitionId]);
+          const ownerships = await inspectClubOwnerships([action.definitionId], executionScope);
           if (ownerships[action.definitionId]?.club > 0) fail40("CLUB_VERSION_OWNED");
         }
-        const hit = hitSnapshot(action, task, executionScope);
         const listingMove = action.kind === "move" && task.mode === "sell";
         if (!hit && action.kind !== "list" && !listingMove) await pace();
-        await guards();
+        await guards(guardScope);
         const taskTrade = forTask(task.id), { adapter, dispatch } = taskTrade;
+        const gateAt = now();
         let dispatched = false, reply = null, blocked12 = null, dispatchAt = null, listedItem = null, oldListingId = null;
         const diagnostic = (transportPhase, value = null) => {
           if (!["buy", "bid", "move", "list"].includes(action.kind)) return;
           try {
             const httpStatus = Number.isSafeInteger(value?.status) ? value.status : null;
             const errorCode2 = Number.isSafeInteger(value?.error?.code) ? value.error.code : Number.isSafeInteger(value?.code) ? value.code : null;
-            const permissionDenied = errorCode2 !== null && errorCode2 === root.UtasErrorCode?.PERMISSION_DENIED;
+            const buyClassification = ["buy", "bid"].includes(action.kind) && value !== null ? marketTaskBuyResponse(value, { trader: true }) : null;
             Promise.resolve(onDiagnostic?.({
               area: "trading",
               event: "task-native",
@@ -43613,11 +43749,17 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
                 durationSeconds: action.listing?.durationSeconds
               } : {},
               capturedAt: ["buy", "bid"].includes(action.kind) ? taskTrade.lastSearchAt : void 0,
-              durationMs: dispatchAt === null ? void 0 : Math.max(0, now() - dispatchAt),
+              durationMs: value === null && ["buy", "bid"].includes(action.kind) && taskTrade.lastSearchAt !== null ? Math.max(0, now() - taskTrade.lastSearchAt) : dispatchAt === null ? void 0 : Math.max(0, now() - dispatchAt),
+              ...value === null && ["buy", "bid"].includes(action.kind) ? {
+                ...timings,
+                sendPrepareMs: Math.max(0, gateAt - sendAt),
+                dispatchGateMs: Math.max(0, now() - gateAt)
+              } : {},
               status: value === null ? "dispatch-approved" : value?.success === false ? "rejected" : "received",
               httpStatus,
               errorCode: errorCode2,
-              ...permissionDenied ? { localReason: "FC27_MARKET_PERMISSION_DENIED" } : {}
+              ...buyClassification?.errorName ? { errorName: buyClassification.errorName } : {},
+              ...buyClassification?.category === "lost-bid" ? { localReason: "FC27_MARKET_LOST_BID" } : {}
             })).catch(() => {
             });
           } catch {
@@ -43626,7 +43768,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         const options = { beforeRequest: async () => {
           await beforeRequest?.();
           if (task?.settings?.clubMissingOnly === true && ["search", "buy", "bid"].includes(action.kind)) {
-            const ownerships = await inspectClubOwnerships([action.definitionId]);
+            const ownerships = await inspectClubOwnerships([action.definitionId], executionScope);
             if (ownerships[action.definitionId]?.club > 0) fail40("CLUB_VERSION_OWNED");
           }
         }, listingMove, beforeDispatch: (item2) => {
@@ -43678,11 +43820,11 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
           if (hit) hit.used = true;
           if (hit || action.kind === "list" || listingMove) lastRequest = now();
           dispatchAt = now();
-          diagnostic("before-dispatch");
         }, onResponse: (value) => {
           reply = value;
+          if (action.kind === "search") taskTrade.lastSearchAt = now();
           diagnostic("native-response", value);
-        }, onBlocked: (error2) => {
+        }, afterDispatch: () => diagnostic("before-dispatch"), onBlocked: (error2) => {
           blocked12 = error2;
         } };
         let result;
@@ -43711,14 +43853,12 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
               marketItems.set(marketKey(task, offer), item2);
               offers.push(offer);
             }
-            taskTrade.lastSearchAt = now();
             return { sent: dispatched, status: "confirmed", responseCount: items.length, offers };
           }
           result = await dispatch(options, () => bounded2(() => adapter.searchMarket({ definitionId: action.definitionId, maxBuyNow: action.maxBuy, page: 1 })));
           assert();
           if (blocked12) throw blocked12;
           const ok = result.status === "completed" && result.response?.success === true && result.response.status >= 200 && result.response.status < 300;
-          if (ok) taskTrade.lastSearchAt = now();
           if (ok && (!Array.isArray(result.candidates) || result.candidates.length > 21)) return { sent: dispatched, status: "unknown" };
           return {
             sent: dispatched,
@@ -43762,7 +43902,7 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
         assert();
         if (blocked12) throw blocked12;
         if (!dispatched) return { status: "rejected", receipt: null, ...errorResult(result) };
-        const buyResponse = ["buy", "bid"].includes(action.kind) ? marketTaskBuyResponse(reply) : null;
+        const buyResponse = ["buy", "bid"].includes(action.kind) ? marketTaskBuyResponse(reply, { trader: true }) : null;
         if (buyResponse?.rejected) return { status: "rejected", receipt: null, ...buyResponse };
         const evidence = reply?.data?.itemIds;
         const contradictory = evidence != null && (!Array.isArray(evidence) || evidence.length > 0);
@@ -43782,11 +43922,13 @@ dialog.fcat-fodder[open]{display:flex;flex-direction:column}dialog.fcat-fodder::
           return { status: "unknown", receipt: null, ...errorResult(result) };
         }
         const checked = await reconcile({ ...action, ...acknowledged ? { acknowledged: true } : {} });
+        const classification = checked.code != null || checked.category ? null : buyResponse;
         return {
           ...checked,
+          ...classification ?? {},
           ...acknowledged ? { acknowledged: true } : {},
-          code: buyResponse?.code ?? checked.code ?? codeOf2(result),
-          category: buyResponse?.category ?? checked.category ?? errorResult(result).category
+          code: classification ? classification.code : checked.code ?? codeOf2(result),
+          category: classification?.category ?? checked.category ?? errorResult(result).category
         };
       },
       reconcile,
@@ -48489,6 +48631,11 @@ ${version ?? ""}`;
   ]);
   var STRING_FIELDS = Object.freeze(["area", "event", "source", "phase", "transportPhase", "status", "reason", "localReason", "route", "mismatch", "priceSource", "objective", "requestedObjective", "endpoint", "incumbentRejectReason"]);
   var NUMBER_FIELDS = Object.freeze([
+    "executionLockMs",
+    "preflightMs",
+    "intentPersistMs",
+    "sendPrepareMs",
+    "dispatchGateMs",
     "startPrice",
     "buyNow",
     "durationSeconds",
@@ -48718,6 +48865,15 @@ ${version ?? ""}`;
       const value = key2 === "reason" || key2 === "localReason" ? typeof input[key2] === "string" && (/^(?:HTTP [1-5]\d{2}|FC(?:AT|27)_[A-Z0-9_]{1,140}|SAFE_MATERIAL_SHORTAGE|request-failed)$/.test(input[key2]) || input.area === "trading" && (/^DESK_[A-Z0-9_]{1,140}$/.test(input[key2]) || input.event === "task-scheduler" && marketTaskReasons.has(input[key2]))) ? input[key2] : null : boundedString(input[key2]);
       if (value !== null) entry[key2] = value;
     }
+    if ([
+      "lostBidError",
+      "sessionExpiredError",
+      "captchaTriggeredError",
+      "tooManyRequestError",
+      "marketLockedError",
+      "popup.error.auctionInsufficientCoins",
+      "popup.error.item.DestinationFull"
+    ].includes(input.errorName)) entry.errorName = input.errorName;
     for (const key2 of NUMBER_FIELDS) {
       const value = input[key2];
       if (Number.isSafeInteger(value) && value >= 0) entry[key2] = value;
@@ -56591,7 +56747,7 @@ ${detail.join(" \xB7 ")}`;
     lockManager: unsafeWindow.navigator.locks,
     liveEnabled: true
   };
-  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.143" });
+  var diagnosticLog = createFcatDiagnosticLog({ gmGetValue: GM_getValue, gmSetValue: GM_setValue, version: "27.0.144" });
   var bootFailures = [];
   var safeBoot = (label, action, fallback = null) => {
     try {
@@ -57062,8 +57218,8 @@ ${detail.join(" \xB7 ")}`;
   var acceptancePanel = safeBoot("acceptance-panel", () => mountFc27AcceptancePanel({
     document: unsafeWindow.document,
     hostId: "fcat-fc27-production",
-    title: `FC Automation Tool ${"27.0.143"}`,
-    version: "27.0.143",
+    title: `FC Automation Tool ${"27.0.144"}`,
+    version: "27.0.144",
     liveEnabled: dependencies.liveEnabled,
     galleryCatalog,
     galleryAccountScope: galleryProgress.scope,

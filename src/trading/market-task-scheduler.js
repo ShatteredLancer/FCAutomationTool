@@ -6,6 +6,7 @@ import { readTradingTasks } from './task-model.js';
 import { activeMarketAuctions, settleMarketAuction } from './market-auctions.js';
 import { reserveMarketClock, closeMarketClock, marketElapsed } from './market-task-clock.js';
 import { marketTaskFailureReason } from './market-task-messages.js';
+import { marketTaskBuyError } from './market-task-buy-response.js';
 import { marketSearchGate, marketOccupancy, nextMarketTask, reserveMarketSearch, settleMarketSearch,
   reserveMarketWrite, settleMarketWrite, resolveMarketUnlisted, claimMarketHolding, settleMarketSale, settleMarketUnsold, transferMarketHoldings, marketLastListing, marketRelistAllowed } from './market-coordination.js';
 
@@ -19,10 +20,10 @@ const defaultWait = (ms, signal) => new Promise(resolve => {
   timer = setTimeout(finish, ms); signal.addEventListener('abort', finish, { once: true });
 });
 const codeOf = result => Number.isSafeInteger(result?.code) && result.code >= 100 && result.code <= 99999 ? result.code : null;
-const stopReason = result => result?.category === 'captcha' ? 'captcha'
+const stopReason = result => result?.traderResponse === true && Object.hasOwn(result, 'stop') ? result.stop : result?.category === 'captcha' ? 'captcha'
   : result?.category === 'throttle' ? 'throttle'
   : result?.category === 'purchase-denied' ? 'manual'
-  : ['offer-rejected','insufficient-funds','destination-full'].includes(result?.category) ? null
+  : ['lost-bid','offer-rejected','insufficient-funds','destination-full'].includes(result?.category) ? null
   : codeOf(result) === 401 ? 'authentication'
     : [403, 427, 429, 512, 521, 426, 459].includes(codeOf(result)) || result?.category === 'market-unavailable' ? 'throttle' : null;
 
@@ -49,6 +50,7 @@ export function createMarketTaskScheduler({ taskStore, coordinator, provider = n
   const inspect = () => ({ available: enabled && Boolean(provider), modes: [...supportedModes], context: runContext ? structuredClone(runContext) : null, busy, phase, taskId: currentTask,
     reason: lastReason, traffic, lastSearch: lastSearch ? { ...lastSearch } : null, sessionHealth: { ...sessionHealth }, evidence: structuredClone(evidence), errors: [...errorCounts].map(([code, count]) => ({ code, count })),
     tasks: [...tasks.values()].map(row => ({ id: row.id, state: row.state, reason: row.reason, nextAt: row.nextAt,
+      purchaseFailures: row.purchaseFailures ?? 0, lastPurchase: row.lastPurchase ? { ...row.lastPurchase } : null,
       startedAt: row.startedAt, elapsedMs: elapsed(row), candidateScope: provider?.describe?.(row.id) ?? null, schedule: row.schedule ?? null })) });
   const publish = () => { for (const listener of [onStatus, ...listeners]) { try { listener(inspect()); } catch { /* Presentation is not authorization. */ } } };
   const scopeFields = () => {
@@ -165,6 +167,7 @@ export function createMarketTaskScheduler({ taskStore, coordinator, provider = n
   };
   const bound = async (taskId, fn) => taskStore.withTask(snapshot, taskId, async args => { current(); return fn(args); });
   const applyError = async (turn, result) => {
+    if (['confirmed','observed','skipped'].includes(result?.status)) return null;
     const code = codeOf(result);
     if (code !== null) errorCounts.set(code, (errorCounts.get(code) ?? 0) + 1);
     const reason = stopReason(result) ?? (errorPolicy.codes.includes(code) && errorCounts.get(code) >= errorPolicy.count ? 'manual' : null);
@@ -356,6 +359,7 @@ export function createMarketTaskScheduler({ taskStore, coordinator, provider = n
             if (gate.nextAt > now()) { stateOf(selected, 'waiting', 'MARKET_SEARCH_WAIT', gate.nextAt); continue; }
           }
           try {
+            const lockAt = now();
             const round = await session.turn([selected], async turn => {
               if (turn.recoveryOnly) { stateOf(selected, 'review', 'MARKET_RECOVERY_REQUIRED'); return; }
               const executionScope = Object.freeze({});
@@ -364,7 +368,9 @@ export function createMarketTaskScheduler({ taskStore, coordinator, provider = n
                 if (!allowed(selected) || !validAt(action)) return;
                 if(!marketScheduleGate(fresh,tasks.get(selected).schedule,action.kind,action,now())) {stateOf(selected,'queued');return;}
                 phase = action.kind==='inventory'?'inventory':'preflight'; publish();
+                const preflightAt = now();
                 const preflight = await provider.preflight({ task: fresh, settings, action: structuredClone(action), ledger: turn.inspect(), executionScope }); current();
+                const preflightMs = Math.max(0,now()-preflightAt);
                 if (!allowed(selected)) return;
                 if (await applyError(turn, preflight)) return;
                 if (preflight?.ready !== true) { stateOf(selected, 'paused', 'MARKET_PREFLIGHT_BLOCKED'); return; }
@@ -430,6 +436,7 @@ export function createMarketTaskScheduler({ taskStore, coordinator, provider = n
                   if(!completeMarketRatingRow(prices,fresh)||action.kind==='search'&&(action.maxBuy>prices.buy||action.maxBid>prices.bid)||action.kind==='buy'&&command.coins>prices.buy||action.kind==='bid'&&command.coins>prices.bid||action.kind==='list'&&command.coins!==prices.sell)throw Error('MARKET_RATING_PRICE_UNAVAILABLE');
                 }
                 phase = action.kind; publish();
+                const intentAt = now();
                 if (action.kind === 'search') await turn.checkpoint(state => reserveMarketSearch(state, { requestId, now: now(), settings, random, externalGate: Boolean(traffic) }));
                 else {
                   const funds = {
@@ -443,6 +450,7 @@ export function createMarketTaskScheduler({ taskStore, coordinator, provider = n
                   if (['buy','bid'].includes(command.kind)) reserveMarketWrite(turn.inspect(), command, funds);
                   await turn.checkpoint(state => reserveMarketWrite(state, command, funds));
                 }
+                const timings = { executionLockMs: Math.max(0,preflightAt-lockAt), preflightMs, intentPersistMs: Math.max(0,now()-intentAt) };
                 // This is the final synchronous boundary before invoking send.
                 // Cancelling during GM persistence is a definite no-send.
                 if (!allowed(selected) || !validAt(action)) {
@@ -481,11 +489,13 @@ export function createMarketTaskScheduler({ taskStore, coordinator, provider = n
                   if (!allowed(selected)) throw Error('MARKET_USER_STOP');
                   clockBoundary(row);
                 };
-                try { response = await provider.send({ action: structuredClone(action), requestId, beforeDispatch, beforeRequest, executionScope }); }
-                catch (error) { boundaryFailure = safeReason(error);trafficRetryAt=error.retryAt;response = { status: 'unknown', receipt: null, code: codeOf(error) }; }
+                try { response = await provider.send({ action: structuredClone(action), requestId, beforeDispatch, beforeRequest, executionScope, timings }); }
+                catch (error) { boundaryFailure = safeReason(error);trafficRetryAt=error.retryAt;
+                  response = { status:'unknown',receipt:null, ...(['buy','bid'].includes(action.kind)
+                    ? marketTaskBuyError(error) : {code:codeOf(error)}) }; }
                 if (guarded && !dispatched) {
                   response = { ...response, sent: false, status: 'rejected', receipt: null };
-                  if(boundaryFailure==='MARKET_SEARCH_HIT_CHANGED'){provider.discardOffers?.(selected);}
+                  if(['MARKET_SEARCH_HIT_CHANGED','MARKET_SEARCH_SNAPSHOT_UNAVAILABLE'].includes(boundaryFailure)){provider.discardOffers?.(selected);}
                   if (allowed(selected)) stateOf(selected, boundaryFailure==='MARKET_SEARCH_HIT_CHANGED'||boundaryFailure==='MARKET_CLUB_VERSION_OWNED'?'queued':boundaryFailure==='MARKET_TRAFFIC_WAIT'?'waiting':boundaryFailure==='MARKET_SCHEDULE_WINDOW_CLOSED'?'queued':'paused', boundaryFailure ?? 'MARKET_NOT_SENT',boundaryFailure==='MARKET_TRAFFIC_WAIT'?Math.max(now()+1000,trafficRetryAt??0):0);
                 }
                 current();
@@ -496,6 +506,12 @@ export function createMarketTaskScheduler({ taskStore, coordinator, provider = n
                   const status = ['confirmed', 'rejected'].includes(response?.status) ? response.status : 'unknown';
                   await turn.checkpoint(state => settleMarketWrite(state, requestId, { status, receipt: response?.receipt ?? null,
                     ...(response?.acknowledged === true ? { acknowledged: true } : {}) }));
+                  if (['buy','bid'].includes(action.kind)) {
+                    const row = tasks.get(selected);
+                    row.lastPurchase = { kind: action.kind, status: !dispatched && guarded ? 'not-sent' : status,
+                      category: response?.category ?? null, errorCode: codeOf(response) };
+                    if (dispatched && status === 'rejected') row.purchaseFailures = (row.purchaseFailures ?? 0) + 1;
+                  }
                 }
                 if(task.schedule&&action.kind==='move'&&response?.status==='confirmed'&&preflight.freeSlots===1)await closeBuy(turn,selected);
                 const halted = await applyError(turn, response);
@@ -505,7 +521,7 @@ export function createMarketTaskScheduler({ taskStore, coordinator, provider = n
                   // queue it again in this run; only an explicit start may retry.
                   stateOf(selected, 'paused', action.kind === 'list' ? 'MARKET_LIST_REJECTED' : 'MARKET_MOVE_REJECTED');
                 }
-                if (!halted && ['insufficient-funds','destination-full'].includes(response?.category)) {
+                if (!halted && response?.traderResponse !== true && ['insufficient-funds','destination-full'].includes(response?.category)) {
                   stateOf(selected, 'paused', response.category === 'insufficient-funds' ? 'MARKET_INSUFFICIENT_FUNDS' : 'MARKET_DESTINATION_FULL');
                 }
                 if (!halted && (response?.status === 'unknown' || action.kind === 'search' && response?.sent !== true && allowed(selected) && !['MARKET_SCHEDULE_WINDOW_CLOSED','MARKET_TRAFFIC_WAIT','MARKET_CLUB_VERSION_OWNED'].includes(boundaryFailure))) {
@@ -535,7 +551,16 @@ export function createMarketTaskScheduler({ taskStore, coordinator, provider = n
                 action=structuredClone(hit);
                 }
               }); } catch (error) {
-                if(error.message==='MARKET_SEARCH_HIT_CHANGED'){provider.discardOffers?.(selected);stateOf(selected,'queued');return;}
+                if(error.message==='MARKET_SEARCH_SNAPSHOT_UNAVAILABLE'){
+                  provider.discardOffers?.(selected);
+                  if(allowed(selected))stateOf(selected,'paused',error.message);
+                  return;
+                }
+                if(error.message==='MARKET_SEARCH_HIT_CHANGED'){
+                  provider.discardOffers?.(selected);
+                  if(allowed(selected))stateOf(selected,'queued','MARKET_SEARCH_HIT_CHANGED');
+                  return;
+                }
                 if (await applyError(turn, error)) return;
                 if (allowed(selected) && action.kind === 'buy' && provider.finishPurchaseBatch?.({ task, ledger: turn.inspect(), reason: error.message })) {
                   if (error.message === 'MARKET_TRANSFER_FULL' && task.schedule) await closeBuy(turn, selected);

@@ -18,7 +18,9 @@ export function marketTaskNativeRuntime(root, requestRoot = root) {
     catch(error) { permit.onBlocked?.(error); throw error; }
     if(boundary!==permit)throw Error('MARKET_NOT_SENT');
     permit.beforeDispatch(args[0]);mark();
-    const result = service[name](...args);
+    let result;
+    try { result = service[name](...args); }
+    finally { permit.afterDispatch?.(); }
     const receive = value => { permit.onResponse(value); return value; };
     if (typeof result?.then === 'function') return result.then(receive);
     if (typeof result?.observe !== 'function') return receive(result);
@@ -27,7 +29,7 @@ export function marketTaskNativeRuntime(root, requestRoot = root) {
     } }));};
     if(!fc27MarketTraffic(requestRoot))return invoke();
     return runFc27MarketRequest(requestRoot,name==='searchTransferMarket'?'search':name==='bid'?'buy':name,()=>{if(boundary!==permit)throw Error('MARKET_NOT_SENT');},
-      mark=>observeFc27TrafficResult(invoke(mark)),{wait:false,exactDispatch:true,rawErrors:true,taskBuyResponse:name==='bid',taskListing:name==='list',taskListingMove:name==='move'&&permit.listingMove===true}).catch(error=>{permit.onBlocked?.(error);throw error;});
+      mark=>observeFc27TrafficResult(invoke(mark)),{wait:false,exactDispatch:true,rawErrors:true,taskTraderBuyResponse:name==='bid',taskListing:name==='list',taskListingMove:name==='move'&&permit.listingMove===true}).catch(error=>{permit.onBlocked?.(error);throw error;});
   }]));
   const runtime = wrap(root, { services: wrap(root.services, { Item: wrap(service, methods) }) });
   return { runtime, async dispatch(permit, operation) {
