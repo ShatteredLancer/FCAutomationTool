@@ -1,5 +1,7 @@
 # FC Automation Tool
 
+27.0.145 新增一键日常和本轮奖励开包时机选择。积分 SBC 核对后仍无法定位旧购卡时，可隔离旧记录，再按最新积分与库存生成方案。[版本说明](docs/releases/27.0.145.md)
+
 27.0.144 市场交易：减少搜索命中到首笔购买的等待，正确识别竞购失败，在任务列表显示最近一次购买或出价结果。[版本说明](docs/releases/27.0.144.md)
 
 27.0.143 修复 Gallery 集合超过 256 时首页计分无法稳定完成的问题。[版本说明](docs/releases/27.0.143.md)
@@ -44,7 +46,7 @@
 
 **FC27 按正式版本持续开发。** 已发布的 `27.0.0` 资产保持只读且不可覆盖；当前源码版本的能力由生产 manifest 和真实验证记录决定，不再被 27.0.0 的历史发布许可锁定。未完成或待实测的能力会明确标注。
 
-当前 main：**27.0.144**。Puzzle 在国籍上限/同俱乐部最低人数/多联赛同时出现时纠正候选方向；尚未找到可行方案的联合搜索分段扩至 5 万→10 万→20 万，保留阶段进度和取消，锁卡/主阵容与交易保护不变，见 [27.0.100](docs/releases/27.0.100.md)。审核一次后，每 60 秒按原清单重查未买到的卡，至原报价到期；零采购明确显示原因，补足逐卡搜索诊断，不抬价、不自动续期，见 [27.0.99](docs/releases/27.0.99.md)。新增显式 X 帖子导入与 EVO 消息仓：逐卡核价、审核纳入总预算、先持有到固定目标再上架；六小时复核，停止/离页/重载取消监测。另修正有可靠缓存证据的 304 前置读取，不用 304 冒充交易回执，见 [27.0.98](docs/releases/27.0.98.md)。交易台分为投资与执行、候选与线索、观察笔记、设置；生成整批清单时对过期候选最多重新分析一次。严格未发送的旧计划可归档后另审新方案，未决买卖仍保护；只读恢复不再空读清除原因。见 [27.0.97](docs/releases/27.0.97.md)。新增整批投资方案与独立真实交易入口：本轮上限预填 20,000、可调，列出球员、数量、买入硬上限、卖出目标和情景税后收益；可移除候选。审核并明确确认后才买入、转入转会列表并上架；首版最多六个版本各一张，不要求花满，未成交不计盈利、不自动追涨/降价/重挂。X 采集器支持隐藏后台启动、状态与停止，仍只按需采集。旧观察笔记与 Gallery/Puzzle/Streamlined 主流程保持独立。详见 [27.0.95 用法及验证边界](docs/releases/27.0.95.md)、[投资方案合同](docs/TRADING_INVESTMENT_PLAN_ZH.md)和[后台管理](docs/TRADING_INTEL_BACKGROUND_ZH.md)。
+当前 main：**27.0.145**。Puzzle 在国籍上限/同俱乐部最低人数/多联赛同时出现时纠正候选方向；尚未找到可行方案的联合搜索分段扩至 5 万→10 万→20 万，保留阶段进度和取消，锁卡/主阵容与交易保护不变，见 [27.0.100](docs/releases/27.0.100.md)。审核一次后，每 60 秒按原清单重查未买到的卡，至原报价到期；零采购明确显示原因，补足逐卡搜索诊断，不抬价、不自动续期，见 [27.0.99](docs/releases/27.0.99.md)。新增显式 X 帖子导入与 EVO 消息仓：逐卡核价、审核纳入总预算、先持有到固定目标再上架；六小时复核，停止/离页/重载取消监测。另修正有可靠缓存证据的 304 前置读取，不用 304 冒充交易回执，见 [27.0.98](docs/releases/27.0.98.md)。交易台分为投资与执行、候选与线索、观察笔记、设置；生成整批清单时对过期候选最多重新分析一次。严格未发送的旧计划可归档后另审新方案，未决买卖仍保护；只读恢复不再空读清除原因。见 [27.0.97](docs/releases/27.0.97.md)。新增整批投资方案与独立真实交易入口：本轮上限预填 20,000、可调，列出球员、数量、买入硬上限、卖出目标和情景税后收益；可移除候选。审核并明确确认后才买入、转入转会列表并上架；首版最多六个版本各一张，不要求花满，未成交不计盈利、不自动追涨/降价/重挂。X 采集器支持隐藏后台启动、状态与停止，仍只按需采集。旧观察笔记与 Gallery/Puzzle/Streamlined 主流程保持独立。详见 [27.0.95 用法及验证边界](docs/releases/27.0.95.md)、[投资方案合同](docs/TRADING_INVESTMENT_PLAN_ZH.md)和[后台管理](docs/TRADING_INTEL_BACKGROUND_ZH.md)。
 
 [![Verify](https://github.com/ShatteredLancer/FCAutomationTool/actions/workflows/verify.yml/badge.svg)](https://github.com/ShatteredLancer/FCAutomationTool/actions/workflows/verify.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -76,7 +78,7 @@ FC27 只读首版：
 
 <https://github.com/ShatteredLancer/FCAutomationTool/releases/download/v0.8.60/DailyLoopRunner.user.js>
 
-For current main, install [FCAutomationTool 27.0.144](https://raw.githubusercontent.com/ShatteredLancer/FCAutomationTool/refs/heads/main/FCAutomationTool.user.js). It retains the FC27 installation identity and GM storage, without migrating FC26 Runner/Acceptance journals or approvals. Disable old Runner, Preview, Acceptance and Hot Reload scripts; keep FSU Local **26.09.12**. See [development notes](docs/DEVELOPMENT.md) for installation verification. FSU remains independent. A main update is not a new GitHub Release; `releases/latest` can remain on an older tag.
+For current main, install [FCAutomationTool 27.0.145](https://raw.githubusercontent.com/ShatteredLancer/FCAutomationTool/refs/heads/main/FCAutomationTool.user.js). It retains the FC27 installation identity and GM storage, without migrating FC26 Runner/Acceptance journals or approvals. Disable old Runner, Preview, Acceptance and Hot Reload scripts; keep FSU Local **26.09.12**. See [development notes](docs/DEVELOPMENT.md) for installation verification. FSU remains independent. A main update is not a new GitHub Release; `releases/latest` can remain on an older tag.
 
 Tampermonkey 首次显示权限确认时，检查脚本来源、版本和网络域名后再安装。旧的 `FC26 Daily Loop Runner - Validation` 与生产版属于不同脚本；安装生产版前请禁用或删除旧脚本。
 
@@ -173,6 +175,7 @@ ntfy token 保存在 Tampermonkey 的 GM 隔离存储中，不写入 EA 页面 l
 - [Trade Scheduler 设计与实施跟踪](docs/TRADE_SCHEDULER_DESIGN_ZH.md)
 - [Trade Scheduler v2 设计与实施跟踪](docs/TRADE_SCHEDULER_V2_DESIGN_ZH.md)
 - [Trade Scheduler 操作、安全与故障排查](docs/TRADE_SCHEDULER_OPERATIONS_ZH.md)
+- [FC27 一键日常规划与实施追踪](docs/FC27_DAILY_ROUTINE_PLAN_ZH.md)：本轮奖励可选不开包、逐次开包后重算、整轮完成后统一开包。
 - [FSU Local 使用说明](FSU_mod/README.md)
 - [FSU Club Cache 集成](FSU_mod/FSU_CLUB_CACHE_INTEGRATION.md)
 - [重构里程碑](docs/REFACTORING_MILESTONES.md)

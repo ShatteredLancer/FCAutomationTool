@@ -154,7 +154,7 @@ export function readFc27PuzzleChemistry(root, clubLinks) {
 // Result is an aggregate diagnostic, never a transaction handle or EA item entity.
 export async function inspectFc27PuzzlePlan(root, { setId, challengeId, maxRating = DEFAULT_PUZZLE_MAX_RATING,
   catalog: suppliedCatalog = null, layout: suppliedLayout = null, excludedItemIds = [],
-  excludedDefinitionIds = [], expectedClubCount } = {}, onInputs = null) {
+  excludedDefinitionIds = [], expectedClubCount, checkEmpty = false } = {}, onInputs = null) {
   try {
     const context = readFc27Context(root);
     const policy = readFc27PuzzlePolicy(root, maxRating);
@@ -181,7 +181,7 @@ export async function inspectFc27PuzzlePlan(root, { setId, challengeId, maxRatin
     }
     if (!suppliedLayout) await new Promise(resolve => setTimeout(resolve, Math.max(0, 800 - (Date.now() - started))));
     if (!unchanged()) return blocked('FC27_RUNNER_INPUTS_CHANGED');
-    const layout = suppliedLayout ?? await inspectInProgressSquad({ setId, challengeId, includeFormation: true }, root, observed);
+    const layout = suppliedLayout ?? await inspectInProgressSquad({ setId, challengeId, includeFormation: true, checkEmpty }, root, observed);
     if (layout.status !== 'observed') return layout;
     if (layout.setId !== setId || layout.challengeId !== challengeId) return blocked('FC27_PUZZLE_FILL_LAYOUT_UNVERIFIED');
     if (!unchanged()) return blocked('FC27_RUNNER_INPUTS_CHANGED');

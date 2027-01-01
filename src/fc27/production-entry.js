@@ -28,6 +28,10 @@ import { registerFc27MarketTraffic } from '../adapters/ea/fc27-market-traffic.js
 import { createFc27AcceptanceSession } from '../adapters/browser/fc27-acceptance-session.js';
 import { mountFc27AcceptancePanel } from '../adapters/browser/fc27-acceptance-panel.js';
 import { readFc27ChallengeTargets } from '../adapters/ea/fc27-fsu-read.js';
+import { openRoutineCatalog } from '../adapters/ea/fc27-routine-read.js';
+import { previewDailyMaterials, readRoutinePacks, nextDailyMaterials } from '../adapters/ea/fc27-routine-preview.js';
+import { createRoutineStore } from './routine.js';
+import { contextKey } from './prelaunch-contract.js';
 import { mountFc27PuzzleNativeButton } from '../adapters/browser/fc27-puzzle-native-button.js';
 import { readFc27PuzzlePage } from '../adapters/ea/fc27-puzzle-page.js';
 import { readFc27PurchasePageSlots } from '../adapters/ea/fc27-puzzle-page.js';
@@ -85,6 +89,7 @@ import { createFc27StreamlinedExecution } from '../adapters/browser/fc27-streaml
 import { recoverFc27Streamlined } from '../adapters/browser/fc27-streamlined-recovery.js';
 import { maintainFc27PuzzlePurchases } from '../adapters/browser/fc27-puzzle-buy-lifecycle.js';
 import { locateFc27StreamlinedPage, projectFc27StreamlinedChallenge, readFc27StreamlinedInputs, reloadFc27StreamlinedInventory } from '../adapters/ea/fc27-streamlined-read.js';
+import { createFc27StreamlinedProgressReader } from '../adapters/ea/fc27-streamlined-progress.js';
 import { readFc27StreamlinedTransferClubConflicts, refreshFc27StreamlinedTransfer } from '../adapters/ea/fc27-streamlined-transfer-read.js';
 
 // A new Tampermonkey identity: no legacy or Acceptance storage migration.
@@ -422,10 +427,25 @@ const foregroundPurchaseProgress = {
     fallbackPurchaseProgress?.remove?.(); fallbackPurchaseProgress = null;
   },
 };
+const dailyStore = createRoutineStore({ get: GM_getValue, set: GM_setValue, locks: unsafeWindow.navigator.locks,
+  scope: () => contextKey(readFc27Context(unsafeWindow), 'daily') });
 const acceptancePanel = safeBoot('acceptance-panel', () => mountFc27AcceptancePanel({ document: unsafeWindow.document,
   hostId: 'fcat-fc27-production', title: `FC Automation Tool ${__FCAT_VERSION__}`, version: __FCAT_VERSION__,
   liveEnabled: dependencies.liveEnabled,
   galleryCatalog,
+  routine: {
+    store: dailyStore,
+    submit: dependencies.liveEnabled ? options => current().submitRoutine(options) : null,
+    openReward: dependencies.liveEnabled ? options => current().openRoutineReward(options) : null,
+    replan: options => nextDailyMaterials(unsafeWindow,options,{get:GM_getValue,prices:publicPrices}),
+    inspectRecovery: () => current().inspectRecovery(),
+    resolveRecovery: () => current().resolveRecovery(true),
+    catalog: check => openRoutineCatalog(unsafeWindow, check),
+    packs: check => readRoutinePacks(unsafeWindow, check),
+    preview: options => previewDailyMaterials(unsafeWindow, options, { get: GM_getValue, prices: publicPrices,
+      puzzleMarket: (input, limits) => current().estimateRoutineMarket(input, limits),
+      market: createFc27StreamlinedMarket(unsafeWindow, { catalog: streamlinedCatalog, prices: publicPrices, diagnosticLog }) }),
+  },
   galleryAccountScope: galleryProgress.scope,
   gallerySync,
   galleryAssets,
@@ -532,6 +552,7 @@ const streamlinedSession = createFc27StreamlinedSession({
   refreshTransfer: check => refreshFc27StreamlinedTransfer(unsafeWindow, check),
   readTransferClubConflicts: (ids, check, onProgress) => readFc27StreamlinedTransferClubConflicts(unsafeWindow, ids, check, { onProgress }),
   reloadInventory: check => reloadFc27StreamlinedInventory(unsafeWindow, check),
+  readProgressForReplan: (challenge, stopped) => createFc27StreamlinedProgressReader(unsafeWindow).read(challenge, { stopped }),
   readClubForReplan: async (assertCurrent, onProgress) => {
     const inventory = createFc27GalleryListingInventory(unsafeWindow, { assertCurrent });
     await inventory.scanPlayers({ onProgress });

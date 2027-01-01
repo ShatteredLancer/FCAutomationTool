@@ -13,7 +13,7 @@ import { galleryPurchasePendingKey } from '../../gallery/purchase-session.js';
 import { assertGalleryRelistSettled } from '../../gallery/relist-recovery.js';
 import { createStreamlinedPurchaseJournal, verifyStreamlinedPurchasedItem, streamlinedPurchaseNeedsRecovery,
   streamlinedPurchaseAudit, canRetireStreamlinedPurchase, canRestartStreamlinedPurchase,
-  canCancelStreamlinedPurchase } from '../../streamlined/purchase-journal.js';
+  canCancelStreamlinedPurchase, canIsolateStreamlinedPurchase } from '../../streamlined/purchase-journal.js';
 import { createFc27StreamlinedProgressReader } from '../ea/fc27-streamlined-progress.js';
 import { createFc27StreamlinedPurchaseAdapter } from '../ea/fc27-streamlined-purchase.js';
 import { createStreamlinedProcurement } from '../../streamlined/procurement.js';
@@ -74,7 +74,7 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
   const cancellationTarget = (saved, challenge) => saved.challenge.id === challenge.id
     && saved.challenge.setId === challenge.setId && saved.challenge.targetScore === challenge.targetScore;
   const cancellationActions = {
-    async inspectCancellation(challenge) {
+    async inspectCancellation(challenge, failedLookup = null) {
       cancellation = null;
       const epoch = cancelEpoch;
       const saved = await marketJournal.read(context);
@@ -112,6 +112,20 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
       if (retired) return retired === 'user-replanned' && challenge.submittedScore < saved.submittedScore
         ? preview('FC27_STREAMLINED_PROGRESS_CHANGED') : null;
       if (saved.contribution) return preview('FC27_STREAMLINED_HISTORY_CONTRIBUTION_PENDING');
+      if (failedLookup && same(saved, failedLookup.record)) {
+        const lookup = failedLookup.missingPurchase;
+        // A previous, finished SBC can occupy the shared inner slot. Never
+        // include it in this archive; unresolved batches remain a hard stop.
+        const own = current && cancellationTarget(current.plan, challenge) ? current : null;
+        if ((!current || own || !hasStreamlinedRemainder(current)) && canIsolateStreamlinedPurchase(saved, own, lookup)) {
+          await materializationJournal.assertSettled();
+          await assertStreamlinedOtherTransactions(get, context);
+          if (!same(readFc27Context(root), context)) fail('CONTEXT_CHANGED');
+          if (epoch !== cancelEpoch) fail('CANCELLED');
+          cancellation = { saved, current, lookup, own };
+          return { canCancel: true, isolation: { phase: lookup.phase, definitionId: lookup.definitionId } };
+        }
+      }
       if (saved.entries.some(entry => ['buy-pending', 'move-pending', 'bought'].includes(entry.state))) {
         return preview('FC27_STREAMLINED_PURCHASE_RECOVERY_REQUIRED');
       }
@@ -167,10 +181,15 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
           cancellation = null;
           return { status: 'cancelled', reason: 'FC27_STREAMLINED_PLAN_CANCELLED' };
         }
-        if (!saved || await marketJournal.isRetired(saved) || !cancellationTarget(saved, challenge)
-            || !canCancelStreamlinedPurchase(saved, current)) fail('CANCEL_PLAN_CHANGED');
+        if (!saved || await marketJournal.isRetired(saved) || !cancellationTarget(saved, challenge)) fail('CANCEL_PLAN_CHANGED');
         const guarded = createStreamlinedPurchaseJournal({ get, assertHeld: check,
           set: (key, value) => { check(); return set(key, value); } });
+        if (expected.lookup) {
+          await guarded.retire(saved, expected.own, 'user-isolated', expected.lookup);
+          cancellation = null;
+          return { status: 'cancelled', reason: 'FC27_STREAMLINED_PURCHASE_ISOLATED' };
+        }
+        if (!canCancelStreamlinedPurchase(saved, current)) fail('CANCEL_PLAN_CHANGED');
         await guarded.retire(saved, current, 'user-cancelled');
         cancellation = null;
         return { status: 'cancelled', reason: 'FC27_STREAMLINED_PLAN_CANCELLED' };
@@ -222,7 +241,8 @@ export async function createFc27StreamlinedExecution(root, { context, plan = nul
     if (!plan?.route?.groups?.some(group => group.source === 'market')) return null;
     await materializationJournal.assertSettled();
     const contribution = { adapter, journal: persistence.journal };
-    const native = await createPurchaseAdapter(root, { plan, persistence, canWrite, get, set, now, prices, candidateCatalog, contributionAdapter: contribution,
+    const isolatedVersions = await marketJournal.isolatedVersions(context, plan.challenge);
+    const native = await createPurchaseAdapter(root, { plan, persistence, canWrite, get, set, now, prices, candidateCatalog, isolatedVersions, contributionAdapter: contribution,
       onEvent: row => { try { Promise.resolve(diagnosticLog?.record?.({ area: 'streamlined',
         event: row.stage?.startsWith('contribution-') ? 'contribution-transaction' : 'purchase-native',
         phase: row.stage, status: row.status, currentScore: row.currentScore, targetScore: row.targetScore,

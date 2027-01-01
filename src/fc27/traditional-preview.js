@@ -142,7 +142,40 @@ function collectCandidates({ context, challenge, inventory, policy } = {}, totwR
       new Set(candidates.filter(item => qualityOf(item.rating) === level).map(item => item.definitionId)).size])) };
 }
 
-export function previewTraditionalSquad(input = {}) {
+// A partial daily roster is a reservation, not a squad or a permit. A real
+// layout is required independently by the transaction before any save.
+export function reserveDailyTiers({ context, inventory, policy, setId, id, bronze, silver }) {
+  const required = bronze + silver;
+  if (!integer(bronze,0,11) || !integer(silver,0,11) || !integer(required,1,11)) return stop('UNSUPPORTED_REQUIREMENT');
+  const pool = collectSafeTraditionalCandidates({ context, inventory, policy, challenge:{
+    schema:1, context, mechanism:'traditional', requirementsOperation:'AND', completed:false, setId, id,
+    slotCount:required, brickIndices:[], requirements:[{kind:'player-count',count:required}]
+  } });
+  if (pool.status !== 'candidates') return pool;
+  const selected = [], seen = new Set();
+  // Prefer untradeables; preserve low rating / stable ID order within each group.
+  for (const item of pool.candidates.sort((a,b)=>Number(a.tradeable)-Number(b.tradeable))) {
+    if (item.pile !== 'club' || item.state !== 'free' || ![0,1].includes(item.rarity) || seen.has(item.definitionId)) continue;
+    if (item.rating < 65 && bronze) bronze--;
+    else if (item.rating >= 65 && item.rating < 75 && silver) silver--;
+    else continue;
+    seen.add(item.definitionId);
+    selected.push(item);
+    if (selected.length === required) return { status:'reserved', selected };
+  }
+  return { ...stop('SAFE_MATERIAL_SHORTAGE'), missing:{bronze,silver} };
+}
+
+export function previewTraditionalSquad(input = {}, { daily = false } = {}) {
+  const { challenge: requested } = input;
+  const rule = requested?.requirements?.[1];
+  if (daily && rule?.kind === 'daily-tiers' && requested.requirements.length === 2) {
+    if (rule.bronze + rule.silver !== requested.requirements[0]?.count) return stop('UNSUPPORTED_REQUIREMENT');
+    const reserve = reserveDailyTiers({...input, setId:requested.setId, id:requested.id, bronze:rule.bronze, silver:rule.silver});
+    if (reserve.status !== 'reserved') return reserve;
+    input = { ...input, challenge:{...requested, requirements:requested.requirements.slice(0,1)},
+      inventory:{...input.inventory,items:reserve.selected} };
+  }
   const pool = collectSafeTraditionalCandidates(input);
   if (pool.status !== 'candidates') return pool;
   const { candidates, required, minRating, maxRating, excluded, excludedByReason } = pool;

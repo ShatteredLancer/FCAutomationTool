@@ -85,11 +85,11 @@ export function projectFc27Submission(reply, target) {
   return { status: 'unknown', ...target, code: Number.isInteger(status) ? status : null, warnings };
 }
 
-export async function createFc27TraditionalProvider(root, { canWrite = () => false } = {}) {
+export async function createFc27TraditionalProvider(root, { canWrite = () => false, daily = false, current, checkDaily } = {}) {
   const context = readFc27Context(root);
   const runtime = await verifyFc27Methods(root, FC27_SBC_EXECUTION_METHODS);
   const cacheRuntime = await verifyFc27Methods(root, FC27_SBC_CACHE_METHODS);
-  const transport = await createFc27TransactionTransport(root, { canWrite });
+  const transport = await createFc27TransactionTransport(root, { canWrite, dailyStart:daily });
   const club = await createFc27ClubReadTransport(root);
   const dao = at(root, 'services.SBC.sbcDAO');
   const functions = Object.fromEntries(FC27_SBC_EXECUTION_METHODS.map(([path]) => {
@@ -233,15 +233,20 @@ export async function createFc27TraditionalProvider(root, { canWrite = () => fal
   const readInputs = async plan => {
     assert();
     const maxRating = plan.policy?.maxRating ?? plan.maxRating ?? 74;
-    const readPolicy = /^puzzle-/.test(plan?.kind ?? '') ? readFc27PuzzlePolicy : readFc27RunnerPolicy;
+    const readPolicy = daily || /^puzzle-/.test(plan?.kind ?? '') ? readFc27PuzzlePolicy : readFc27RunnerPolicy;
     const before = readPolicy(root, maxRating);
-    const result = await readFc27SbcContract(root, { setId: plan.set?.id ?? plan.setId });
+    const result = await readFc27SbcContract(root, { setId: plan.set?.id ?? plan.setId, daily, current });
     assert();
+    if (daily && result.status !== 'observed' && ['FC27_REQUIREMENT_UNSUPPORTED','FC27_DAILY_CUSTOM_LAYOUT','FC27_DAILY_SLOT_MISMATCH',
+      'FC27_CHALLENGE_UNVERIFIED','FC27_REQUIREMENTS_UNVERIFIED','FC27_DAILY_SET_CHANGED'].includes(result.reason))
+      return fail(result.reason);
     if (result.status !== 'observed' || !result.methods.saveChallenge || !result.methods.submitChallenge) return fail('FC27_PROVIDER_CONTRACT_UNVERIFIED');
     const unassignedClear = await unassigned();
     const policy = readPolicy(root, maxRating);
     if (!same(before, policy)) return fail('FC27_ATTEMPT_INPUTS_CHANGED');
-    return { contract: result.contract, policy, unassignedClear };
+    const input = { contract: result.contract, policy, unassignedClear, ...(daily ? { observed: result.observed } : {}) };
+    if (daily && checkDaily) checkDaily(input, result.catalogue);
+    return input;
   };
   const targetOf = plan => ({ setId: plan.set.id, challengeId: plan.challenge.id });
   const observeRecovery = async record => {
@@ -265,6 +270,16 @@ export async function createFc27TraditionalProvider(root, { canWrite = () => fal
   };
   return Object.freeze({
     capabilities: Object.freeze({ verified: true, submitWithoutSave: true, liveAcceptanceVerified: false }),
+    async startDaily(challengeId) {
+      assert();
+      if (!daily || !identity(challengeId) || canWrite() !== true || !await unassigned()) return fail('FC27_DAILY_START_BLOCKED');
+      // Same path as loadChallenge(id,false), without queued retries. The
+      // response is never used to authorize a save: read the new state via GET.
+      const reply = await transport.request('start-daily',{challengeId});
+      assert();
+      if (ownData(reply,'success') !== true || ownData(reply,'status') !== 200 ||
+          !ownData(ownData(reply,'response'),'squad')) return fail('FC27_DAILY_START_UNCONFIRMED');
+    },
     async saveConceptDraft(plan, beforeWrite, beforeDispatch, { previousSlots = null, replaceBaseline = null } = {}) {
       assert();
       if (canWrite() !== true || plan?.kind !== 'puzzle-concept-draft' || plan.status !== 'prepared'
@@ -387,7 +402,7 @@ export async function createFc27TraditionalProvider(root, { canWrite = () => fal
       if (plan.kind === 'puzzle-fill') assertFc27PuzzleLayout(plan, projectFc27PuzzleLayout(root, loaded,
         { setId: plan.challenge.setId, challengeId: plan.challenge.id }));
       if (!Array.isArray(slots) || slots.length < 11 || slots.length > 32
-          || !same(ownData(loaded, 'simpleBrickIndices'), ['puzzle-fill', 'puzzle-fill-recovery'].includes(plan.kind)
+          || !same(ownData(loaded, 'simpleBrickIndices'), daily || ['puzzle-fill', 'puzzle-fill-recovery'].includes(plan.kind)
             ? plan.challenge.brickIndices : []) || !same(ownData(loaded, 'customBrickIndices'), [])) {
         return fail('FC27_SQUAD_STATE_UNVERIFIED');
       }
@@ -402,13 +417,13 @@ export async function createFc27TraditionalProvider(root, { canWrite = () => fal
     async readRewardBaseline(plan) { return { context, fresh: true, packId: plan.rewards[0].value, count: await rewardCount(plan.rewards[0]) }; },
     async save(plan, beforeWrite = null, beforeDispatch = null, { replaceBaseline = null } = {}) {
       assert();
-      if (canWrite() !== true || plan.kind !== 'puzzle-fill' && plan.challenge.brickIndices.length) return fail('FC27_SAVE_INPUT_UNVERIFIED');
+      if (canWrite() !== true || !daily && plan.kind !== 'puzzle-fill' && plan.challenge.brickIndices.length) return fail('FC27_SAVE_INPUT_UNVERIFIED');
       const loaded = ownData(await readDao('loadChallenge', [plan.challenge.id, true]), 'squad');
       const slots = ownData(loaded, '_players');
       if (plan.kind === 'puzzle-fill') assertFc27PuzzleLayout(plan, projectFc27PuzzleLayout(root, loaded,
         { setId: plan.challenge.setId, challengeId: plan.challenge.id }));
       if (!Array.isArray(slots) || slots.length < 11 || slots.length > 32
-          || !same(ownData(loaded, 'simpleBrickIndices'), plan.kind === 'puzzle-fill' ? plan.challenge.brickIndices : [])
+          || !same(ownData(loaded, 'simpleBrickIndices'), daily || plan.kind === 'puzzle-fill' ? plan.challenge.brickIndices : [])
           || !same(ownData(loaded, 'customBrickIndices'), [])) {
         return fail('FC27_SAVE_INPUT_UNVERIFIED');
       }
@@ -424,12 +439,12 @@ export async function createFc27TraditionalProvider(root, { canWrite = () => fal
             || !playable && (selected || ![0, -1].includes(emptyId))) {
           return fail('FC27_SAVE_INPUT_UNVERIFIED');
         }
-        if (plan.kind === 'puzzle-fill' && replaceBaseline === null && ![0, -1].includes(emptyId)) return fail('FC27_PUZZLE_EXISTING_SQUAD_BLOCKED');
+        if ((daily || plan.kind === 'puzzle-fill') && replaceBaseline === null && ![0, -1].includes(emptyId)) return fail('FC27_PUZZLE_EXISTING_SQUAD_BLOCKED');
         return { index, itemData: { id: selected?.id ?? emptyId, dream: false } };
       });
       if (typeof beforeWrite === 'function' && beforeWrite() !== true) return fail('FC27_PUZZLE_FILL_INPUTS_CHANGED');
       const reply = await transport.request('save', { challengeId: plan.challenge.id,
-        players, simpleBrickIndices: plan.kind === 'puzzle-fill' ? plan.challenge.brickIndices : [] }, beforeDispatch);
+        players, simpleBrickIndices: daily || plan.kind === 'puzzle-fill' ? plan.challenge.brickIndices : [] }, beforeDispatch);
       assert();
       return { ...targetOf(plan), status: ownData(reply, 'success') === true && ownData(reply, 'status') === 200 ? 'confirmed' : 'unknown' };
     },
@@ -441,9 +456,9 @@ export async function createFc27TraditionalProvider(root, { canWrite = () => fal
       if (plan.kind === 'puzzle-fill') assertFc27PuzzleLayout(plan, projectFc27PuzzleLayout(root, squad,
         { setId: plan.challenge.setId, challengeId: plan.challenge.id }));
       if (!Array.isArray(slots) || slots.length < 11 || slots.length > 32
-          || !same(ownData(squad, 'simpleBrickIndices'), ['puzzle-fill', 'puzzle-fill-recovery'].includes(plan.kind)
+          || !same(ownData(squad, 'simpleBrickIndices'), daily || ['puzzle-fill', 'puzzle-fill-recovery'].includes(plan.kind)
             ? plan.challenge.brickIndices : []) || !same(ownData(squad, 'customBrickIndices'), [])
-          || !['puzzle-fill', 'puzzle-fill-recovery'].includes(plan.kind) && plan.challenge.brickIndices.length) return fail('FC27_SAVED_SQUAD_UNVERIFIED');
+          || !daily && !['puzzle-fill', 'puzzle-fill-recovery'].includes(plan.kind) && plan.challenge.brickIndices.length) return fail('FC27_SAVED_SQUAD_UNVERIFIED');
       const items = [], projectProtection = protectionFor(plan);
       for (let index = 0; index < slots.length; index++) {
         if (ownData(slots[index], 'index') !== index) return fail('FC27_SAVED_SQUAD_UNVERIFIED');

@@ -201,7 +201,9 @@ export function createFcatDiagnosticLog({ gmGetValue, gmSetValue, key = 'fcat-fc
       }
       if (entry.area === 'gallery' && ['purchase-result', 'listing-result'].includes(entry.event)
           || entry.area === 'puzzle' && entry.event === 'solve-result'
-          || entry.area === 'streamlined' && entry.event === 'contribution-transaction' && entry.reason
+          || entry.area === 'streamlined' && (entry.event === 'contribution-transaction' && entry.reason
+            || entry.event === 'recovery' && entry.mismatch === 'purchase-location'
+            || entry.event === 'purchase-recovery-state' && entry.reason === 'FC27_STREAMLINED_PURCHASE_ISOLATED')
           || entry.area === 'trading' && (['execution-result','execution-offer','plan-result'].includes(entry.event)
             ||entry.event==='execution-state'&&['paused','recovery-required'].includes(entry.status))) {
         transactionResults = [...transactionResults, entry].slice(-MAX_TRANSACTION_RESULTS);

@@ -4,7 +4,7 @@ import { purchaseDialogMarkup, purchaseDialogStyles } from './fc27-purchase-dial
 // FCAT module layout. Gallery loads its public catalogue lazily when selected.
 export const FC27_WORKBENCH_TABS = Object.freeze([
   ['sbc', 'SBC 解题'], ['gallery', 'Gallery'],
-  ['trading', '市场交易'], ['inventory', '库存'], ['routine', 'Routine'],
+  ['trading', '市场交易'], ['inventory', '库存'], ['routine', '一键日常'],
   ['rolling', '滚卡'], ['activity', '活动记录'], ['settings', '设置'],
 ]);
 
@@ -106,7 +106,7 @@ export function fc27WorkbenchMarkup({ installationChecks = false } = {}) {
       </section>
       ${planned('trading', 'TRADING', '定时买入与售出', [['定时任务', '按指定时间或周期执行购买、挂牌和重新挂牌。'], ['执行条件', '为任务设置价格范围、预算、有效期及停止条件。']])}
       ${planned('inventory', 'INVENTORY', '库存与材料管理', [['库存视图', '统一查看 Club、Storage、重复卡与可用材料。'], ['整理与保护', '规划库存整理，查看选材限制、锁卡及保护冲突。']])}
-      ${planned('routine', 'ROUTINE', '日常任务编排', [['任务组合', '将每日操作组织为可复用的有限步骤。'], ['进度与续跑', '查看完成情况，从已确认的中断位置继续。']])}
+      <section id="page-routine" role="tabpanel" aria-labelledby="tab-routine" tabindex="0" hidden><h2>一键日常</h2><p>日常服务未接入</p></section>
       ${planned('rolling', 'ROLLING', '连续 SBC 循环', [['FC27 循环', '在适合重复制作的 SBC 和 FC27 合同就绪后接入。'], ['当前优先级', '优先完善解题、Gallery 与交易。旧 FC26 的 Rolling、Swap 和预测逻辑不会直接启用。']], '暂缓开发')}
       <section id="page-activity" role="tabpanel" aria-labelledby="tab-activity" tabindex="0" hidden>
         <div class="section-heading"><div><p class="eyebrow">ACTIVITY</p><h2>操作记录与恢复</h2></div><span class="badge">基础恢复检查</span></div>

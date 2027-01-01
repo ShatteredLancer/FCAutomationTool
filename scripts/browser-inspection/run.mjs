@@ -175,6 +175,9 @@ if (help) {
       await exerciseTradingDesk(context,out);
       const {exerciseTradingTasks}=await import('./trading-tasks-smoke.mjs');
       await exerciseTradingTasks(context,out);
+      const { inspectRoutine } = await import('./routine-smoke.mjs');
+      const dailyPage = await context.newPage();
+      try { await inspectRoutine(dailyPage); } finally { await dailyPage.close(); }
     } else if (agent) {
       terminal = createInterface({ input: process.stdin, output: process.stdout });
       await runAgentSession({ context, terminal, root, withExtensions });

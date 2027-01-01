@@ -5,6 +5,12 @@ import { exerciseStreamlinedExternal } from './streamlined-external-smoke.mjs';
 import { exerciseStreamlinedRejectedWave } from './streamlined-rejected-wave-smoke.mjs';
 import { exerciseStreamlinedDeadline } from './streamlined-deadline-smoke.mjs';
 
+async function recoverPlan(page) {
+  const more = page.locator('[data-more]');
+  if (await more.isVisible() && await more.getAttribute('aria-expanded') === 'false') await more.click();
+  await page.getByRole('button', { name: '核对并恢复', exact: true }).click();
+}
+
 export async function exerciseStreamlined(context) {
   await exerciseStreamlinedDeadline(context);
   const page = await context.newPage();
@@ -169,7 +175,7 @@ export async function exerciseStreamlined(context) {
             : scenario === 'policy-change' ? { status: 'recovery-required', reason: 'FC27_STREAMLINED_POLICY_CHANGED' }
             : { status: 'absent' };
       }, scenario);
-      await page.getByRole('button', { name: '核对并恢复', exact: true }).click();
+      await recoverPlan(page);
       await page.waitForFunction(() => !globalThis.document.getElementById('fcat-streamlined-panel').shadowRoot.querySelector('[data-recover]').disabled);
       assert.equal(await contribute.isVisible(), false);
       assert.equal(await page.locator('[data-contribute]').isDisabled(), true);
@@ -253,7 +259,7 @@ export async function exerciseStreamlined(context) {
         recovery: { name: 'Gold Re-Roll', setId: 9, challengeId: 24, pendingWriteCount: 1, unconsumedPurchaseCount: 2 },
         historyAction: { canArchive: true } };
     });
-    await page.getByRole('button', { name: '核对并恢复', exact: true }).click();
+    await recoverPlan(page);
     const archive = page.getByRole('button', { name: '退出并归档旧任务', exact: true });
     await archive.waitFor({ state: 'visible' });
     assert.match(await page.locator('[data-history-note]').innerText(), /不会把未知请求算作成功.*材料继续隔离/);
@@ -929,6 +935,7 @@ async function exerciseStreamlinedMarket(page) {
     };
     const session = a.createFc27StreamlinedSession({
       inspect: () => ({ context: c.context, challenge: c }), now: () => 100,
+      readProgressForReplan: async challenge => ({ fresh: true, challenge }),
       createCancellation: context => a.createFc27StreamlinedExecution(root, { context, localOnly: true,
         get: async (key, fallback) => saved.get(key) ?? fallback, set: async (key, value) => saved.set(key, structuredClone(value)),
         lockManager: { request: (name, options, task) => task({ name, mode: options.mode }) } }),
@@ -997,6 +1004,8 @@ async function exerciseStreamlinedMarket(page) {
         await journal.write({ ...old, operationId: 'offline-unresolved', entries: old.entries.map((entry, i) =>
           ({ ...entry, state: i ? 'consumed' : 'move-pending', itemId: 9998 + i, tradeId: String(19998 + i) })),
           consumedIds: [9999], fulfilled: old.fulfilled.map(n => n ? n - 1 : n) });
+        execution.recoverPurchase = async () => ({ status: 'recovery-required', reason: 'FC27_STREAMLINED_PURCHASE_RECOVERY_REQUIRED',
+          record: await journal.read(c.context), missingPurchase: { itemId: 9998, definitionId: 101, phase: 'move-pending' } });
       };
       evidence.revise = async () => journal.write(await journal.read(c.context));
       evidence.retirements = async () => (await journal.readRetired(c.context)).map(row => row.reason);
@@ -1045,12 +1054,26 @@ async function exerciseStreamlinedMarket(page) {
   const run = page.locator('[data-contribute]');
   assert.equal(await run.innerText(), '按方案购买并贡献');
   assert.equal(await run.isEnabled(), true);
+  const more = page.locator('[data-more]');
+  assert.deepEqual(await page.locator('footer button:visible').allTextContents(), ['更多操作', '生成方案', '按方案购买并贡献']);
+  await more.click();
+  assert.equal(await page.locator('[data-review-stock]').isVisible(), false);
+  assert.equal(await page.locator('[data-recover]').isVisible(), true);
+  await more.click();
+  assert.equal(await page.locator('[data-recover]').isVisible(), false);
   assert.equal(await page.locator('[data-status]').evaluate(node => !!node.closest('footer')), true,
     'Execution progress stays beside the action buttons, not above a long result list');
   await run.evaluate(button => button.click());
   assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 0);
   await run.click();
   await page.getByText('准备执行：核对方案与恢复记录', { exact: false }).waitFor();
+  const activeFooter = async () => {
+    assert.deepEqual(await page.locator('footer button:visible').allTextContents(), ['停止']);
+    assert.equal(await page.locator('[data-history-note], [data-cancel-note]').evaluateAll(notes =>
+      notes.some(note => note.checkVisibility())), false);
+    assert.ok((await page.locator('footer').boundingBox()).height < 160);
+  };
+  await activeFooter();
   await page.evaluate(() => { globalThis.marketSmoke.now += 2300; });
   await page.waitForFunction(() => globalThis.document.getElementById('fcat-streamlined-panel').shadowRoot
     .querySelector('[data-clock]').textContent.includes('本次耗时 2 秒'));
@@ -1071,6 +1094,7 @@ async function exerciseStreamlinedMarket(page) {
   await page.setViewportSize({ width: 390, height: 700 });
   const narrow = await page.getByRole('dialog').evaluate(node => ({ width: node.clientWidth, scroll: node.scrollWidth }));
   assert.ok(narrow.scroll <= narrow.width + 1, 'Execution footer has no narrow-screen horizontal overflow');
+  await activeFooter();
   await page.screenshot({ path: 'artifacts/fc27-browser/streamlined-execution-progress-mobile.png' });
   await page.setViewportSize({ width: 1280, height: 800 });
   assert.equal(await page.locator('[data-mode]').isDisabled(), true);
@@ -1087,7 +1111,7 @@ async function exerciseStreamlinedMarket(page) {
   assert.equal(await page.locator('[data-purchase-budget]').inputValue(), '1600');
   assert.equal(await page.locator('[data-purchase-budget]').isDisabled(), true);
   assert.match(await page.locator('[data-result]').innerText(), /执行预算已冻结：1,600 金币/);
-  await page.getByRole('button', { name: '核对并恢复', exact: true }).click();
+  await recoverPlan(page);
   await page.waitForFunction(() => !globalThis.document.getElementById('fcat-streamlined-panel').shadowRoot.querySelector('[data-recover]').disabled);
   assert.equal(await run.isEnabled(), true);
   await page.evaluate(() => { globalThis.marketSmoke.mode = 'holdings'; });
@@ -1142,11 +1166,25 @@ async function exerciseStreamlinedMarket(page) {
   assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 5, 'Restoring Solve never dispatches a purchase');
   await page.screenshot({ path: 'artifacts/fc27-browser/streamlined-purchase-resume-desktop.png' });
   await page.setViewportSize({ width: 390, height: 700 });
+  assert.deepEqual(await page.locator('footer button:visible').allTextContents(), ['更多操作', '生成方案', '继续原方案购买并贡献']);
+  assert.equal(await page.locator('footer button:visible').evaluateAll(buttons =>
+    new Set(buttons.map(button => button.getBoundingClientRect().top)).size), 1);
   await page.screenshot({ path: 'artifacts/fc27-browser/streamlined-purchase-resume-mobile.png' });
   const resumeBounds = await page.getByRole('dialog').evaluate(node => ({ width: node.clientWidth, scroll: node.scrollWidth }));
   assert.ok(resumeBounds.scroll <= resumeBounds.width + 1, 'Recovery summary fits narrow screens');
+  await more.click();
+  assert.equal(await page.getByRole('button', { name: '结束并保留预算', exact: true }).isVisible(), true);
+  assert.equal(await page.getByRole('button', { name: '取消当前计划', exact: true }).isVisible(), true);
+  assert.match(await page.locator('[data-history-note]').innerText(), /原剩余预算/);
+  assert.match(await page.locator('[data-cancel-note]').innerText(), /新预算需重新确认/);
+  assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 5);
+  await page.screenshot({ path: 'artifacts/fc27-browser/streamlined-more-mobile.png' });
   await page.setViewportSize({ width: 1280, height: 800 });
+  await page.evaluate(() => { globalThis.marketSmoke.holdPreflight = true; });
   await resume.click();
+  await page.getByText('准备执行：核对方案与恢复记录', { exact: false }).waitFor();
+  await activeFooter();
+  await page.evaluate(() => { globalThis.marketSmoke.holdPreflight = false; globalThis.marketSmoke.preflight(); });
   await page.getByText('目标已达成，奖励状态需另行核对。', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 6, 'Only the trusted continuation click executes');
   assert.equal(await resume.isEnabled(), false);
@@ -1226,13 +1264,14 @@ async function exerciseStreamlinedMarket(page) {
   await cancel.click();
   await page.getByText(/当前计划已取消/).waitFor();
   assert.deepEqual(await page.evaluate(() => globalThis.marketSmoke.retirements()), ['user-replanned', 'user-cancelled']);
-  assert.equal(await cancel.isVisible(), true);
+  assert.equal(await cancel.isVisible(), false, 'No empty draft cancellation after a successful exit');
   assert.equal(await page.locator('[data-result]').innerText(), '');
   assert.equal(await page.locator('[data-contribute]').isVisible(), false);
   await page.getByRole('button', { name: '生成方案', exact: true }).click();
   await confirm.waitFor();
   assert.match(await page.locator('[data-target]').innerText(), /10 \/ 100 · 剩余 90/);
   assert.equal(await page.locator('[data-purchase-budget]').isEnabled(), true);
+  await more.click();
   await cancel.click();
   await page.getByText(/当前计划已取消/).waitFor();
   assert.equal(await page.locator('[data-result]').innerText(), '');
@@ -1247,6 +1286,19 @@ async function exerciseStreamlinedMarket(page) {
   assert.equal(await page.locator('[data-contribute]').isEnabled(), false);
   assert.deepEqual(await page.evaluate(() => globalThis.marketSmoke.retirements()), ['user-replanned', 'user-cancelled']);
   assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 8, 'Cancel and regenerate never execute');
+  await page.getByRole('button', { name: '核对并恢复', exact: true }).click();
+  const isolate = page.getByRole('button', { name: '取消并隔离旧购卡', exact: true });
+  await isolate.waitFor();
+  assert.match(await page.locator('[data-cancel-note]').innerText(), /版本 101，移入结果待确认/);
+  assert.ok(await isolate.evaluate(node => node.getBoundingClientRect().bottom <= node.closest('dialog').getBoundingClientRect().bottom));
+  await isolate.evaluate(node => node.click());
+  assert.deepEqual(await page.evaluate(() => globalThis.marketSmoke.retirements()), ['user-replanned', 'user-cancelled']);
+  await isolate.click();
+  await page.locator('[data-status]').filter({ hasText: '旧购卡已隔离' }).waitFor();
+  assert.deepEqual(await page.evaluate(() => globalThis.marketSmoke.retirements()), ['user-replanned', 'user-cancelled', 'user-isolated']);
+  await page.getByRole('button', { name: '生成方案', exact: true }).click();
+  await confirm.waitFor();
+  assert.equal(await page.evaluate(() => globalThis.marketSmoke.calls), 8, 'Isolation only authorizes a new preview');
   await page.setViewportSize({ width: 1280, height: 800 });
   assert.equal(requests, 0, 'The synthetic market UI must never make network requests');
 }

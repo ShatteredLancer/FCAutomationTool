@@ -42,7 +42,7 @@ export async function verifyFc27Methods(root, definitions, compatibleHashes = {}
 
 // Same endpoints and body as the reviewed DAO, using our own request to disable
 // queue retries. No Service submit (which implicitly saves again), cookies or tokens.
-export async function createFc27TransactionTransport(root, { canWrite = () => false } = {}) {
+export async function createFc27TransactionTransport(root, { canWrite = () => false, dailyStart = false, dailyReward = null } = {}) {
   const context = readFc27Context(root);
   const runtime = await verifyFc27Methods(root, FC27_CLUB_READ_METHODS);
   const Request = ownData(root, 'UTHttpRequest');
@@ -53,6 +53,7 @@ export async function createFc27TransactionTransport(root, { canWrite = () => fa
   let stopped = false;
   let busy = false;
   let last = -Infinity;
+  let dispatchedPack = false;
   const assert = () => {
     runtime();
     if (stopped || JSON.stringify(context) !== JSON.stringify(readFc27Context(root))
@@ -61,9 +62,13 @@ export async function createFc27TransactionTransport(root, { canWrite = () => fa
   async function request(action, target = {}, beforeDispatch = null) {
     if (busy || stopped) return fail('FC27_TRANSACTION_TRANSPORT_BLOCKED');
     const id = target.challengeId;
-    const mutation = action === 'save' || action === 'save-concept' || action === 'save-purchase' || action === 'submit';
-    if (!['unassigned', 'packs', 'save', 'save-concept', 'save-purchase', 'submit'].includes(action)
-        || mutation && (!Number.isSafeInteger(id) || id <= 0 || canWrite() !== true)) return fail('FC27_LIVE_DISABLED');
+    const start = action === 'start-daily' && dailyStart === true && at(root,'HttpRequestMethod.POST') === 'POST';
+    const open = action === 'daily-reward' && !dispatchedPack && at(root,'HttpRequestMethod.POST') === 'POST'
+      && Number.isSafeInteger(dailyReward?.id) && dailyReward.id > 0 && typeof dailyReward.tradable === 'boolean';
+    const mutation = start || open || action === 'save' || action === 'save-concept' || action === 'save-purchase' || action === 'submit';
+    if (!start && !open && !['unassigned', 'packs', 'save', 'save-concept', 'save-purchase', 'submit'].includes(action)
+        || mutation && (dailyReward && !open || !open && (!Number.isSafeInteger(id) || id <= 0) || canWrite() !== true))
+      return fail('FC27_LIVE_DISABLED');
     if (action === 'save' || action === 'save-concept' || action === 'save-purchase') {
       // Only explicitly declared, provider-verified simple bricks may be empty
       // on the pitch. Existing traditional callers still require eleven players.
@@ -103,8 +108,8 @@ export async function createFc27TransactionTransport(root, { canWrite = () => fa
           || req.setRequestBody !== at(root, 'EAHttpRequest.prototype.setRequestBody')
           || req.abort !== at(root, 'EAHttpRequest.prototype.abort')) return fail('FC27_TRANSACTION_RUNTIME_CHANGED');
       req.doRetry = false; req.doReauth = false; req.timeout = 10000;
-      req.requestType = mutation ? 'PUT' : 'GET';
-      const endpoint = `/ut/game/${game}/${action === 'unassigned' ? 'purchased/items'
+      req.requestType = start || open ? 'POST' : mutation ? 'PUT' : 'GET';
+      const endpoint = `/ut/game/${game}/${action === 'unassigned' || open ? 'purchased/items'
         : action === 'packs' ? 'store/purchaseGroup/all' : `sbs/challenge/${id}${['save', 'save-concept', 'save-purchase'].includes(action) ? '/squad' : ''}`}`;
       req.setPath(endpoint);
       const url = new URL(ownData(req, 'url'));
@@ -112,6 +117,9 @@ export async function createFc27TransactionTransport(root, { canWrite = () => fa
           || url.search || url.hash || url.username || url.password) return fail('FC27_TRANSACTION_ENDPOINT_UNVERIFIED');
       if (['save', 'save-concept', 'save-purchase'].includes(action)) req.setRequestBody({ players: target.players.map(player => ({ index: player.index,
         itemData: { id: player.itemData.id, dream: action !== 'save' ? player.itemData.dream === true : false } })) });
+      // Reviewed StoreDAO.openPack → getPack(id, null, tradable). Owned
+      // rewards only: never supply a currency or accept a caller payload.
+      if (open) req.setRequestBody({packId:dailyReward.id, usePreOrder:true, untradeable:!dailyReward.tradable});
       // This DAO argument is always false. Never inherit the account's skip setting.
       if (action === 'submit') { url.searchParams.set('skipUserSquadValidation', 'false'); req.url = url.href; }
       // All network/body/layout preflight has finished. A Puzzle caller now
@@ -146,6 +154,7 @@ export async function createFc27TransactionTransport(root, { canWrite = () => fa
           });
           assert();
           if (mutation && canWrite() !== true) return fail('FC27_LIVE_DISABLED');
+          if (open) dispatchedPack = true;
           req.send();
         } catch { stopped = true; finish(new Error('FC27_TRANSACTION_REQUEST_UNCONFIRMED')); }
       });

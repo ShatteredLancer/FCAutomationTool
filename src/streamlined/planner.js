@@ -25,17 +25,27 @@ export function splitStreamlinedBatches(items, limit) {
 
 // Sparse 0/1 integer cover. Immutable back-links avoid copying complete card
 // lists at every node. Yields inside hot loops keep progress and Stop usable.
-export function* planStreamlinedSteps({ challenge, inventory = [], market = [], eligibility, policy,
+export function* planStreamlinedSteps(input) {
+  return yield* scoreCoverSteps(input, false);
+}
+
+// Detached SBC catalogue entries have no WorkArea VM. They may estimate
+// material cover, but can never produce batches or an executable plan.
+export async function estimateStreamlinedCover(input, options = {}) {
+  return runStreamlinedSteps(scoreCoverSteps(input, true), options);
+}
+
+function* scoreCoverSteps({ challenge, inventory = [], market = [], eligibility, policy,
   objective = 'lowest-value', mode = 'inventory-market', maxNodes = 250000, maxStates = 50000,
   allowPartial = true, now = () => Date.now(), maxMs = 4000, quoteSource = 'futgg', quoteAt = now(),
-  inventoryComplete = false, marketComplete = false } = {}) {
+  inventoryComplete = false, marketComplete = false } = {}, estimateOnly) {
   const blocked = reason => ({ status: 'blocked', reason: `FC27_STREAMLINED_${reason}`, liveExecutionEnabled: false });
   if (challenge?.mechanism !== 'streamlined' || !integer(challenge.remainingScore)
       || !['inventory-first', 'lowest-value', 'lowest-coins', 'fewest-cards'].includes(objective) || !['inventory', 'inventory-market', 'market'].includes(mode)
       || !integer(maxNodes, 1, 5000000) || !integer(maxStates, 1, 100000) || !integer(maxMs, 1, 60000)
       || !integer(quoteAt) || !['futgg', 'futbin'].includes(quoteSource)) return blocked('PLAN_INPUT_INVALID');
   if (!challenge.remainingScore || challenge.status === 'COMPLETED') return { status: 'completed', items: [], batches: [], liveExecutionEnabled: false };
-  if (!integer(challenge.selectionLimit, 1, 1000)) return blocked('BATCH_LIMIT_UNKNOWN');
+  if ((!estimateOnly || objective === 'inventory-first') && !integer(challenge.selectionLimit, 1, 1000)) return blocked('BATCH_LIMIT_UNKNOWN');
   if (objective === 'inventory-first') {
     const result = yield* planStreamlinedRoutesSteps({ challenge, inventory, market, eligibility, policy, objective, mode, quoteSource, quoteAt },
       { maxNodes, maxStates, maxMs, now });
@@ -77,7 +87,10 @@ export function* planStreamlinedSteps({ challenge, inventory = [], market = [], 
     for (const item of order) { seed = append(seed, item); remember(seed); if (seed.score >= target) break; }
   }
   const states = new Map([[0, empty]]);
-  outer: for (const item of candidates) {
+  // The first seed includes every eligible item if it cannot reach the
+  // target. Searching subsets cannot improve that maximum available score.
+  const shortEstimate = estimateOnly && !best;
+  outer: for (const item of shortEstimate ? [] : candidates) {
     const before = [...states.values()];
     for (const state of before) {
       if (nodes >= maxNodes) { budget = 'nodes'; break outer; }
@@ -99,11 +112,11 @@ export function* planStreamlinedSteps({ challenge, inventory = [], market = [], 
   const chosen = best ?? partial, items = [];
   for (let state = chosen; state.item; state = state.prev) items.push(state.item);
   items.reverse();
-  const batches = splitStreamlinedBatches(items, challenge.selectionLimit);
+  const batches = estimateOnly ? [] : splitStreamlinedBatches(items, challenge.selectionLimit);
   const reached = !!best, searchComplete = budget === null;
   return { status: budget === 'cancelled' ? 'cancelled' : reached ? 'ready' : allowPartial && items.length ? 'partial' : 'unavailable',
     reason: budget ? `FC27_STREAMLINED_SEARCH_${budget.toUpperCase()}` : reached ? 'FC27_STREAMLINED_LOCAL_PLAN' : 'FC27_STREAMLINED_POOL_SHORTAGE',
-    items: batches.flat(), batches, score: chosen.score,
+    items: estimateOnly ? items : batches.flat(), batches, score: chosen.score,
     purchaseCost: chosen.purchaseCost, materialValue: chosen.unknownValue ? null : chosen.materialValue,
     unknownValueCount: chosen.unknownValue, progress: streamlinedProgress(challenge, chosen.score),
     nodes, maxNodes, elapsedMs: now() - started, searchComplete, optimalWithinPricedPool: searchComplete && !chosen.unknownValue,

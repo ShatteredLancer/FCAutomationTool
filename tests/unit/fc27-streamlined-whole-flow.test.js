@@ -9,6 +9,7 @@ import { createFc27StreamlinedExecution } from '../../src/adapters/browser/fc27-
 import { createFc27StreamlinedSession } from '../../src/adapters/browser/fc27-streamlined-session.js';
 import { createFc27StreamlinedProvider } from '../../src/adapters/ea/fc27-streamlined-provider.js';
 import { createFc27StreamlinedPurchaseAdapter } from '../../src/adapters/ea/fc27-streamlined-purchase.js';
+import { createFc27StreamlinedProgressReader } from '../../src/adapters/ea/fc27-streamlined-progress.js';
 import { createStreamlinedPurchaseJournal, streamlinedPurchaseAudit, streamlinedPurchaseKey,
   streamlinedPurchaseReservedIds } from '../../src/streamlined/purchase-journal.js';
 import { decodeStoredValue } from '../../src/runtime/compact-storage.js';
@@ -24,10 +25,10 @@ import expiredTransfer from '../fixtures/fc27-streamlined-expired-transfer-2026-
 afterEach(() => vi.useRealTimers());
 
 async function fixture({ fault = null, innerState = 'rejected', reloadDelta = null, useNativeRarity = false, incident233 = false,
-  budgetReplay = false, incident360 = false, replay298 = false } = {}) {
+  budgetReplay = false, incident360 = false, replay298 = false, incident317 = false } = {}) {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-08T03:01:00Z'));
-  const targetScore = replay298 ? 100000 : incident233 ? 85000 : incident360 ? 60000 : 16000, submittedScore = incident233 ? 0 : 10550;
-  const setId = replay298 ? 298 : incident233 ? 233 : incident360 ? 265 : 31;
+  const targetScore = incident317 ? 35000 : replay298 ? 100000 : incident233 ? 85000 : incident360 ? 60000 : 16000, submittedScore = incident317 ? 27500 : incident233 ? 0 : 10550;
+  const setId = incident317 ? 317 : replay298 ? 298 : incident233 ? 233 : incident360 ? 265 : 31;
   const challengeId = replay298 ? 413 : incident233 ? 316 : incident360 ? 360 : 61;
   const now = () => Date.now(), f = streamlinedRuntime({ targetScore,
     endTime: reloadDelta === null ? 0 : Math.floor(now() / 1000) + 3600 });
@@ -140,7 +141,7 @@ async function fixture({ fault = null, innerState = 'rejected', reloadDelta = nu
       return { ...entry, status: 'bought' };
     },
     locate: async entry => f.state.players.some(raw => raw.id === entry.itemId && raw.resourceId === entry.definitionId)
-      ? 'club' : pending.has(entry.itemId) ? 'purchased' : null,
+      ? 'club' : pending.has(entry.itemId) ? 'purchased' : 'unknown',
     move: async entry => {
       expect(held && options.canWrite()).toBe(true); expect(pending.has(entry.itemId)).toBe(true);
       moves.push(entry.itemId); pending.delete(entry.itemId);
@@ -845,6 +846,146 @@ it('does not publish cancellation after a child switch during the history copy; 
   expect(await retry.inspectCancellation()).toMatchObject({ canCancel: true });
   expect(await retry.cancelPlan()).toMatchObject({ status: 'cancelled' });
   expect(await f.outer.readRetired(f.context)).toHaveLength(1);
+});
+
+async function lostPurchase(state, innerState = 'rejected') {
+  const f = await fixture({ incident317: true, innerState });
+  const old = await f.outer.read(f.context);
+  old.entries.find(e => e.itemId === 101).state = state;
+  if (state === 'buy-pending') old.spent -= 850;
+  const saved = await f.outer.write(old);
+  f.f.state.players = f.f.state.players.filter(row => row.id !== 101);
+  const session = cancellationSession(f, { diagnosticLog: { record: row => f.events.push(row) } });
+  return { f, saved, session };
+}
+
+it.each(['buy-pending', 'bought', 'move-pending', 'club'])('317: explicitly isolates a missing %s receipt, reloads, then contributes only fresh stock', async state => {
+  const { f, saved, session } = await lostPurchase(state);
+  const before = structuredClone(f.memory);
+  for (const action of [() => session.recover(), () => session.plan({ mode: 'inventory' })]) {
+    const result = await finishNativeIo(action());
+    expect(result).toMatchObject({ status: 'recovery-required', reason: 'FC27_STREAMLINED_PURCHASE_RECOVERY_REQUIRED' });
+  }
+  expect(f.events).toContainEqual(expect.objectContaining({ event: 'recovery', phase: state, definitionId: 201, setId: 317 }));
+  expect(await session.inspectCancellation()).toMatchObject({ canCancel: true, isolation: { phase: state, definitionId: 201 } });
+  expect(f.memory).toEqual(before);
+  expect(await session.cancelPlan()).toMatchObject({ status: 'cancelled', previewOnly: false, reason: 'FC27_STREAMLINED_PURCHASE_ISOLATED' });
+  expect(await session.cancelPlan()).toMatchObject({ status: 'blocked' });
+  expect(await f.outer.readRetired(f.context)).toMatchObject([{ reason: 'user-isolated', record: saved }]);
+  expect(await f.outer.reservedIds(f.context)).toEqual(expect.arrayContaining([...saved.consumedIds, 101]));
+  await expect(f.outer.assertAvailable(f.context, saved.challenge, [{ id: 301, replaceWith: { id: 101 } }])).rejects.toThrow('MATERIAL_RESERVED');
+  await expect(f.outer.assertAvailable(f.context, saved.challenge, [{ source: 'market', itemId: 9001, definitionId: 201 }])).rejects.toThrow('MATERIAL_RESERVED');
+  const root = f.f.root;
+  for (let id = 101; id <= 111; id++) {
+    if (id !== 102) f.f.state.players.push({ id, resourceId: id + 100 });
+    root.repositories.Item.club.items._collection[id] = root.factories.Item.createItem({ id, resourceId: id + 100 });
+  }
+  const readProgressForReplan = vi.fn((challenge, stopped) => createFc27StreamlinedProgressReader(root).read(challenge, { stopped }));
+  const readClubForReplan = vi.fn(async () => Object.values(root.repositories.Item.club.items._collection));
+  const reloadInventory = vi.fn(async check => check());
+  const next = cancellationSession(f, { readProgressForReplan, readClubForReplan, reloadInventory });
+  expect(await finishNativeIo(next.recover())).toMatchObject({ status: 'absent' });
+  const result = await finishNativeIo(next.plan({ mode: 'inventory' }));
+  expect(result, result.reason).toMatchObject({ status: 'ready', liveExecutionEnabled: true,
+    plan: { challenge: { submittedScore: 27500, remainingScore: 7500 }, execution: { replannedAfter: saved.operationId } } });
+  expect(readProgressForReplan).toHaveBeenCalledOnce();
+  expect(readClubForReplan).toHaveBeenCalledOnce();
+  expect(reloadInventory).toHaveBeenCalledOnce();
+  expect(result.plan.items.map(item => item.id)).not.toContain(101);
+  expect(f.report()).toMatchObject({ buys: 0, moves: 0, contributedIds: [] });
+  const executed = await finishNativeIo(next.contribute({ fingerprint: result.plan.fingerprint, batchIndices: [0] }));
+  expect(executed, executed.reason).toMatchObject({ status: 'completed' });
+  expect(f.report().contributedIds).not.toContain(101);
+  expect(f.report().contributedIds).toHaveLength(10);
+});
+
+it('317: never reports isolation after a failed archive; retry keeps the original purchase evidence', async () => {
+  const { f, saved } = await lostPurchase('move-pending');
+  let failWrite = true;
+  const session = cancellationSession(f, { createCancellation: context => f.execution(context, null, {
+    localOnly: true, set: async (key, value) => {
+      if (failWrite && key.endsWith(':retired')) throw Error('storage full');
+      await f.set(key, value);
+    },
+  }) });
+  await finishNativeIo(session.recover());
+  expect((await session.inspectCancellation()).isolation).toBeTruthy();
+  expect(await session.cancelPlan()).toMatchObject({ status: 'blocked', reason: 'FC27_STREAMLINED_PURCHASE_JOURNAL_WRITE_FAILED' });
+  expect(await f.outer.readRetired(f.context)).toHaveLength(0);
+  expect(await f.outer.read(f.context)).toEqual(saved);
+  failWrite = false;
+  await session.inspectCancellation();
+  expect(await session.cancelPlan()).toMatchObject({ reason: 'FC27_STREAMLINED_PURCHASE_ISOLATED' });
+  expect(await f.outer.isolatedVersions(f.context, saved.challenge)).toEqual(new Set([201]));
+  expect(await f.outer.isolatedVersions(f.context, { ...saved.challenge, id: 62 })).toEqual(new Set());
+  await expect(f.outer.assertAvailable(f.context, { ...saved.challenge, id: 62 }, [{ id: 101 }])).rejects.toThrow('MATERIAL_RESERVED');
+  const key = streamlinedPurchaseKey(f.context) + ':retired', packed = f.memory.get(key);
+  expect(packed.fcatStorage).toBeTruthy();
+  const snapshot = await f.outer.readRetired(f.context);
+  snapshot[0].record.entries.length = 0;
+  expect(await f.outer.isolatedVersions(f.context, saved.challenge)).toEqual(new Set([201]));
+  f.memory.set(key, { ...packed, bytes: packed.bytes + 1 });
+  await expect(f.outer.readRetired(f.context)).rejects.toThrow('PURCHASE_JOURNAL_READ_FAILED');
+  f.memory.set(key, []);
+  expect(await f.outer.isolatedVersions(f.context, saved.challenge)).toEqual(new Set());
+  f.memory.set(key, packed);
+  expect(await f.outer.isolatedVersions(f.context, saved.challenge)).toEqual(new Set([201]));
+  expect(f.report()).toMatchObject({ buys: 0, moves: 0, contributedIds: [] });
+});
+
+it('317: fences an old approval and skips the isolated version in a fresh mixed purchase', async () => {
+  const { f, saved, session } = await lostPurchase('buy-pending');
+  await finishNativeIo(session.recover());
+  await session.inspectCancellation();
+  await session.cancelPlan();
+  const oldResult = await finishNativeIo((await f.execution()).purchase(f.plan, { approved: true, fingerprint: f.plan.fingerprint, budget: saved.budget }));
+  expect(oldResult.reason).toBe('FC27_STREAMLINED_PURCHASE_HISTORY_RETIRED');
+  const root = f.f.root;
+  root.crypto.randomUUID = () => 'mixed-after-isolation';
+  for (let id = 501; id <= 506; id++) {
+    const raw = { id, resourceId: id + 300 };
+    f.f.state.players.push(raw);
+    root.repositories.Item.club.items._collection[id] = root.factories.Item.createItem(raw);
+  }
+  const next = cancellationSession(f, {
+    readProgressForReplan: async challenge => ({ fresh: true, challenge }),
+    readClubForReplan: async () => f.f.state.players.map(raw => root.factories.Item.createItem(raw)),
+    readMarketCandidates: async ({ input }) => {
+      const market = saved.route.groups.filter(group => group.source === 'market')
+        .flatMap(group => group.items).filter(row => row.definitionId <= 206);
+      expect(market.some(row => row.definitionId === 201)).toBe(true);
+      for (const item of market) input.registerMarketEntity(item, { ...root.factories.Item.createItem({ id: 0, resourceId: item.definitionId }), concept: true });
+      return { market, pricePolicy: { source: 'futbin' } };
+    },
+  });
+  const result = await finishNativeIo(next.plan({ mode: 'inventory-market', sources: ['club'] }));
+  expect(result, result.reason).toMatchObject({ status: 'ready', liveExecutionEnabled: true });
+  expect(result.plan.items.some(row => row.source === 'market')).toBe(true);
+  expect(result.plan.items.filter(row => row.source === 'inventory').map(row => row.id)).toContain(102);
+  expect(result.plan.execution.purchaseScope.groups.flatMap(g => g.items).map(i => i.definitionId)).not.toContain(201);
+  expect(f.report()).toMatchObject({ buys: 0, moves: 0, contributedIds: [] });
+  const executed = await finishNativeIo(next.contribute({ fingerprint: result.plan.fingerprint, budget: 8568 }));
+  expect(executed, executed.reason).toMatchObject({ status: 'completed' });
+  expect(f.buys.length).toBeGreaterThan(0);
+  expect(f.buys.map(row => row.definitionId)).not.toContain(201);
+  expect(await f.outer.readRetired(f.context)).toMatchObject([{ reason: 'user-isolated', record: saved }]);
+});
+
+it('317: keeps unknown contributions protected and refuses stale isolation or stale EA progress', async () => {
+  const blocked = await lostPurchase('buy-pending', 'unknown');
+  await finishNativeIo(blocked.session.recover());
+  expect(await blocked.session.inspectCancellation()).toMatchObject({ previewOnly: true });
+  const { f, saved, session } = await lostPurchase('buy-pending');
+  await finishNativeIo(session.recover());
+  expect((await session.inspectCancellation()).isolation).toBeTruthy();
+  await f.outer.write(saved);
+  expect(await session.cancelPlan()).toMatchObject({ status: 'blocked', reason: 'FC27_STREAMLINED_CANCEL_PLAN_CHANGED' });
+  expect(await f.outer.readRetired(f.context)).toEqual([]);
+  await finishNativeIo(session.recover());
+  await session.inspectCancellation(); await session.cancelPlan();
+  const next = cancellationSession(f, { readProgressForReplan: async challenge => ({ fresh: true, challenge: { ...challenge, submittedScore: 30000 } }) });
+  expect(await finishNativeIo(next.plan({ mode: 'inventory' }))).toMatchObject({ status: 'blocked', reason: 'FC27_STREAMLINED_REPLAN_PROGRESS_CHANGED' });
+  expect(f.report()).toMatchObject({ buys: 0, moves: 0, contributedIds: [] });
 });
 
 it.each(['buy-pending', 'bought', 'move-pending', 'pending', 'unknown'])('keeps %s evidence active when cancellation is unsafe', async state => {

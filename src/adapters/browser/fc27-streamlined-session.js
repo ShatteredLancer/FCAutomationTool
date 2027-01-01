@@ -7,7 +7,7 @@ import { runStreamlinedRoutes, expandStreamlinedRoute } from '../../streamlined/
 import { streamlinedQuoteFailure, streamlinedQuoteCoverage, validStreamlinedQuote, fatalStreamlinedQuoteFailure, STREAMLINED_QUOTE_BUDGET_MS } from '../../streamlined/quotes.js';
 import { normalizeStreamlinedProtectionFailure } from '../../streamlined/protection.js';
 import { createStreamlinedPurchaseScope } from '../../streamlined/purchase-scope.js';
-import { carriesStreamlinedPurchaseBudget, streamlinedBudgetAdditionOffer, streamlinedTotalPurchaseSpent,
+import { cancelledStreamlinedPurchase, carriesStreamlinedPurchaseBudget, streamlinedBudgetAdditionOffer, streamlinedTotalPurchaseSpent,
   streamlinedPurchaseAudit, streamlinedPurchaseNeedsRecovery, createStreamlinedPurchaseJournal,
   streamlinedSupplyExclusions } from '../../streamlined/purchase-journal.js';
 import { readStreamlinedExternalRows, planStreamlinedExternalSelection } from '../../streamlined/external-selection.js';
@@ -16,11 +16,11 @@ import { readStreamlinedExternalRows, planStreamlinedExternalSelection } from '.
 // Public quotes are read only on Solve,
 // deduplicated by version, using the account's single purchase price source.
 export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad = null, refreshTransfer, readTransferClubConflicts,
-  reloadInventory, readClubForReplan, readMarketCandidates = null, get, set, prices, diagnosticLog = null,
+  reloadInventory, readClubForReplan, readProgressForReplan, readMarketCandidates = null, get, set, prices, diagnosticLog = null,
   now = () => Date.now(), schedule, createExecution = null, createCancellation = null } = {}) {
   const settings = createStreamlinedSettings({ get, set });
   let busy = false, stopRequested = false, preview = null, activeExecution = null, routePreview = null, planningRun = 0;
-  let history = null, externalView = null, cancellation = null, detached = null;
+  let history = null, externalView = null, cancellation = null, detached = null, failedLookup = null;
   const purchaseJournal = createStreamlinedPurchaseJournal({ get });
   const safeReason = error => /^FC27_[A-Z0-9_]+$/.test(error?.message) ? error.message : 'FC27_STREAMLINED_EXECUTION_UNAVAILABLE';
   const executionEvidence = error => {
@@ -116,6 +116,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
       && batch.receipt.submittedScore >= record.plan.challenge.targetScore);
   // Shared read-only recovery. Both entry points hold the session busy guard.
   const recoverCurrent = async () => {
+    failedLookup = null;
     preview = null; routePreview = null; history = null; externalView = null;
     if (typeof createExecution !== 'function') return { status: 'blocked', reason: 'FC27_STREAMLINED_WRITE_CONTRACT_UNVERIFIED' };
     try {
@@ -132,7 +133,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
       if (purchase.historyAction?.canArchive === true && typeof activeExecution.archivePurchaseHistory === 'function') {
         history = { origin, execution: activeExecution, kind: purchase.historyAction.kind };
       }
-      if (purchase.record?.inventoryReplanRequired) {
+      if (purchase.record?.inventoryReplanRequired && !purchase.missingPurchase) {
         const result = history?.kind === 'restart'
           ? { ...purchase, status: 'replan-required', reason: 'FC27_STREAMLINED_INVENTORY_REPLAN_REQUIRED' }
           : { ...purchase, status: 'recovery-required', reason: 'FC27_STREAMLINED_PURCHASE_CONTRIBUTION_RECOVERY_REQUIRED' };
@@ -180,7 +181,15 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
           if (warning) log({ event: 'recovery-isolation', status: 'verified', reason: warning.reason,
             setId: origin.challenge.setId, challengeId: origin.challenge.id, currentScore: record.submittedScore });
         } else {
-          log({ event: 'recovery', status: purchase.status, reason: purchase.reason });
+          const lookup = purchase.missingPurchase;
+          if (lookup && purchase.record && purchase.reason === 'FC27_STREAMLINED_PURCHASE_RECOVERY_REQUIRED') {
+            unchanged(origin);
+            failedLookup = { record: purchase.record, missingPurchase: lookup };
+          }
+          log({ event: 'recovery', status: purchase.status, reason: purchase.reason,
+            setId: origin.challenge.setId, challengeId: origin.challenge.id, currentScore: origin.challenge.submittedScore,
+            targetScore: origin.challenge.targetScore, ...streamlinedPurchaseAudit(purchase.record),
+            ...(lookup ? { phase: lookup.phase, definitionId: lookup.definitionId, mismatch: 'purchase-location' } : {}) });
           return purchase;
         }
       }
@@ -376,7 +385,8 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         const sameTarget = saved && saved.challenge.setId === origin.challenge.setId && saved.challenge.id === origin.challenge.id
           && saved.challenge.targetScore === origin.challenge.targetScore;
         const retired = sameTarget ? await purchaseJournal.retirementReason(saved) : null;
-        const priorBudget = sameTarget && retired !== 'user-cancelled' && carriesStreamlinedPurchaseBudget(saved) ? saved.budget - saved.spent : null;
+        const cancelledPurchase = cancelledStreamlinedPurchase(retired);
+        const priorBudget = sameTarget && !cancelledPurchase && carriesStreamlinedPurchaseBudget(saved) ? saved.budget - saved.spent : null;
         const priorPurchaseSpent = priorBudget === null ? undefined : streamlinedTotalPurchaseSpent(saved);
         const budgetOffer = sameTarget && config.mode !== 'inventory' && origin.challenge.remainingScore > 0
           ? streamlinedBudgetAdditionOffer(saved, retired) : null;
@@ -399,10 +409,23 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         }
         if (replanBudget !== null && origin.challenge.submittedScore < saved.submittedScore) fail('PROGRESS_CHANGED');
         const checkRun = () => { unchanged(origin); if (stopRequested || run !== planningRun) fail('CANCELLED'); };
+        if (retired === 'user-isolated') {
+          progress({ phase: 'replan-progress' });
+          if (typeof readProgressForReplan !== 'function') fail('PROGRESS_READ_UNVERIFIED');
+          const fresh = await readProgressForReplan(origin.challenge, () => stopRequested || run !== planningRun);
+          checkRun();
+          if (!fresh?.fresh || !same(fresh.challenge, origin.challenge)) fail('REPLAN_PROGRESS_CHANGED');
+          if (config.mode !== 'market' && config.sources.includes('storage')) {
+            progress({ phase: 'replan-storage' });
+            if (!reloadInventory) fail('INVENTORY_RELOAD_FAILED');
+            await reloadInventory(checkRun);
+            checkRun();
+          }
+        }
         const transferSelected = config.mode !== 'market' && config.sources.includes('transfer');
         const readInventory = async () => {
           let freshClub;
-          if (['user-replanned', 'user-cancelled'].includes(retired) && config.sources.includes('club') && config.mode !== 'market') {
+          if ((retired === 'user-replanned' || cancelledPurchase) && config.sources.includes('club') && config.mode !== 'market') {
             progress({ phase: 'replan-club', completed: 0, total: 0 });
             freshClub = await readClubForReplan(checkRun, (completed, total) => progress({ phase: 'replan-club', completed, total }));
             checkRun();
@@ -615,12 +638,15 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
             marketRequested: true, inventoryCount: input.inventoryStats?.count });
           return unavailable;
         }
+        check();
+        const isolatedVersions = !previewOnly && market.length
+          ? await purchaseJournal.isolatedVersions(origin.context, origin.challenge) : new Set();
         check(); const quoteAt = now();
-        market = market.filter(item => !transferClubConflicts.has(item.definitionId));
+        market = market.filter(item => !transferClubConflicts.has(item.definitionId) && !isolatedVersions.has(item.definitionId));
         const pricedCount = market.length;
         if (replanBudget !== null) market = market.filter(item => (item.purchaseMaxBuy ?? item.price) <= replanBudget);
         const marketBudgetLimited = marketRequested && (belowMinimumBuyPrice || pricedCount > 0 && !market.length);
-        const carriedSupplyMisses = marketRequested && sameTarget && retired !== 'user-cancelled'
+        const carriedSupplyMisses = marketRequested && sameTarget && !cancelledPurchase
           ? streamlinedSupplyExclusions(saved, quoteAt) : [];
         const beforeSupplyFilter = market.length;
         if (carriedSupplyMisses.length) {
@@ -694,7 +720,7 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         const plan = ['ready', 'partial'].includes(result.status)
           ? createStreamlinedPlan({ context: input.context, challenge: input.challenge, policy: input.policy, result, objective: config.objective,
             execution: { purchaseAttempts, partialWaitMs: config.partialWaitMs,
-              ...(replanBudget !== null || ['user-replanned', 'user-cancelled'].includes(retired) ? { replannedAfter: saved.operationId } : {}),
+              ...(replanBudget !== null || retired === 'user-replanned' || cancelledPurchase ? { replannedAfter: saved.operationId } : {}),
               ...(replanBudget !== null ? { replanBudget, priorPurchaseSpent } : {}),
               ...(budgetAddition ? { budgetAddition } : {}),
               ...(carriedSupplyMisses.length ? { carriedSupplyMisses } : {}),
@@ -898,11 +924,11 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
         try {
           activeExecution = await createCancellation(origin.context);
           unchangedCancellation(origin); if (stopRequested) fail('CANCELLED');
-          result = await activeExecution.inspectCancellation(origin.challenge);
+          result = await activeExecution.inspectCancellation(origin.challenge, failedLookup);
         } catch (error) { result = { canCancel: false, reason: safeReason(error) }; }
         const challenge = unchangedCancellation(origin); if (stopRequested) fail('CANCELLED');
         if (result?.canCancel) {
-          cancellation = { origin, execution: activeExecution, reserved: result.reserved, external: result.external };
+          cancellation = { origin, execution: activeExecution, reserved: result.reserved, external: result.external, isolation: result.isolation };
           return { ...result, challenge };
         }
         const previewOnly = !!result || sameChild(origin, detached);
@@ -925,24 +951,30 @@ export function createFc27StreamlinedSession({ inspect, readInputs, refreshSquad
           try {
             const outcome = await activeExecution.cancelPlan(challenge, () => { challenge = unchangedCancellation(saved.origin); });
             saved.isolated = outcome?.isolated === true;
+            if (saved.isolation) {
+              if (outcome?.reason !== 'FC27_STREAMLINED_PURCHASE_ISOLATED') fail('CANCEL_PLAN_CHANGED');
+              failedLookup = null;
+            }
           } catch (error) {
             // A full archive, unavailable lock or storage failure must not
             // trap the user. Never retire a newer snapshot or change targets.
             const reason = safeReason(error);
             challenge = unchangedCancellation(saved.origin);
-            if (stopRequested || ['FC27_STREAMLINED_CANCEL_PLAN_CHANGED', 'FC27_STREAMLINED_CANCELLED',
+            if (saved.isolation || stopRequested || ['FC27_STREAMLINED_CANCEL_PLAN_CHANGED', 'FC27_STREAMLINED_CANCELLED',
               'FC27_STREAMLINED_CONTEXT_CHANGED'].includes(reason)) throw error;
             saved.previewOnly = true;
             saved.reason = reason;
           }
         }
-        const result = saved.isolated ? { status: 'cancelled', isolated: true, previewOnly: false, reason: 'FC27_STREAMLINED_EXTERNAL_ISOLATED' }
+        const result = saved.isolation ? { status: 'cancelled', previewOnly: false, reason: 'FC27_STREAMLINED_PURCHASE_ISOLATED' }
+          : saved.isolated ? { status: 'cancelled', isolated: true, previewOnly: false, reason: 'FC27_STREAMLINED_EXTERNAL_ISOLATED' }
           : { status: 'cancelled', previewOnly: !!saved.previewOnly, reason: saved.previewOnly
           ? 'FC27_STREAMLINED_CANCELLED_FOR_PREVIEW' : 'FC27_STREAMLINED_PLAN_CANCELLED' };
         if (result.previewOnly) detached = { ...saved.origin, reserved: saved.reserved ?? [] };
         else if (sameChild(saved.origin, detached)) detached = null;
         preview = null; routePreview = null; history = null; externalView = null;
         log({ event: 'purchase-recovery-state', phase: 'plan-cancelled', status: result.status, reason: result.reason,
+          definitionId: saved.isolation?.definitionId,
           localReason: saved.reason, setId: challenge.setId, challengeId: challenge.id, currentScore: challenge.submittedScore,
           targetScore: challenge.targetScore });
         return { ...result, challenge, ...(saved.external ? { external: saved.external, localReason: saved.reason } : {}) };

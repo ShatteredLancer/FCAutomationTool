@@ -1,7 +1,7 @@
 import { integer, same, fail, STREAMLINED_MIN_BUY_PRICE } from './contract.js';
 import { nextStreamlinedWave, trimStreamlinedContribution } from './waves.js';
 import { isolatedStreamlinedQuotes } from './routes.js';
-import { carriesStreamlinedPurchaseBudget, streamlinedBudgetAdditionOffer, streamlinedPurchaseNeedsRecovery,
+import { cancelledStreamlinedPurchase, carriesStreamlinedPurchaseBudget, streamlinedBudgetAdditionOffer, streamlinedPurchaseNeedsRecovery,
   streamlinedTotalPurchaseSpent, STREAMLINED_SUPPLY_RECHECK_MS } from './purchase-journal.js';
 import { approvedStreamlinedPurchaseRoute, initialStreamlinedPurchaseDemand, streamlinedDemandRoute, replanStreamlinedPurchaseDemand } from './purchase-scope.js';
 
@@ -57,14 +57,14 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
         const retired = await journal.retirementReason?.(record) ?? null;
         // The same challenge can still be open in another tab. Only a
         // preview created after cancellation can start a fresh purchase.
-        if (sameTarget && retired === 'user-cancelled' && (plan.execution?.replannedAfter !== record.operationId
+        if (sameTarget && cancelledStreamlinedPurchase(retired) && (plan.execution?.replannedAfter !== record.operationId
             || plan.execution.replanBudget !== undefined || plan.execution.priorPurchaseSpent !== undefined)) fail('PURCHASE_APPROVAL_CHANGED');
         if (addition) {
           const offer = streamlinedBudgetAdditionOffer(record, retired);
           if (!offer || !integer(addition.amount, 1) || addition.priorRevision !== record.revision
               || addition.priorRemaining !== offer.remaining || plan.execution.priorPurchaseSpent !== offer.spent) fail('PURCHASE_APPROVAL_CHANGED');
         }
-        if (sameTarget && retired !== 'user-cancelled' && carriesStreamlinedPurchaseBudget(record)) {
+        if (sameTarget && !cancelledStreamlinedPurchase(retired) && carriesStreamlinedPurchaseBudget(record)) {
           if (plan.execution?.replannedAfter !== record.operationId
               || plan.execution.replanBudget !== record.budget - record.spent + (addition?.amount ?? 0)
               || (plan.execution.priorPurchaseSpent !== undefined || record.plan?.execution?.priorPurchaseSpent !== undefined)
@@ -131,7 +131,13 @@ export function createStreamlinedProcurement({ journal, lock, adapter, operation
         const entry = record.entries[index];
         if (entry.state === 'club' && record.consumedIds.includes(entry.itemId)) continue;
         const location = await adapter.locate(entry);
-        if (!['club', 'purchased'].includes(location)) fail('PURCHASE_RECOVERY_REQUIRED');
+        if (!['club', 'purchased'].includes(location)) {
+          // Only a completed lookup with no unique match may offer isolation.
+          // Network, account and journal failures never create this evidence.
+          if (!reconcileOnly || location !== 'unknown') fail('PURCHASE_RECOVERY_REQUIRED');
+          return { status: 'recovery-required', reason: 'FC27_STREAMLINED_PURCHASE_RECOVERY_REQUIRED', record,
+            missingPurchase: { itemId: entry.itemId, definitionId: entry.definitionId, phase: entry.state } };
+        }
         if (record.entries[index].state === 'buy-pending') { record.entries[index].state = 'bought'; record.spent += entry.price; }
         record.entries[index].state = location === 'club' ? 'club' : 'bought';
         await save();

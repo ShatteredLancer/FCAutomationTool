@@ -200,7 +200,7 @@ it('does not send a market search with an expired reference', async () => {
   expect(buyer.find).not.toHaveBeenCalled();
 });
 
-it('falls back to a validated ordinary same-rating version when the approved version is empty', async () => {
+it.each([false, true])('uses a validated same-rating alternative unless isolated (isolated=%s)', async isolated => {
   const { f, candidate } = await setup();
   candidate.pricePolicy = { source: 'futgg', premiumMode: 'fixed', premium: 0, purchaseAttempts: 3,
     futbinEnabled: false, futbinRefresh: 'cache', readSources: 'futgg', quoteValidityMinutes: 5, listingSource: 'futgg' };
@@ -222,8 +222,15 @@ it('falls back to a validated ordinary same-rating version when the approved ver
   const adapter = await createFc27StreamlinedPurchaseAdapter(f.root, { plan: { ...f.plan,
     route: { groups: [{ source: 'market', quantity: 1, item: candidate, items: [candidate] }] } },
     persistence: {}, canWrite: () => false, now: () => 1000, createBuyer: async () => buyer, prices,
+    isolatedVersions: new Set(isolated ? [999] : []),
     candidateCatalog: { discoverRating: vi.fn(async () => [candidate.definitionId, 999]) } });
   const offer = await adapter.find(candidate, 250);
+  if (isolated) {
+    expect(offer).toMatchObject({ unavailable: true });
+    expect(buyer.find).toHaveBeenCalledTimes(1);
+    expect(buyer.find).not.toHaveBeenCalledWith(999, expect.anything());
+    return;
+  }
   expect(offer).toMatchObject({ definitionId: 999, fallbackFrom: candidate.definitionId, fallbackAuthorized: true });
   expect(buyer.find).toHaveBeenNthCalledWith(1, candidate.definitionId, 200);
   expect(buyer.find).toHaveBeenNthCalledWith(2, 999, 200);

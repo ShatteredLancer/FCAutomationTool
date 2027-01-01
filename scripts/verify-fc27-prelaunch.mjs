@@ -9,6 +9,8 @@ for (const script of ['scripts/check-fc26-baseline.mjs', 'scripts/build-fc27-pre
 }
 execFileSync(process.execPath, ['node_modules/eslint/bin/eslint.js', 'FSU_mod/src'], { cwd: root, stdio: 'inherit' });
 execFileSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run',
+  'tests/unit/fc27-routine.test.js', 'tests/unit/fc27-routine-planner.test.js',
+  'tests/unit/fc27-routine-session.test.js', 'tests/unit/fc27-routine-run.test.js',
   'tests/unit/fc27-prelaunch-contract.test.js', 'tests/unit/fc27-preferences.test.js',
   'tests/unit/fc27-gallery-native-sync.test.js',
   'tests/unit/fc27-gallery-sync.test.js',

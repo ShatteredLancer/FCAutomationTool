@@ -1,5 +1,5 @@
 // Self-contained for the isolated inspection browser. This is not a Live adapter.
-export async function inspectInProgressSquad({ setId, challengeId, includeFormation = false } = {}, root = globalThis, observedChallenge = null) {
+export async function inspectInProgressSquad({ setId, challengeId, includeFormation = false, checkEmpty = false, daily = false } = {}, root = globalThis, observedChallenge = null) {
   const stop = reason => ({ status: 'blocked', reason, liveExecutionEnabled: false });
   function data(value, key) {
     try {
@@ -54,7 +54,8 @@ export async function inspectInProgressSquad({ setId, challengeId, includeFormat
     // still confirm that this exact Challenge is currently actionable.
     if (currentChallenges.length > 1
         || currentChallenges.length === 1 && (data(currentChallenge, 'setId') !== setId
-          || data(currentChallenge, 'status') !== 'IN_PROGRESS')
+          || data(currentChallenge, 'status') !== 'IN_PROGRESS' && !(daily && checkEmpty && observedChallenge
+            && data(currentChallenge, 'status') === 'NOT_STARTED'))
         || currentChallenges.length === 0 && !observedChallenge
         || challenges.length !== 1 || data(challenge, 'setId') !== setId
         || data(challenge, 'status') !== 'IN_PROGRESS'
@@ -110,7 +111,16 @@ export async function inspectInProgressSquad({ setId, challengeId, includeFormat
             const bricks = [...simple, ...custom];
             if (bricks.some(index => !Number.isInteger(index) || index < 0 || index >= slots)
                 || new Set(bricks).size !== bricks.length || bricks.length >= slots) return finish(stop('SLOT_LAYOUT_UNVERIFIED'));
+            let squadEmpty = false;
+            if (checkEmpty) {
+              const players = data(squad, '_players');
+              if (!Array.isArray(players) || players.length < slots || players.length > 32)
+                return finish(stop('FC27_SQUAD_STATE_UNVERIFIED'));
+              squadEmpty = Array.from({length:players.length}, (_, i) => data(players,String(i))).every((p,i) =>
+                data(p,'index') === i && [0,-1].includes(data(data(p,'_item'),'id')));
+            }
             finish({ status: 'observed', reason: 'IN_PROGRESS_SQUAD_READ', liveExecutionEnabled: false,
+              ...(checkEmpty ? { squadEmpty } : {}),
               setId, challengeId, slotCount: slots, simpleBrickIndices: [...simple], customBrickIndices: [...custom],
               requiredPlayerCount: slots - bricks.length,
               ...(includeFormation === true ? { formation: formationSnapshot(squad) } : {}) });

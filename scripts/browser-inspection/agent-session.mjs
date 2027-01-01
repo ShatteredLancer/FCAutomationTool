@@ -242,13 +242,13 @@ export async function runAgentSession({ context, terminal, root, withExtensions,
     }
     console.log(`Agent session ready. Local report: ${reportFile}`);
     console.log('Streamlined: streamlined-open [exact title] navigates only; streamlined-read inspects the current native One Click page without selecting, contributing, buying or claiming.');
-    console.log('install-current installs and verifies current production source in this session. Before acceptance, including same-version source changes, also check root/dist SHA256 and refresh to verify the runtime version.');
+    console.log('daily-read inspects the production Daily catalogue only. install-current installs and verifies current production source in this session. Before acceptance, including same-version source changes, also check root/dist SHA256 and refresh to verify the runtime version.');
     console.log('price-check [set-name] reads saved quote sources and Gallery public prices only; it never saves settings or trades.');
     console.log('Login/2FA manually if requested. The current production version and hash must be installed before acceptance. Commands: inspect, tabs, home, navigation-probe, provider, club, market-probe, streamlined-open, streamlined-read, streamlined-recover, diagnostics-export, sbc, set <id>, squad <set-id> <challenge-id>, panel-catalog [set-id], gallery-read [set-name], gallery-verify [set-name], gallery-sync, gallery-reward-probe, puzzle <set-id> <challenge-id>, puzzle-market <set-id> <challenge-id>, puzzle-market-live <set-id> <challenge-id>, ai-test, puzzle-ai <set-id> <challenge-id>, puzzle-market-ai <set-id> <challenge-id>, q.');
     while (true) {
       const command = (await terminal.question('agent > ')).trim();
       if (command === 'q') break;
-    if (!/^(inspect|market-tasks-check|install-current|tabs|home|ensure-web|price-check(?: [^\s]{1,80})?|navigation-probe|provider|club|market-probe|streamlined-open(?: [^\r\n]{1,160})?|streamlined-(?:read|recover)|gallery-reward-probe|diagnostics-export|sbc|ai-test|gallery-sync|set [1-9]\d{0,8}|squad [1-9]\d{0,8} [1-9]\d{0,8}|panel-catalog(?: [1-9]\d{0,8})?|panel-open|panel-state|panel-set-objective (?:additional-coins|material-value)|gallery-(?:read|verify|list-preview)(?: [^\s]{1,80})?|puzzle(?:-ai)? [1-9]\d{0,8} [1-9]\d{0,8}|puzzle-market(?:-ai)? [1-9]\d{0,8} [1-9]\d{0,8}|puzzle-market-live [1-9]\d{0,8} [1-9]\d{0,8})$/.test(command)) { console.log('Unsupported inspection command.'); continue; }
+    if (!/^(inspect|daily-read|market-tasks-check|install-current|tabs|home|ensure-web|price-check(?: [^\s]{1,80})?|navigation-probe|provider|club|market-probe|streamlined-open(?: [^\r\n]{1,160})?|streamlined-(?:read|recover)|gallery-reward-probe|diagnostics-export|sbc|ai-test|gallery-sync|set [1-9]\d{0,8}|squad [1-9]\d{0,8} [1-9]\d{0,8}|panel-catalog(?: [1-9]\d{0,8})?|panel-open|panel-state|panel-set-objective (?:additional-coins|material-value)|gallery-(?:read|verify|list-preview)(?: [^\s]{1,80})?|puzzle(?:-ai)? [1-9]\d{0,8} [1-9]\d{0,8}|puzzle-market(?:-ai)? [1-9]\d{0,8} [1-9]\d{0,8}|puzzle-market-live [1-9]\d{0,8} [1-9]\d{0,8})$/.test(command)) { console.log('Unsupported inspection command.'); continue; }
       if (command === 'ensure-web') {
         let page = context.pages()[0];
         if (!page) page = await context.newPage();
@@ -304,6 +304,26 @@ export async function runAgentSession({ context, terminal, root, withExtensions,
         const { observeRuntime, observePageUi, enterNativeSbc, enterNativeSbcReadOnly, enterNativeSet, inspectInProgressSquad, inspectNativeProvider, inspectPuzzlePlan, inspectPuzzleWithAi, inspectPuzzleMarket, inspectPuzzleMarketWithAi, inspectPuzzleMarketLive, inspectFc27MarketRuntime, inspectFc27Navigation } = await loadHelpers(revision);
         const report = await collectPageReport(target);
         const runtime = await target.evaluate(observeRuntime);
+        if (command === 'daily-read') {
+          const ui = await observePageUi(target);
+          if (!withExtensions || report.season !== '27' || ui.login !== false || ui.modal || ui.loading) {
+            console.log(JSON.stringify({action:'DAILY_NOT_READY',login:ui.login,modal:ui.modal,loading:ui.loading}));
+            continue;
+          }
+          await openProductionPanel(context,target);
+          await selectPanelTab(context,target,'routine');
+          await clickPanelControl(context,target,'#page-routine [data-daily-refresh]');
+          const result = await waitForPanel(context,target,function () {
+            const p = this.querySelector('#page-routine');
+            const message = p.querySelector('output').textContent;
+            if (!message || p.querySelector('[inert]')) return null;
+            return {message,rows:[...p.querySelectorAll('[data-daily-task]')].map(r => ({
+              task:r.dataset.dailyTask,progress:r.querySelector('.badge')?.textContent,status:r.querySelector('small')?.textContent
+            }))};
+          },[],50000);
+          console.log(JSON.stringify({action:'DAILY_CATALOG',...result}));
+          continue;
+        }
         if (command === 'home') {
           let action = 'HOME_NAVIGATION_UNCONFIRMED';
           try {

@@ -237,7 +237,22 @@ it('does not interpret missing pending purchase identity as permission to buy ag
   const adapter = baseAdapter([], { locate: vi.fn(async () => 'unknown') });
   const result = await createStreamlinedProcurement({ journal, lock, adapter }).execute(plan, null, { reconcileOnly: true });
   expect(result).toMatchObject({ status: 'recovery-required', reason: 'FC27_STREAMLINED_PURCHASE_RECOVERY_REQUIRED' });
+  expect(result.missingPurchase).toEqual({ itemId: 401, definitionId: 201, phase: 'buy-pending' });
   expect((await journal.read(context)).entries[0].state).toBe('buy-pending'); expect(adapter.buy).not.toHaveBeenCalled();
+});
+
+it('never offers purchase isolation on a failed or malformed read', async () => {
+  const plan = planFor({ market: [item(0, 201, 20, 'market')] }), saved = pendingRecord(plan);
+  const { journal } = setup(saved), adapter = baseAdapter([]);
+  adapter.locate.mockRejectedValueOnce(Error('FC27_BUY_RECEIPT_UNCONFIRMED')).mockResolvedValueOnce(undefined);
+  const driver = createStreamlinedProcurement({ journal, lock, adapter });
+  for (let i = 0; i < 2; i++) {
+    const result = await driver.execute(plan, null, { reconcileOnly: true });
+    expect(result.status).toBe('recovery-required');
+    expect(result.missingPurchase).toBeUndefined();
+    expect(await journal.read(context)).toEqual(saved);
+  }
+  for (const key of ['find', 'buy', 'move', 'contribute']) expect(adapter[key]).not.toHaveBeenCalled();
 });
 
 it('does not downgrade an unresolved buy to a retryable holdings pause', async () => {
@@ -247,6 +262,7 @@ it('does not downgrade an unresolved buy to a retryable holdings pause', async (
   const result = await createStreamlinedProcurement({ journal, lock, adapter }).execute(plan, approval(plan));
   expect(result).toMatchObject({ status: 'recovery-required', reason: 'FC27_STREAMLINED_PURCHASE_RECOVERY_REQUIRED' });
   expect(adapter.readState).not.toHaveBeenCalled(); expect(adapter.buy).not.toHaveBeenCalled();
+  expect(result.missingPurchase).toBeUndefined();
   expect((await journal.read(context)).entries[0].state).toBe('buy-pending');
 });
 

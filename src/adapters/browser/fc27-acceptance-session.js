@@ -3,6 +3,8 @@ import { readFc27Context } from '../ea/fc27-local-read.js';
 import { ownData } from '../../fc27/prelaunch-contract.js';
 import { inspectFc27ChallengeCatalog } from '../ea/fc27-challenge-catalog.js';
 import { createFc27TraditionalProvider } from '../ea/fc27-traditional-provider.js';
+import { executeDailySubmission } from './fc27-routine-submit.js';
+import { openDailyReward } from '../ea/fc27-routine-reward.js';
 import { createFc27TransactionPersistence } from './fc27-transaction-persistence.js';
 import { createTraditionalTransaction } from '../../fc27/traditional-transaction.js';
 import { traditionalJournalScope, isTerminalTraditionalJournal, assessTraditionalRecovery } from '../../fc27/traditional-journal.js';
@@ -190,6 +192,9 @@ export function createFc27AcceptanceSession({ root, gmGetValue, gmSetValue, gmLi
     if (await gmGetValue(galleryPurchasePendingKey(scope), null) !== null) throw new Error('FC27_GALLERY_PURCHASE_RECOVERY_REQUIRED');
     return task();
   });
+  // Capability is minted only on a reconciled submission. It cannot be
+  // reconstructed from history, reused after a timeout or carried across reloads.
+  const dailyPacks = new WeakMap();
   const unchanged = () => {
     if (JSON.stringify(context) !== JSON.stringify(readFc27Context(root))) throw new Error('FC27_TRANSACTION_CONTEXT_CHANGED');
   };
@@ -1160,6 +1165,54 @@ export function createFc27AcceptanceSession({ root, gmGetValue, gmSetValue, gmLi
         catch { /* The mandatory journal still owns recovery. */ }
       }
       return result;
+    }),
+    estimateRoutineMarket: async (input, { check, budget, objective, keepOwnedTotw }) => {
+      const assertCurrent = () => { unchanged(); check(); };
+      assertCurrent();
+      if (busy || input.squadEmpty !== true || !Number.isSafeInteger(budget.coins) || budget.coins < 150
+        || !budget.items) return blocked('FC27_PURCHASE_REPAIR_NO_PLAN');
+      const settings = await readPuzzleSettings();
+      return await persistence.exclusive(scope, async () => {
+        assertCurrent();
+        return procurement.plan(input, { assertCurrent, adaptiveSearch:true,
+          quoteCeiling:Math.min(settings.quoteCeiling ?? 15000000,budget.coins), totwBudget:budget.coins,
+          keepOwnedTotw, optimizeMaterialValue:objective === 'value' });
+      }) ?? blocked('FC27_EXCLUSIVE_ACCESS_UNAVAILABLE');
+    },
+    submitRoutine: options => run(async () => {
+      invalidate();
+      const result = await executeDailySubmission({ root, context, liveEnabled, persistence, traditionalExclusive, assertNoPuzzlePending,
+        get: gmGetValue, unchanged }, options);
+      if (result.status==='completed' && ['each','end'].includes(options.config.rewardTiming)) {
+        result.permits = Array.from({length:result.rewardCount},()=>{
+          const ticket = {};
+          dailyPacks.set(ticket,{config:options.config, line:options.line, reward:result.reward, at:Date.now()});
+          return ticket;
+        });
+      }
+      return result;
+    }),
+    openRoutineReward: ({config,pack,check}) => run(async () => {
+      const issued = dailyPacks.get(pack.permit);
+      dailyPacks.delete(pack.permit);
+      if (!liveEnabled || !issued || issued.config!==config || issued.reward.value!==pack.id
+          || issued.reward.tradable!==pack.tradable || issued.line.setId!==pack.setId
+          || issued.line.challengeId!==pack.challengeId || !['each','end'].includes(config.rewardTiming)
+          || !Number.isSafeInteger(pack.approvedAt) || pack.approvedAt>issued.at
+          || issued.line.queueApprovedAt!=null && issued.line.queueApprovedAt!==pack.approvedAt)
+        return blocked('FC27_APPROVAL_INVALID');
+      return await traditionalExclusive(scope,async()=>{
+        const current = () => {
+          unchanged(); check();
+          if (!persistence.lock.hasExclusiveAccess(scope) || Date.now()<issued.at || Date.now()-pack.approvedAt>=600000)
+            throw Error('FC27_APPROVAL_EXPIRED');
+        };
+        current();
+        await assertNoPuzzlePending({setId:pack.setId,challengeId:pack.challengeId});
+        const record = await persistence.journal.read(scope);
+        if (!record || !isTerminalTraditionalJournal(record)) return blocked('FC27_RECOVERY_REQUIRED');
+        return openDailyReward(root, pack, current);
+      }) ?? blocked('FC27_EXCLUSIVE_ACCESS_UNAVAILABLE');
     }),
     prepare: options => run(async () => {
       invalidate();

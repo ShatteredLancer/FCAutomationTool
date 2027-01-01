@@ -26,7 +26,7 @@ function validReward(reward) {
   return ['set', 'challenge'].includes(reward?.scope) && reward.type === 'pack' && positive(reward.value)
     && positive(reward.count) && reward.count <= 10 && typeof reward.tradable === 'boolean';
 }
-function facts(contract, policy, now) {
+function facts(contract, policy, now, daily) {
   if (!nonnegative(now)) return fail('FC27_ATTEMPT_TIME_UNVERIFIED');
   const context = createSeasonContext(contract?.context);
   if (context.season !== '27' || contract.schema !== 1 || contract.source !== 'fresh-dao'
@@ -36,10 +36,15 @@ function facts(contract, policy, now) {
   }
   const set = pick(contract.set, ['id', 'name', 'challengesCount', 'challengesCompletedCount', 'timesCompleted',
     'repeats', 'repeatabilityMode', 'startTime', 'endTime']);
+  const refresh = daily && set.repeatabilityMode === 'REFRESH';
+  if (refresh) {
+    set.refreshInterval = contract.set.refreshInterval;
+    if (!positive(set.refreshInterval) || set.timesCompleted >= set.repeats) return fail('FC27_ATTEMPT_SET_UNVERIFIED');
+  }
   if (!positive(set.id) || set.id !== contract.challenge.setId || set.challengesCount !== 1 || set.challengesCompletedCount !== 0
       || typeof set.name !== 'string' || set.name.length > 160 || /[\u0000-\u001f]/.test(set.name)
       || ['timesCompleted', 'repeats', 'startTime', 'endTime'].some(key => !nonnegative(set[key]))
-      || !['NON_REPEATABLE', 'UNLIMITED', 'LIMITED'].includes(set.repeatabilityMode)
+      || !refresh && !['NON_REPEATABLE', 'UNLIMITED', 'LIMITED'].includes(set.repeatabilityMode)
       || set.repeatabilityMode === 'LIMITED' && set.timesCompleted >= set.repeats
       || set.repeatabilityMode === 'NON_REPEATABLE' && set.timesCompleted !== 0
       || set.startTime * 1000 > now || set.endTime !== 0 && set.endTime * 1000 <= now) return fail('FC27_ATTEMPT_SET_UNVERIFIED');
@@ -50,16 +55,18 @@ function facts(contract, policy, now) {
       || !Array.isArray(policy.excludedLeagueIds) || policy.excludedLeagueIds.length > 200
       || !Array.isArray(contract.challenge.requirements) || contract.challenge.requirements.length > 16
       || !Array.isArray(contract.challenge.brickIndices) || contract.challenge.brickIndices.length > 11) return fail('FC27_ATTEMPT_POLICY_UNVERIFIED');
+  if (daily && (!policy.protectFsuLockedPlayers || !policy.protectActiveSquad
+      || !Array.isArray(policy.lockedItemIds) || !Array.isArray(policy.activeSquadItemIds))) return fail('FC27_ATTEMPT_POLICY_UNVERIFIED');
   return clone({ context, set, rewards: [reward],
     challenge: { ...pick(contract.challenge, ['schema', 'mechanism', 'requirementsOperation', 'completed', 'setId', 'id',
       'slotCount', 'brickIndices', 'requirements']), context },
     policy: { ...pick(policy, ['schema', 'reviewed', 'maxRating', 'onlyUntradeable', 'goldRange', 'protectFsuLockedPlayers',
-      'protectActiveSquad', 'storageFirst', 'excludedLeagueIds']), context } });
+      'protectActiveSquad', 'storageFirst', 'excludedLeagueIds', ...(daily ? ['lockedItemIds', 'activeSquadItemIds'] : [])]), context } });
 }
 
-function prepare(input, now) {
-  const bound = facts(input.contract, input.policy, now);
-  const plan = previewTraditionalSquad({ ...bound, inventory: input.inventory });
+function prepare(input, now, daily) {
+  const bound = facts(input.contract, input.policy, now, daily);
+  const plan = previewTraditionalSquad({ ...bound, inventory: input.inventory }, { daily });
   if (plan.status !== 'preview') return blocked(plan.reason);
   const byId = new Map(input.inventory.items.map(item => [item.id, item]));
   const selected = plan.selected.map(ref => ({ ...pick(byId.get(ref.id), safetyKeys), slot: ref.slot }));
@@ -83,7 +90,8 @@ function validateItems(plan, snapshot, saved = false) {
     }
   }
   const check = previewTraditionalSquad({ context: plan.context, challenge: plan.challenge, policy: plan.policy,
-    inventory: { schema: 1, context: plan.context, kind: 'normalized-inventory', status: 'ready', items: snapshot.items } });
+    inventory: { schema: 1, context: plan.context, kind: 'normalized-inventory', status: 'ready', items: snapshot.items } },
+  { daily: plan.challenge.requirements.some(r=>r.kind === 'daily-tiers') });
   if (check.status !== 'preview' || !same(check.selected, plan.selected.map(item => pick(item, ['id', 'definitionId', 'pile', 'rating', 'slot'])))) {
     return fail('FC27_EXACT_ITEMS_CHANGED');
   }
@@ -106,7 +114,7 @@ function terminalRecord(record, scope) {
 
 // No runtime or EA dependency. Only the isolated acceptance entry composes real effects.
 export function createTraditionalTransaction({ enabled = false, adapter, journal, exclusive, now = Date.now,
-  createOperationId, shouldStop = () => false } = {}) {
+  createOperationId, shouldStop = () => false, daily = false, expectedRewardCount = null } = {}) {
   const plans = new WeakSet();
   const approved = new WeakSet();
   const permits = new WeakMap();
@@ -114,7 +122,7 @@ export function createTraditionalTransaction({ enabled = false, adapter, journal
   const api = {
     prepare(input) {
       try {
-        const plan = prepare(input, now());
+        const plan = prepare(input, now(), daily);
         if (plan.status === 'prepared') plans.add(plan);
         return plan;
       } catch (error) { return blocked(safeReason(error)); }
@@ -198,7 +206,7 @@ export function createTraditionalTransaction({ enabled = false, adapter, journal
         return fail('FC27_TRANSACTION_ADAPTER_UNVERIFIED');
       }
       const input = await bounded(() => adapter.readInputs(plan));
-      const current = facts(input?.contract, input?.policy, now());
+      const current = facts(input?.contract, input?.policy, now(), daily);
       if (input.unassignedClear !== true || !same(current, pick(plan, ['context', 'set', 'rewards', 'challenge', 'policy']))) {
         return fail('FC27_ATTEMPT_INPUTS_CHANGED');
       }
@@ -237,6 +245,8 @@ export function createTraditionalTransaction({ enabled = false, adapter, journal
           baseline = await bounded(() => adapter.readRewardBaseline(plan));
           if (baseline?.fresh !== true || !scopeMatches(baseline.context, plan.context)
               || baseline.packId !== plan.rewards[0].value || !nonnegative(baseline.count)) return fail('FC27_REWARD_BASELINE_UNVERIFIED');
+          if (daily && expectedRewardCount && baseline.count !== expectedRewardCount(plan.rewards[0]))
+            return fail('FC27_DAILY_REWARD_MIXED');
           record.rewardBaselineCount = baseline.count;
           await persist('save-pending');
           await currentInputs();
@@ -290,6 +300,7 @@ export function createTraditionalTransaction({ enabled = false, adapter, journal
       });
       if (!completed) return fail('FC27_ATTEMPT_UNCONFIRMED');
       return { status: 'completed', submitted: true, recoveryRequired: false,
+        ...(daily ? { rewardBaseline: baseline.count } : {}),
         consumedCount: plan.selected.length, rewardCount: plan.rewards[0].count };
     } catch (error) {
       const reason = safeReason(error);

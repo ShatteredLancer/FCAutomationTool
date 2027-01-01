@@ -18,7 +18,7 @@ import { canReplaceStreamlinedWaitingRemainder } from '../../streamlined/purchas
 // only through the existing One Click validator supplied by the caller.
 export async function createFc27StreamlinedPurchaseAdapter(root, { plan, persistence, canWrite, searchAttempts = 5, now = () => Date.now(),
   contributionAdapter = null, createBuyer = createFc27PuzzleBuyAdapter, createClubRead = createFc27ClubReadTransport,
-  prices = null, candidateCatalog = null, onEvent = () => {} } = {}) {
+  prices = null, candidateCatalog = null, isolatedVersions = new Set(), onEvent = () => {} } = {}) {
   if (!plan?.route?.groups?.some(group => group.source === 'market')) fail('PURCHASE_ROUTE_UNVERIFIED');
   const origin = readFc27Context(root), marketItems = approvedStreamlinedPurchaseRoute(plan).groups.flatMap(group => group.source === 'market' ? group.items : []);
   const players = new Map(marketItems.map(item => [item.definitionId, { _rating: item.rating, nationId: item.nationId,
@@ -304,10 +304,11 @@ export async function createFc27StreamlinedPurchaseAdapter(root, { plan, persist
         }
       }
       return { submittedScore: challenge.submittedScore, freeSlots: Math.max(0, capacity - purchased),
-        heldDefinitions: [...new Set(heldDefinitions)], blockedDefinitions: [] };
+        heldDefinitions: [...new Set(heldDefinitions)], blockedDefinitions: [...isolatedVersions] };
     },
     async find(item, cap) {
       assertLiveTarget();
+      if (isolatedVersions.has(item.definitionId)) fail('FOREIGN_PURCHASE_MATERIAL_RESERVED');
       let quote = item.quote;
       if (prices) {
         const snapshot = await prices.load([item.definitionId], { purpose: 'purchase', policy: item.pricePolicy, rows: [item],
@@ -341,6 +342,7 @@ export async function createFc27StreamlinedPurchaseAdapter(root, { plan, persist
       // definitively empty, and keep the original cap as the hard ceiling.
       const pool = await fallbackPool(item, () => assertLiveTarget());
       for (const alternative of pool) {
+        if (isolatedVersions.has(alternative.definitionId)) continue;
         const alternativeCap = Math.min(cap, alternative.purchaseMaxBuy);
         if (!integer(alternativeCap, 150, cap)) continue;
         const unavailableKey = `${alternative.definitionId}:${alternativeCap}`;

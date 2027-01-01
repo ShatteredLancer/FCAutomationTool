@@ -3,6 +3,17 @@ import { createFcatDiagnosticLog } from '../../src/diagnostics/fcat-diagnostic-l
 import roadmapIncident from '../fixtures/gallery-roadmap-empty-export-2026-10-27.json' with {type:'json'};
 import planRefreshIncident from '../fixtures/gallery-plan-refresh-2026-10-28.json' with { type: 'json' };
 
+it('retains Streamlined purchase recovery and isolation over quote noise with no transaction identifiers', async () => {
+  const { log } = harness();
+  await log.record({ area: 'streamlined', event: 'recovery', phase: 'move-pending', setId: 317, definitionId: 201,
+    mismatch: 'purchase-location', reason: 'FC27_STREAMLINED_PURCHASE_RECOVERY_REQUIRED', itemId: 101, tradeId: 'secret' });
+  await log.record({ area: 'streamlined', event: 'purchase-recovery-state', phase: 'plan-cancelled', reason: 'FC27_STREAMLINED_PURCHASE_ISOLATED' });
+  for (let i = 0; i < 310; i++) await log.record({ area: 'pricing', event: 'public-quote' });
+  const rows = (await log.exportPayload()).transactionResults;
+  expect(rows).toMatchObject([{ phase: 'move-pending', setId: 317, definitionId: 201 }, { phase: 'plan-cancelled' }]);
+  expect(JSON.stringify(rows)).not.toMatch(/secret|itemId|tradeId/);
+});
+
 it('exports startup fingerprint failures without raw source or account data',async()=>{
   const {log}=harness();
   await log.record({area:'trading',event:'task-scheduler',phase:'initialize',transportPhase:'native-create',status:'blocked',

@@ -178,6 +178,8 @@ export function streamlinedExecutionMessage(reason, recovery = null, protection 
     FC27_STREAMLINED_PURCHASE_JOURNAL_READ_FAILED: '购买记录读取失败，请重试恢复或导出诊断。',
     FC27_STREAMLINED_PURCHASE_JOURNAL_WRITE_FAILED: '购买记录保存失败，请核对并恢复后继续。',
     FC27_STREAMLINED_PROGRESS_CHANGED: '当前积分与计划不一致，已停止执行。请核对 EA 当前积分。',
+    FC27_STREAMLINED_REPLAN_PROGRESS_CHANGED: 'EA 最新进度与页面不一致。旧购卡已隔离，请退出本题再进入，按最新积分生成方案。',
+    FC27_STREAMLINED_PURCHASE_ISOLATED: '旧购卡已隔离，原记录和 EA 积分保留。请点“生成方案”重新核对进度与库存。',
     FC27_STREAMLINED_PLAN_CANCELLED: '当前计划已取消，已确认的积分和交易记录保留。请点击“生成方案”，按当前积分重新规划。',
     FC27_STREAMLINED_CANCELLED_FOR_PREVIEW: '已退出当前计划。点击“生成方案”可按当前积分重新计算。待核对的记录已保留。',
     FC27_STREAMLINED_REPLAN_PREVIEW_ONLY: '新方案仅供预览。原记录尚待核对，购买和贡献已禁用。',
@@ -245,7 +247,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
   shadow.innerHTML = `<style>
     *{box-sizing:border-box} [hidden]{display:none!important}
     dialog{width:min(720px,94vw);max-width:94vw;max-height:88vh;overflow:hidden;background:#17232c;color:#ecf2f5;border:1px solid #53636d;border-radius:10px;padding:16px;font:14px/1.5 Arial,sans-serif}
-    dialog::backdrop{background:#000a}header,footer,.tabs{display:flex;gap:10px;align-items:center}header{margin-bottom:12px}header strong{flex:1}footer{position:sticky;bottom:-16px;background:#17232c;padding:12px 0;justify-content:flex-end;border-top:1px solid #46545d}
+    dialog::backdrop{background:#000a}header,.tabs{display:flex;gap:10px;align-items:center}header{margin-bottom:12px}header strong{flex:1}
     button,select,input{font:inherit;color:inherit;background:#25353f;border:1px solid #536570;border-radius:5px;padding:6px 9px;min-height:34px}button{cursor:pointer}button:disabled{opacity:.5;cursor:default}button[aria-pressed=true]{color:#b4f2d7;border-color:#b4f2d7}button.primary{background:#b4f2d7;color:#15251f}label{display:grid;gap:5px;min-width:0}.fields{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}.sources{display:flex;flex-wrap:wrap;gap:12px}.sources label{display:flex;align-items:center}input[type=checkbox]{min-height:0}small{display:block;color:#b4c4cd;margin:8px 0}output{display:block;white-space:pre-line;overflow-wrap:anywhere;margin:10px 0}.player-row{display:flex;align-items:center;gap:12px;min-height:92px;padding:8px 0;border-top:1px solid #364956}.player-card{flex:0 0 64px;position:relative;width:64px;height:88px;display:grid;place-items:center}.player-card slot{display:block;position:absolute;inset:0;width:144px;height:200px;transform:scale(.4444444);transform-origin:top left}.player-text{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:3px}.player-text strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.player-text span{font-size:12px;color:#b4c4cd}.player-points{flex:0 0 76px;text-align:right;color:#b4f2d7;font-variant-numeric:tabular-nums}.player-price{flex:0 0 82px;text-align:right;font-variant-numeric:tabular-nums}summary{padding:10px 0;cursor:pointer}.result-summary{font-size:16px;color:#b4f2d7}progress{width:100%;height:8px;accent-color:#b4f2d7} @media(max-width:500px){.fields{grid-template-columns:1fr}.player-row{gap:8px}.player-card{flex-basis:54px;width:54px;height:74px}.player-card slot{transform:scale(.375)}.player-points{flex-basis:62px}.player-price{flex-basis:68px}dialog{padding:12px}}
     .player-row{display:grid;grid-template-columns:104px minmax(0,1fr) 90px 112px;min-height:156px}
     .player-card{width:104px;height:145px}.player-card slot{transform:scale(.7222222)}
@@ -254,8 +256,17 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     .player-points,.player-price{font-size:15px}.player-price small{margin:3px 0;font-size:12px}
     .set-overview{border:1px solid #536570;border-radius:6px;padding:0 10px;margin:10px 0;background:#1c2b34}.set-overview summary{font-weight:bold;color:#b4f2d7;padding:8px 0}.set-overview-meta{display:flex;flex-wrap:wrap;gap:8px;color:#b4c4cd;margin:0 0 8px}.set-overview-list{display:grid;gap:4px;margin-bottom:8px}.set-overview-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:6px 0;border-top:1px solid #364956}.set-overview-row.current{color:#b4f2d7}.set-overview-row small{margin:0;color:#b4c4cd}.set-overview-warning{color:#ffd48a;margin:4px 0 10px}
     dialog[open]{display:flex;flex-direction:column}.panel-body{min-height:0;overflow:auto;overscroll-behavior:contain}
-    footer{display:block;position:static;flex-shrink:0;padding:10px 0 0}.actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
-    footer output{margin:0 0 6px;max-height:10em;overflow:auto;font-size:13px}footer small{margin:4px 0 8px;font-size:12px}footer progress{display:block;margin:6px 0}
+    footer{flex-shrink:0;padding-top:8px;border-top:1px solid #46545d}
+    .activity{display:flex;align-items:center;gap:12px}.activity>div{flex:1;min-width:0}
+    footer output{margin:0;max-height:10em;overflow:auto;font-size:13px}footer small{margin:3px 0 0;font-size:12px}footer progress{display:block;margin:4px 0}
+    [data-stop]{padding-inline:16px;color:#ffe0d4;border-color:#ad7766;background:#382d2d}
+    .actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+    .actions{margin-top:8px}.actions button{font-size:13px;padding:5px 9px}
+    [data-options]{display:contents}[data-options] small{width:100%;margin:0;order:-1}
+    [data-more]{margin-right:auto;color:#c9d9e1;background:transparent}
+    [data-more]::after{content:"▾";margin-left:5px}[data-more][aria-expanded=true]::after{content:"▴"}
+    [data-more]:not([hidden]) + [data-options]{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;order:1;width:100%;max-height:32vh;overflow:auto;padding:8px;border-radius:6px;background:#1e303b}
+    @media(max-width:500px){.actions{gap:4px}.actions button{font-size:12px;padding:5px 6px}}
     .inventory-review{border:1px solid #536570;border-radius:6px;padding:0 10px;margin:12px 0}.inventory-review summary{font-weight:bold;color:#b4f2d7}
     .inventory-row{display:grid;grid-template-columns:42px minmax(0,1fr);gap:8px;padding:8px 0;border-top:1px solid #364956}.inventory-row strong{overflow-wrap:anywhere}.inventory-row small{margin:3px 0 0}.inventory-row.consumed{opacity:.65}.inventory-warning{color:#ffd48a}
     .external-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:10px 0}.external-row{display:grid;grid-template-columns:104px minmax(0,1fr);align-items:center;gap:12px;padding:8px 0;border-top:1px solid #364956}.external-choice{display:flex;align-items:center;gap:8px}.external-choice input{flex-shrink:0}.external-row .player-text span{white-space:normal;overflow-wrap:anywhere}
@@ -267,9 +278,18 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     <label>库存最高评分<input data-rating type="number" min="1" max="99" step="1"></label><label>补卡最高评分<input data-market-rating type="number" min="1" max="99" step="1"></label><label>部分批次等待上限（秒，已搜尽时跳过）<input data-wait type="number" min="0" max="3600" step="1"></label></div><div class="sources"><label><input data-club type="checkbox">Club</label><label><input data-storage type="checkbox">SBC 仓库</label><label><input data-unassigned type="checkbox">未分配</label><label><input data-transfer type="checkbox">转会列表</label></div>
     <small>库存遵循 FSU 材料保护；补卡按当前购买报价来源规划。路线估价不保证市场供应，选择路线不会购买或贡献。</small><button data-save>保存设置</button></section>
     <section data-result></section></div>
-    <footer><output data-status aria-live="polite"></output><progress aria-label="执行进度" hidden></progress><small data-clock hidden></small><small data-final-progress hidden></small>
-      <small data-history-note hidden></small><small data-cancel-note hidden></small>
-      <div class="actions"><button data-external-refresh hidden>刷新列表</button><button data-external-prepare class="primary" hidden disabled>准备贡献预览</button><button data-review-stock hidden>查看库存卡</button><button data-stop hidden>停止</button><button data-recover>核对并恢复</button><button data-cancel-plan hidden>取消当前计划</button><button data-archive-history hidden>退出并归档旧任务</button><button data-solve class="primary">生成方案</button><button data-contribute disabled hidden>贡献所选批次</button></div></footer></dialog>`;
+    <footer>
+      <div class="activity"><div><output data-status aria-live="polite"></output><progress aria-label="执行进度" hidden></progress><small data-clock hidden></small><small data-final-progress hidden></small></div><button data-stop hidden>停止</button></div>
+      <div class="actions" data-actions>
+        <button data-more hidden aria-expanded="false" aria-controls="plan-options">更多操作</button>
+        <div data-options id="plan-options">
+          <small data-history-note hidden></small><small data-cancel-note hidden></small>
+          <button data-review-stock hidden>查看库存卡</button><button data-recover>核对并恢复</button><button data-cancel-plan hidden>取消当前计划</button><button data-archive-history hidden>退出并归档旧任务</button>
+        </div>
+        <button data-external-refresh hidden>刷新列表</button><button data-external-prepare class="primary" hidden disabled>准备贡献预览</button>
+        <button data-solve class="primary">生成方案</button><button data-contribute disabled hidden>贡献所选批次</button>
+      </div>
+    </footer></dialog>`;
   const node = key => shadow.querySelector(`[data-${key}]`), dialog = shadow.querySelector('dialog');
   let target = null, origin = null, busy = false, disposed = false, global = false, opened = 0;
   const rendered = new Set();
@@ -331,6 +351,10 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
   };
   const read = () => { try { return readTarget(); } catch { return null; } };
   const same = (a, b) => !!a && !!b && a.anchor === b.anchor && a.setId === b.setId && a.challengeId === b.challengeId;
+  const showOptions = expanded => {
+    node('more').setAttribute('aria-expanded', String(expanded));
+    node('options').hidden = !node('more').hidden && !expanded;
+  };
   const setBusy = value => {
     busy = value; entry.disabled = value; externalEntry.disabled = value;
     for (const control of shadow.querySelectorAll('[data-settings] input,[data-settings] select,[data-settings] button,.tabs button,[data-solve],[data-recover],[data-cancel-plan],[data-archive-history]')) control.disabled = value;
@@ -338,6 +362,17 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     node('contribute').disabled = value || !contributionReady();
     node('external-refresh').disabled = value; node('external-prepare').disabled = value || !externalList?.keys().length;
     externalList?.setBusy();
+    // Hide the entire previous preview's controls and explanations in flight.
+    // A blocked plan must still expose its recovery path without a menu.
+    node('actions').hidden = value;
+    if (!value) {
+      const compact = shown?.liveExecutionEnabled === true && !node('contribute').hidden
+        && !node('cancel-plan').hasAttribute('data-urgent') && (node('history-note').hidden || node('archive-history').dataset.kind === 'restart');
+      node('more').hidden = !compact;
+      showOptions(false);
+      node('solve').classList.toggle('primary', !compact);
+      node('contribute').classList.toggle('primary', compact);
+    }
     node('stop').hidden = !value; shadow.querySelector('progress').hidden = !value && !executionProgress;
   };
   const close = () => { opened++; session.stop(); resetProgress(); clearRendered(); session.clearPreview?.(); dialog.close(); origin = null; };
@@ -415,16 +450,25 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
   };
   on('close', close); dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
   on('local', () => loadScope(false)); on('global', () => loadScope(true)); on('stop', () => session.stop());
+  on('more', () => {
+    if (!busy && !node('more').hidden) showOptions(node('options').hidden);
+  });
   const offerCancellation = async serial => {
     if (serial !== opened || !origin || !session.inspectCancellation) return;
     let checked;
     try { checked = await session.inspectCancellation(); }
     catch (error) { checked = { reason: safeReason(error) }; }
     if (serial !== opened || !same(origin, read())) return;
-    node('cancel-plan').hidden = !checked?.canCancel;
-    node('cancel-plan').textContent = checked?.external?.foreign ? '核对并取消旧贡献' : '取消当前计划';
+    node('cancel-plan').hidden = !checked?.canCancel || !!checked.draftOnly && !externalMode && !shown && !node('result').childElementCount;
+    node('cancel-plan').toggleAttribute('data-urgent', !!(checked?.isolation || checked?.previewOnly || checked?.external?.foreign));
+    node('cancel-plan').textContent = checked?.isolation ? '取消并隔离旧购卡' : checked?.external?.foreign ? '核对并取消旧贡献' : '取消当前计划';
     node('cancel-note').hidden = !!checked?.draftOnly || !checked?.canCancel && !checked?.reason;
-    if (checked?.external) {
+    if (checked?.isolation) {
+      const { definitionId, phase } = checked.isolation;
+      const stage = { 'buy-pending': '买入结果待确认', bought: '已买入，待入库', 'move-pending': '移入结果待确认', club: '原记录已入库' }[phase];
+      renderTarget(checked.challenge);
+      node('cancel-note').textContent = `旧购卡（版本 ${definitionId}，${stage}）。可取消旧计划，保留交易记录。隔离的卡不再投入，本题不再补买对应版本。不会退款、移卡或贡献；新预算另行确认。`;
+    } else if (checked?.external) {
       const old = checked.external;
       node('cancel-note').textContent = (old.foreign ? '另一题' : '本题') + `的外部卡计划（Set ${old.setId} / 子题 ${old.challengeId}），回执 ${number(old.receiptScore)} 分。`
         + (old.pendingWriteCount ? '先只读核对。' : '')
@@ -441,7 +485,10 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       const { savedScore, contributionScore, challenge } = checked;
       const separate = Number.isSafeInteger(contributionScore) && contributionScore !== savedScore;
       const drift = challenge && Number.isSafeInteger(savedScore) && (savedScore !== challenge.submittedScore || separate);
-      if (drift) renderTarget(challenge);
+      if (drift) {
+        node('cancel-plan').setAttribute('data-urgent', '');
+        renderTarget(challenge);
+      }
       const history = separate ? `旧购卡计划 ${number(savedScore)} 分，另一次贡献 ${number(contributionScore)} 分` : `旧计划 ${number(savedScore)} 分`;
       node('cancel-note').textContent = (drift ? `${history}，当前页面 ${number(challenge.submittedScore)} 分。` : '')
         + '取消只归档本题计划，保留 EA 积分和交易记录，不退款、不耗卡。新预算需重新确认。';
@@ -580,6 +627,8 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
         } else if (result.reason === 'FC27_STREAMLINED_MARKET_UNAVAILABLE') {
           add(output, 'div', streamlinedMarketMessage(result)).className = 'result-summary';
           if (result.marketError) add(output, 'small', `补卡候选读取失败：${result.marketError}`);
+        } else if (result.missingPurchase) {
+          add(output, 'div', '旧购卡未核实，未生成新方案。').className = 'result-summary';
         } else if (result.reason) {
           add(output, 'div', `未生成方案：${streamlinedExecutionMessage(result.reason, null, result.protectionFailure)}`).className = 'result-summary';
           if (['FC27_STREAMLINED_PROTECTION_UNVERIFIED', 'FC27_STREAMLINED_FSU_NOT_READY'].includes(result.reason)) add(output, 'small', `${result.reason}${result.protectionFailure?.phase ? ` · ${result.protectionFailure.phase}` : ''}`);
@@ -613,7 +662,7 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
         const consumed = rows.filter(item => item.consumed).length, missing = rows.filter(item => item.missing).length;
         const remaining = rows.length - consumed - missing;
         inventorySummary.textContent = `本方案将消耗的现有库存卡：${number(remaining)} 张${consumed ? ` · 已消耗 ${number(consumed)} 张` : ''}${missing ? ` · 库存缺失，已跳过 ${number(missing)} 张` : ''}`;
-        node('review-stock').textContent = `库存 ${number(remaining)} 张（查看）`; node('review-stock').hidden = false;
+        node('review-stock').textContent = `查看库存（${number(remaining)} 张）`; node('review-stock').hidden = !remaining;
         if (!rows.length) { add(inventoryList, 'small', '当前路线/已选批次不消耗现有库存卡。'); return; }
         if (result.plan.policy?.protectFsuLockedPlayers !== true || result.plan.policy?.protectActiveSquad !== true) {
           add(inventoryList, 'small', '旧方案的保护标记未更新；执行前会按当前锁卡和主阵容重新复核。请先逐张核对库存清单。').className = 'inventory-warning';
@@ -837,6 +886,11 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
       const result = await session.plan(settings, { additionalBudget, onProgress: p => {
         if (serial !== opened) return;
         const bar = shadow.querySelector('progress');
+        if (p.phase === 'replan-progress' || p.phase === 'replan-storage') {
+          bar.removeAttribute('value');
+          node('status').textContent = p.phase === 'replan-progress' ? '正在核对 EA 最新积分…' : '正在刷新 Club 和 SBC 仓库…';
+          return;
+        }
         if (p.phase === 'inventory-reload') {
           bar.removeAttribute('value');
           node('status').textContent = '发现库存卡片标识冲突，正在通过 FSU 重新加载 Club 和 SBC 仓库…';
@@ -850,7 +904,8 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
           : `搜索节点 ${number(p.nodes)} / ${number(p.maxNodes)} · 候选 ${number(p.candidates)} · ${number(p.elapsedMs)} ms`;
       } });
       if (serial !== opened) return;
-      node('status').textContent = result.executionReason === 'FC27_STREAMLINED_REPLAN_PREVIEW_ONLY'
+      node('status').textContent = result.reason === 'FC27_STREAMLINED_REPLAN_PROGRESS_CHANGED' ? streamlinedExecutionMessage(result.reason)
+        : result.executionReason === 'FC27_STREAMLINED_REPLAN_PREVIEW_ONLY'
         ? streamlinedExecutionMessage(result.executionReason) : streamlinedPurchaseResumeMessage(result) ?? (result.status === 'cancelled' ? '已停止。'
         : ['FC27_STREAMLINED_PURCHASE_BUDGET_LIMIT', 'FC27_STREAMLINED_BUDGET_ADDITION_UNAVAILABLE', 'FC27_STREAMLINED_BUDGET_ADDITION_INVALID'].includes(result.reason)
           ? streamlinedExecutionMessage(result.reason)
@@ -922,7 +977,8 @@ export function mountFc27StreamlinedPanel({ document, readTarget, session, nativ
     const labels = { completed: '目标已达成，奖励状态需另行核对。', partial: '本次贡献已确认，可继续剩余批次。',
       stopped: '已停止；已确认的成交和贡献保留，可核对并恢复。', recovered: '已恢复记录，未重复贡献。', observed: '已读取上次记录。', absent: '没有待恢复的贡献记录。',
       'recovery-required': '结果尚未确认，请核对并恢复；不会重复贡献。', rejected: 'EA 拒绝了本次贡献，请重新规划。' };
-    node('status').textContent = confirmed ? confirmed.message : streamlinedPurchaseResumeMessage(result) ?? (result.reason ? streamlinedExecutionMessage(result.reason, result.recovery, result.protectionFailure)
+    node('status').textContent = result.missingPurchase ? '在 Club 和未分配中未能核实原卡。本次没有买卡、移卡或贡献。'
+      : confirmed ? confirmed.message : streamlinedPurchaseResumeMessage(result) ?? (result.reason ? streamlinedExecutionMessage(result.reason, result.recovery, result.protectionFailure)
       : result.status === 'absent' ? '当前 SBC 没有待恢复的贡献记录，请点击“生成方案”。' : labels[result.status] ?? result.status);
     if (archiveBlocked && result.reason === 'FC27_STREAMLINED_OTHER_TARGET_RECOVERY_REQUIRED') {
       const old = result.recovery;

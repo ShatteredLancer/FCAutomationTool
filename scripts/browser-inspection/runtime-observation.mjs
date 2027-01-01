@@ -274,6 +274,13 @@ export function observeRuntime(root = globalThis) {
       methods: Object.fromEntries(['requestSets', 'requestChallengesForSet', 'loadChallenge', 'loadChallengeData',
         'saveChallenge', 'submitChallenge'].map(key => [key, state(service, key)])),
       sets: collection(data(repo, 'sets'), 12, sbcSet),
+      routineCatalog: collection(data(repo,'sets'), 150, value => ({
+        id:number(data(value,'id')), name:publicText(data(value,'name')), hidden:bool(data(value,'hidden')),
+        repeatabilityMode:label(data(value,'repeatabilityMode')), refreshInterval:number(data(value,'refreshInterval')),
+        repeats:number(data(value,'repeats')), timesCompleted:number(data(value,'timesCompleted')),
+        challengesCount:number(data(value,'challengesCount')), endTime:number(data(value,'endTime'),0,9999999999),
+        startTime:number(data(value,'startTime'),0,9999999999), scoreRequirement:number(data(value,'scoreRequirement')),
+      })),
     catalogue: collection(data(repo, 'sets'), 100, value => ({ id: number(data(value, 'id')),
         name: publicText(data(value, 'name')), timesCompleted: number(data(value, 'timesCompleted')) })),
     allSetSnapshot,
